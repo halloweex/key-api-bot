@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.375
+
+- fix(sms): the follow-up's summary says buyers since are left out too
+- feat(sms): a follow-up leaves out whoever bought since the first message
+
+
 ## 3.0.374
 
 - test: the write walk does not walk a function already on its call path
