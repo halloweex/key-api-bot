@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.374
+
+- test: the write walk does not walk a function already on its call path
+- feat(rust): the trend in shadow, compared with Python every evening
+- test(rust): the worker's role guard knows К2's shadows are the harness's
+- docs: the test baseline after the rewrite's leftovers — 9 370 passed, 62 skipped
+- tests: leftovers, left-sql — drop SQL-text and constant-order checks covered by behaviour
+- tests: leftovers, left-sql — chain 4 orphans by rows, extractor SQL text dropped
+- tests: leftovers, left-sched — real scheduler, real store in place of fakes, AST and source counts
+- feat(rust): К2 step 1, chain 6a's expense-type dictionary ported and proven
+
+
 ## 3.0.373
 
 - fix(admin): keep the background status refresh's task, and a cancelled one quiet
