@@ -1869,7 +1869,15 @@ languages.
 the same day — a "last day" push. As an ordinary campaign it would re-draw a
 control and message part of the first one's. So `follow_up_of=X` on the
 preview and the freeze makes the roster exactly X's target members whose
-message was accepted, less current opt-outs, `holdout_pct` forced to 0. X must
+message was accepted, less current opt-outs and anyone who has bought since X
+went out, `holdout_pct` forced to 0. "Bought" is X's results' own rule for a
+purchase (either the member's record or one on the same last nine digits of
+the phone, not a return, an active source, at or after the send), so whom the
+follow-up leaves out is whom X's results count as converted (owner's decision
+2026-11-29; `excludesBoughtSinceRoot` in the frozen criteria, and the funnel's
+last stage is `notBought`). "Accepted" is a message id, or `delivery_status =
+'Accepted'` without one, which only a repair writes: 782 members of
+black-friday-2026-11-26, whose ids were never matched back. X must
 be sent and not itself a follow-up (followers point at the root). Any audience
 parameter beside it is a 400, not ignored. The link is `"followUpOf"` inside
 the stored `criteria` JSON — no column, so no revision — read in Python, not

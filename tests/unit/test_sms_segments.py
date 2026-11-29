@@ -847,5 +847,6 @@ async def test_a_follow_up_leaves_out_a_number_rejected_twice(tmp_path):
     )
 
     assert [c["buyerId"] for c in data["customers"]] == [2]
-    assert _funnel(data) == {"rootTarget": 2, "accepted": 2, "subscribed": 2, "reachable": 1}
+    assert _funnel(data) == {"rootTarget": 2, "accepted": 2, "subscribed": 2,
+                             "reachable": 1, "notBought": 1}
 
