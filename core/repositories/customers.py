@@ -2413,7 +2413,9 @@ class CustomersMixin:
 
         Exactly ``root``'s target arm, restricted to the members whose message
         the gateway accepted, minus anyone who has opted out since — matched on
-        buyer and on phone, the same rule the segmentation applies. Nothing
+        buyer and on phone, the same rule the segmentation applies — and minus
+        anyone who has bought since ``root`` went out, matched the way
+        ``root``'s results match a purchase to a recipient. Nothing
         else: no window, no tiers, no filters, and no holdout of its own. A
         follow-up is the same campaign sent twice on purpose, so it is measured
         on ``root``'s control, which is why that control is never in this
@@ -2453,26 +2455,63 @@ class CustomersMixin:
                 "follow_up_of_follow_up", root=root, parent=parent,
             )
 
+        # `bought`: a purchase since the root went out, by the rule its
+        # results count one with (`get_sms_campaign_results`) — the member's
+        # own record and every record carrying the same last nine digits of
+        # the phone, a line of an order that is not a return, on a source
+        # that counts as revenue, ordered at or after the send. Up to now
+        # rather than within the results' window, because the follow-up goes
+        # out now. A reminder that the offer is ending is not news to
+        # somebody who has already taken it, and the owner asked for them to
+        # be left out (2026-11-29, the Black Friday follow-up).
         rows = await self._sms_run(
-            "WITH rejected_numbers AS (" + _REJECTED_NUMBERS_SQL + ")"
+            "WITH rejected_numbers AS (" + _REJECTED_NUMBERS_SQL + "),"
             """
+            linked AS (
+                SELECT m.buyer_id AS member_id, b.id AS buyer_id
+                FROM {members} m
+                JOIN {buyers} b
+                  ON right(regexp_replace(b.phone, '[^0-9]', '', 'g'), 9)
+                   = right(m.phone, 9)
+                WHERE m.campaign = ? AND m.assignment = 'target'
+                UNION  -- the member's own record, even with no usable phone
+                SELECT buyer_id, buyer_id FROM {members}
+                WHERE campaign = ? AND assignment = 'target'
+            ),
+            bought AS (
+                SELECT DISTINCT lk.member_id
+                FROM linked lk
+                JOIN {lines} ol ON ol.buyer_id = lk.buyer_id
+                WHERE NOT ol.is_return
+                  AND ol.is_active_source
+                  AND ol.ordered_at >= ?
+            )
             SELECT m.buyer_id, m.phone, m.tier, m.orders_at_export,
                    m.revenue_ltv_at_export, m.margin_ltv_at_export,
                    m.recency_at_export,
-                   m.message_id IS NOT NULL AS accepted,
+                   -- The gateway took it: it gave the message an id, or a
+                   -- repair recorded the member as accepted without one.
+                   -- black-friday-2026-11-26's first batch of 5 000 timed out
+                   -- on our side and was sent anyway, and 782 of its ids
+                   -- could not be matched back. Its results count those
+                   -- people as messaged, so a follow-up of it does too.
+                   (m.message_id IS NOT NULL
+                    OR m.delivery_status = 'Accepted') AS accepted,
                    NOT EXISTS (
                        SELECT 1 FROM {optouts} o
                        WHERE o.channel = 'sms'
                          AND (o.buyer_id = m.buyer_id OR o.phone = m.phone)
                    ) AS subscribed,
                    -- Joined, not asked with NOT EXISTS: see the audience query.
-                   r.rejected_phone IS NULL AS reachable
+                   r.rejected_phone IS NULL AS reachable,
+                   bt.member_id IS NULL AS not_bought
             FROM {members} m
             LEFT JOIN rejected_numbers r ON r.rejected_phone = m.phone
+            LEFT JOIN bought bt ON bt.member_id = m.buyer_id
             WHERE m.campaign = ? AND m.assignment = 'target'
             ORDER BY m.buyer_id
             """,
-            [root],
+            [root, root, sent_at, root],
         )
 
         root_targets = len(rows)
@@ -2480,12 +2519,13 @@ class CustomersMixin:
         subscribed = [r for r in accepted if r[8]]
         # The gateway rejected the number in two campaigns — this one may be
         # one of them: the audience leaves it out, and so does a follow-up.
-        kept = [r for r in subscribed if r[9]]
+        reachable = [r for r in subscribed if r[9]]
+        kept = [r for r in reachable if r[10]]
 
         tiers: Dict[str, Dict[str, Any]] = {}
         customers = []
         for (buyer_id, phone, tier, orders, revenue_ltv, margin_ltv, recency,
-             _accepted, _subscribed, _reachable) in kept:
+             _accepted, _subscribed, _reachable, _not_bought) in kept:
             ltv = revenue_ltv if ltv_basis == "revenue" else margin_ltv
             stats = tiers.setdefault(tier, {
                 "tier": tier, "total": 0, "target": 0, "holdout": 0,
@@ -2540,6 +2580,10 @@ class CustomersMixin:
             "criteria": {
                 FOLLOW_UP_KEY: root,
                 "rootSentAt": sent_at.isoformat(),
+                # Whoever bought since `rootSentAt` is not in this roster. A
+                # follow-up frozen before 2026-11-29 lacks the key, and its
+                # roster kept them.
+                "excludesBoughtSinceRoot": True,
                 "ltvBasis": ltv_basis,
                 "holdoutPct": 0,
             },
@@ -2547,7 +2591,8 @@ class CustomersMixin:
                 {"stage": "rootTarget", "remaining": root_targets},
                 {"stage": "accepted", "remaining": len(accepted)},
                 {"stage": "subscribed", "remaining": len(subscribed)},
-                {"stage": "reachable", "remaining": len(kept)},
+                {"stage": "reachable", "remaining": len(reachable)},
+                {"stage": "notBought", "remaining": len(kept)},
             ],
             "segments": segments,
             "totals": {"customers": len(kept), "target": len(kept), "holdout": 0},

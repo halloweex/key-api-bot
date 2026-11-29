@@ -7,8 +7,9 @@ built from another campaign's:
   these phones. Its control arm is never negotiable; its target arm is, but
   only by a declared follow-up of it (or of the campaign it follows).
 * `get_sms_follow_up_audience` — the people campaign X reached: its target
-  arm, accepted by the gateway, less anyone opted out since. No control of
-  its own; X's control is never in it.
+  arm, accepted by the gateway, less anyone opted out since and anyone who
+  bought since (`test_sms_follow_up_skips_buyers.py`). No control of its
+  own; X's control is never in it.
 
 Run against PostgreSQL, through the real `_sms_run` / `_sms_tx`: production
 SMS has been Postgres since 2026-09-06, and since step 14's S14-08 it is the
@@ -258,10 +259,12 @@ class TestFollowUpAudience:
         assert audience["totals"] == {"customers": 1, "target": 1, "holdout": 0}
         assert audience["criteria"]["followUpOf"] == "root"
         assert audience["criteria"]["holdoutPct"] == 0
-        # No number here was rejected in two campaigns, so the last stage
-        # removes nobody; `test_sms_segments.py` is where it does.
+        # No number here was rejected in two campaigns and nobody bought, so
+        # the last two stages remove nobody; `test_sms_segments.py` and
+        # `test_sms_follow_up_skips_buyers.py` are where they do.
         assert [(s["stage"], s["remaining"]) for s in audience["funnel"]] == [
             ("rootTarget", 4), ("accepted", 3), ("subscribed", 1), ("reachable", 1),
+            ("notBought", 1),
         ]
 
     @pytest.mark.asyncio

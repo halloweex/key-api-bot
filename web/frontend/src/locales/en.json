@@ -1139,6 +1139,7 @@
   "sms.funnel.customers": "Customers on file",
   "sms.funnel.filtered": "Match the conditions",
   "sms.funnel.inWindow": "Last order within the time asked",
+  "sms.funnel.notBought": "Have not bought since the first campaign",
   "sms.funnel.phone": "Have a 380… mobile number",
   "sms.funnel.reachable": "Number not rejected by the operator in 2+ campaigns",
   "sms.funnel.rootTarget": "In the first campaign's target arm",

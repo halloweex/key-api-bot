@@ -1811,9 +1811,11 @@ export type SmsFunnelStage =
   | 'reachable'
   | 'uniquePhone'
   // A follow-up's roster: the first campaign's target arm, and those of them
-  // the gateway accepted. Its last stage is `reachable`, as above.
+  // the gateway accepted; then `subscribed` and `reachable`, as above, and
+  // last whoever has not bought since the first campaign went out.
   | 'rootTarget'
   | 'accepted'
+  | 'notBought'
 
 export interface SmsFunnelStep {
   stage: SmsFunnelStage

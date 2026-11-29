@@ -1139,6 +1139,7 @@
   "sms.funnel.customers": "Покупці в базі",
   "sms.funnel.filtered": "Відповідають умовам",
   "sms.funnel.inWindow": "Останнє замовлення — у заданому строку",
+  "sms.funnel.notBought": "Не купували після першої кампанії",
   "sms.funnel.phone": "З мобільним номером 380…",
   "sms.funnel.reachable": "Номер не відхилений оператором у 2+ кампаніях",
   "sms.funnel.rootTarget": "У цільовій групі першої кампанії",

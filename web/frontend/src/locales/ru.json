@@ -1139,6 +1139,7 @@
   "sms.funnel.customers": "Покупатели в базе",
   "sms.funnel.filtered": "Подходят под условия",
   "sms.funnel.inWindow": "Последний заказ — в заданном сроке",
+  "sms.funnel.notBought": "Не покупали после первой кампании",
   "sms.funnel.phone": "С мобильным номером 380…",
   "sms.funnel.reachable": "Номер не отклонён оператором в 2+ кампаниях",
   "sms.funnel.rootTarget": "В целевой группе первой кампании",
