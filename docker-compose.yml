@@ -474,14 +474,24 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
-      - ./nginx/error.html:/etc/nginx/html/error.html:ro
-      # The routes the Rust pilot answers. A DIRECTORY, unlike the three file
-      # mounts above: switching a route is a line in routes.conf and
-      # `nginx -s reload`, and a single-file mount keeps the inode a
-      # `git reset --hard` replaced — the reload would re-read the old file
-      # and report success (deploy/postgres-move-runbook.md).
+      # The configuration as a DIRECTORY, nginx/ itself, where a deploy's
+      # `git reset --hard` writes every new file. It was three single-file
+      # mounts until 2026-11-29. Such a mount is bound to the inode it saw when
+      # the container was created, and the reset replaces the file: nginx went
+      # on reading the old one, `nginx -s reload` re-read it and reported
+      # success, and an edit reached nginx only when something recreated the
+      # container (2026-08-23; #420's send timeout, 2026-11-29). Through a
+      # directory each open finds the file the reset wrote, and every deploy
+      # reloads nginx (deploy.yml): an edit lands with no restart.
+      - ./nginx:/etc/nginx/ks:ro
+      # The one file mounted alone, at the path nginx opens at start. It
+      # includes /etc/nginx/ks/nginx.conf and never changes, so the inode it
+      # was mounted with cannot go stale.
+      - ./nginx/entry.conf:/etc/nginx/nginx.conf:ro
+      # The routes the Rust pilot answers, a directory for the same reason:
+      # switching a route is a line in routes.conf and `nginx -s reload`
+      # (deploy/postgres-move-runbook.md). The same files are under
+      # /etc/nginx/ks/rust too; their includes name this path.
       - ./nginx/rust:/etc/nginx/rust:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
       # The /api request log (nginx.conf, `ks_api`), on the host so it outlives
@@ -493,6 +503,9 @@ services:
     mem_limit: 128m
     cpus: 0.25
     healthcheck:
+      # `nginx -t` reads the files on disk, not what nginx has loaded: after a
+      # deploy whose file nginx rejects, this turns unhealthy while nginx goes
+      # on serving the configuration it has (and the deploy has failed).
       test: ["CMD-SHELL", "nginx -t || exit 1"]
       interval: 30s
       timeout: 5s
