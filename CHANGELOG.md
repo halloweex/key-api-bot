@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.377
+
+- fix(deploy): nginx config edits land with the deploy, without a restart
+
+
 ## 3.0.376
 
 - fix(sms): a send outlives the app's 30-second request timeout
