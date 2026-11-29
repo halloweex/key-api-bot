@@ -404,9 +404,14 @@ WebSocket can hold one for hours. It is longer than any request is given (300
 s for the SMS send and the other slow endpoints), so a reload cuts only a
 WebSocket, which the page reconnects at once.
 
-What still recreates nginx, a ~12 s outage while the old one waits out its
-connections, is a change to its own service in `docker-compose.yml` or a new
-`nginx:alpine` image pulled by `docker compose pull`.
+What still recreates nginx is a change to its own service in
+`docker-compose.yml`, or a new `nginx:alpine` image pulled by `docker compose
+pull`. In a deploy, nginx is then down from its stop until web is healthy
+again, because it waits for web. That was 19 s on 2026-11-29, #421's own
+deploy, inside web's restart, and the browser got a refused connection
+instead of the error page. Recreated by hand with `--no-deps`, nginx takes up
+to Docker's 10 s stop timeout while the old one waits out its connections (12
+s that afternoon).
 
 ### Before any rollback to an image from before step 14
 
