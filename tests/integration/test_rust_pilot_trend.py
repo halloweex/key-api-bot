@@ -398,48 +398,10 @@ async def _ask(python, rust, query: str, now: Optional[str]):
     return py, rs
 
 
-def _first_difference(a, b, path="$") -> Optional[str]:
-    """Where two parsed bodies part, typed: `0` is not `0.0`, nor `-0.0`."""
-    if type(a) is not type(b):
-        return f"{path}: {a!r} against {b!r}"
-    if isinstance(a, dict):
-        for key in sorted(set(a) | set(b)):
-            if key not in a or key not in b:
-                return f"{path}.{key}: only on one side"
-            found = _first_difference(a[key], b[key], f"{path}.{key}")
-            if found:
-                return found
-        return None
-    if isinstance(a, list):
-        if len(a) != len(b):
-            return f"{path}: {len(a)} items against {len(b)}"
-        for i, (x, y) in enumerate(zip(a, b)):
-            found = _first_difference(x, y, f"{path}[{i}]")
-            if found:
-                return found
-        return None
-    return None if repr(a) == repr(b) else f"{path}: {a!r} against {b!r}"
-
-
-def _differs(py, rs) -> Optional[str]:
-    if py.status_code != rs.status_code:
-        return f"status {py.status_code} against {rs.status_code}: {rs.text[:200]}"
-    if py.headers.get("content-type") != rs.headers.get("content-type"):
-        return f"content-type {py.headers.get('content-type')} against {rs.headers.get('content-type')}"
-    # GZipMiddleware's `Vary: Accept-Encoding`, which the app's stack puts on
-    # every answer with a body and the pilot sets without compressing (`vary`
-    # in its http.rs).
-    if py.headers.get("vary") != rs.headers.get("vary"):
-        return f"vary {py.headers.get('vary')!r} against {rs.headers.get('vary')!r}"
-    try:
-        a, b = json.loads(py.content), json.loads(rs.content)
-    except ValueError:
-        return "a body that is not JSON"
-    canonical = [json.dumps(x, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-                 for x in (a, b)]
-    if canonical[0] == canonical[1]:
-        return None
-    return _first_difference(a, b) or "the same values, differently serialised"
+# The comparison is the daily shadow's (core/rust_trend_shadow.py): the
+# harness and the shadow on production hold Rust to one rule. The status, the
+# content type, `Vary`, and the JSON once keys are sorted.
+from core.rust_trend_shadow import differs as _differs  # noqa: E402
 
 
 def test_the_seed_puts_each_midnight_order_on_its_kyiv_day(seeded):
@@ -529,6 +491,28 @@ async def test_today_on_the_real_clock(services):
             break
     assert _differs(py, rs) is None, _differs(py, rs)
     assert py.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_the_daily_shadow_finds_nothing_on_the_seed(services):
+    """What the shadow asks on production every evening (core/rust_trend_shadow.py),
+    asked here on the seed at the real clock through the shadow's own
+    comparison: Python, Rust, Python for each request. Rust must answer
+    every request itself, and every answer must be Python's; a request that
+    failed here would be a finding on every evening of the seven."""
+    from core import rust_trend_shadow as shadow
+
+    python, rust = services
+    _Clock.pinned = None
+    now = datetime.now(timezone.utc)
+    queries = shadow.cases(now.astimezone(KYIV).date(), now.date())
+    tally = await shadow.compare_all(python, rust, queries, run=f"{_RUN}-shadow")
+    _REPORT["shadow"] = tally.summary()
+    assert len(queries) == 1170
+    assert tally.complete, tally.summary()
+    assert not tally.handed, tally.summary()
+    assert not tally.different, tally.summary()
+    assert tally.agreed == len(queries)
 
 
 # The page phase: an ordinary Wednesday, and the first of a month at its Kyiv

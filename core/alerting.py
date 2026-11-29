@@ -509,6 +509,14 @@ from core import rust_api_watch as _rust_watch  # noqa: E402
 for _key in _rust_watch.CONDITIONS:
     REGISTRY[_key] = _c(_rust_watch.CLEARS[_key])
 
+# The Rust trend in shadow (core/rust_trend_shadow.py): three conditions on
+# its own layer, WARN, a line in the 09:00 digest and never a page. Read off
+# the module that files them.
+from core import rust_trend_shadow as _trend_shadow  # noqa: E402
+
+for _key in _trend_shadow.CONDITIONS:
+    REGISTRY[_key] = _c(_trend_shadow.CLEARS[_key])
+
 
 # Channel messages that ride the same throttle machinery but are not
 # conditions: the digest is a scheduled report. (canary:recovery lived here
