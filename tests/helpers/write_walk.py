@@ -162,13 +162,22 @@ class _Module:
             return template
         return None
 
-    def texts(self, fn, modules, seen=None, bindings=None):
+    def texts(self, fn, modules, seen=None, bindings=None, stack=()):
         """Every SQL-ish string `fn` can execute: its own literals and
         f-strings, the constants it names, and — transitively — what the
         synchronous helpers it calls return (`_statement`, `_insert`,
         `silver_pass2_sql`), rendered with the arguments this call passes
-        them where the walk can know those."""
+        them where the walk can know those.
+
+        A function already on the walk's own call path (`stack`) is not
+        walked again. A recursive function adds nothing its first call did
+        not, and one whose argument grows on each call never repeats a mark:
+        `first_difference(…, f"{path}.{key}")` in core/rust_trend_shadow.py
+        walked forever."""
         seen = set() if seen is None else seen
+        here = (self.name, fn.name)
+        if here in stack:
+            return []
         mark = (self.name, fn.name, tuple(sorted((bindings or {}).items())))
         if mark in seen:
             return []
@@ -203,7 +212,7 @@ class _Module:
                         known = self.value(kw.value, modules, bindings) if kw.arg else None
                         if known is not None:
                             bound[kw.arg] = known
-                    out += callee_module.texts(callee, modules, seen, bound)
+                    out += callee_module.texts(callee, modules, seen, bound, stack + (here,))
         return out
 
 
