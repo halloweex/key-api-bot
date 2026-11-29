@@ -81,6 +81,11 @@ def collect_static_check_names() -> set:
     from core import rust_api_watch
 
     names |= set(rust_api_watch.CONDITIONS)
+    # The Rust trend in shadow, the same way: its judgement files the
+    # module's constants (tests/unit/test_rust_trend_shadow.py holds that).
+    from core import rust_trend_shadow
+
+    names |= set(rust_trend_shadow.CONDITIONS)
     return names
 
 
