@@ -1803,7 +1803,12 @@ through `/message/status.json`. What replaced that:
 
 - **Batches and timeouts.** `RECIPIENTS_PER_REQUEST` is 1 000. A send request
   waits `send_timeout` (120 s), and every other gateway call waits 20 s.
-  nginx gives the send path 300 s.
+  The send and its "send the rest" get 300 s in nginx and in the app's own
+  request timeout (`web.middleware.SLOW_ENDPOINT_PATTERNS`). Until 2026-11-29
+  the app cut both at 30 s, because their paths carry the campaign's name and
+  `SLOW_ENDPOINTS` holds exact paths. So a roster above ~6 500 was answered 504
+  mid-send while every batch still went out (the Black Friday follow-up of
+  8 178 took 42 s).
 - **Each batch on record at once.** It is written as soon as it lands
   (`record_sms_send(final=False)`). The final write fills only what is still
   empty, so a delivery report that landed in between keeps its status.
