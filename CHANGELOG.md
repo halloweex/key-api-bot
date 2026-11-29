@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.376
+
+- fix(sms): a send outlives the app's 30-second request timeout
+
+
 ## 3.0.375
 
 - fix(sms): the follow-up's summary says buyers since are left out too
