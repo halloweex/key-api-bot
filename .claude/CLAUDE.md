@@ -381,6 +381,33 @@ cd /opt/key-api-bot
 docker compose pull && docker compose up -d
 ```
 
+### nginx's configuration lands with the deploy
+
+`nginx/` reaches nginx as a directory (`/etc/nginx/ks`), and every Python
+deploy runs `nginx -t`, then `nginx -s reload`, after `up -d` and before the
+health gate. An edit of `nginx.conf`, `security-headers.conf` or `error.html`
+is live once the deploy is green, with no restart. A file nginx rejects fails
+the deploy at `-t`, and nginx goes on serving what it has.
+
+Until 2026-11-29 those three files were single-file bind mounts. Such a mount
+keeps the inode it saw when the container was created, and `git reset --hard`
+replaces the file. The reload re-read the old file and reported success, and
+an edit waited for something to recreate nginx: #420's SMS send timeout was
+recreated in by hand. `nginx/entry.conf` is now the one file mounted alone, at
+`/etc/nginx/nginx.conf`. It only includes the configuration and never
+changes, so every `nginx -t` and `-s reload` needs no `-c`. No service may
+bind-mount a single file of the checkout
+(`tests/unit/test_nginx_config_reaches_nginx.py`).
+
+`worker_shutdown_timeout 330s` bounds the old worker each reload leaves: a
+WebSocket can hold one for hours. It is longer than any request is given (300
+s for the SMS send and the other slow endpoints), so a reload cuts only a
+WebSocket, which the page reconnects at once.
+
+What still recreates nginx, a ~12 s outage while the old one waits out its
+connections, is a change to its own service in `docker-compose.yml` or a new
+`nginx:alpine` image pulled by `docker compose pull`.
+
 ### Before any rollback to an image from before step 14
 
 Every image built before S14-00 routes by the latch, the flags and the

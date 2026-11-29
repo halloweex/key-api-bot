@@ -310,6 +310,26 @@ jobs:
               docker logs --tail=100 ks-migrate 2>&1 || true
               exit 1
             fi
+            # nginx reads its configuration at start and on a reload, never
+            # in between. The files reach it through a directory mount
+            # (docker-compose.yml), so what the reset above wrote is what a
+            # reload reads, and `up -d` recreates nginx only when its own
+            # service changes: every deploy reloads it, edit or none. Until
+            # 2026-11-29 no deploy did, and an edit waited for a recreate.
+            # `-t` first: a file nginx rejects fails the run here, and nginx
+            # goes on serving the configuration it has. The reload is graceful
+            # (nginx.conf, `worker_shutdown_timeout`). A container `up -d` has
+            # just recreated may not have written the pid file `-s reload`
+            # finds its master by, hence the retries. The health gate below
+            # then goes through the reloaded nginx.
+            if ! docker exec keycrm-nginx nginx -t; then
+              echo "::error::nginx rejects the configuration of this commit; it goes on serving the previous one"
+              exit 1
+            fi
+            if ! timeout 30 sh -c 'until docker exec keycrm-nginx nginx -s reload; do sleep 1; done'; then
+              echo "::error::nginx did not take the reload"
+              exit 1
+            fi
             # A container that starts and then falls over must fail the run,
             # not pass it quietly. web is not published on the host, so the
             # gate goes through nginx — which also proves the proxy is up.
