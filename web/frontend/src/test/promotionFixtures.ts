@@ -87,6 +87,33 @@ export function promotionHistories(today: string = kyivToday()): PromotionVersio
   ]
 }
 
+/** The promotion the server recorded from an SMS send, awaiting «Вірно». */
+export const UNCONFIRMED_ID = 7
+/** Another one, whose confirm the fake always refuses with 409: it was confirmed elsewhere (the bot). */
+export const CONFIRM_REFUSED_ID = 8
+
+/**
+ * Two promotions made by the server from an SMS send (`source: 'sms_auto'`):
+ * dates and discount read from the text, and the note it writes. Append them
+ * to `promotionHistories()` for a story of the unconfirmed state.
+ */
+export function unconfirmedHistories(today: string = kyivToday()): PromotionVersion[][] {
+  const note = 'Заведена автоматически при отправке рассылки. Проверьте даты и скидку.'
+  const sent = base({
+    id: UNCONFIRMED_ID, name: 'black-friday-2026-11-26', kind: 'black_friday',
+    starts_on: today, ends_on: addDays(today, 4), discount_pct: 50,
+    channels: ['sms'], sms_campaign: 'black-friday-2026-11-26', note,
+  })
+  const elsewhere = base({
+    id: CONFIRM_REFUSED_ID, name: 'cyber-week', starts_on: addDays(today, 6), ends_on: addDays(today, 6),
+    channels: ['sms'], sms_campaign: 'cyber-week', note,
+  })
+  return [
+    [version(sent, 1, at(today, 0, '09:30:00'), { source: 'sms_auto' })],
+    [version(elsewhere, 1, at(today, 0, '09:35:00'), { source: 'sms_auto' })],
+  ]
+}
+
 /** A promotion as the list answers it: its latest version. */
 export function currentOf(versions: PromotionVersion[]): Promotion {
   const last = versions[versions.length - 1]
@@ -157,7 +184,10 @@ export function installPromotionsApi(
   }
 }
 
-function save(state: FakeState, id: number, body: Partial<PromotionIn>, status?: 'planned' | 'cancelled') {
+function save(
+  state: FakeState, id: number, body: Partial<PromotionIn>, status?: 'planned' | 'cancelled',
+  source?: PromotionVersion['source'],
+) {
   const versions = state.store.get(id) ?? []
   const last = versions[versions.length - 1]
   const next: PromotionVersion = {
@@ -166,7 +196,7 @@ function save(state: FakeState, id: number, body: Partial<PromotionIn>, status?:
     id,
     version: (last?.version ?? 0) + 1,
     status: status ?? last?.status ?? 'planned',
-    source: body.source ?? last?.source ?? 'form',
+    source: source ?? body.source ?? last?.source ?? 'form',
     recorded_at: new Date().toISOString(),
     recorded_by_me: true,
   }
@@ -202,7 +232,7 @@ function respond(state: FakeState, url: URL, init?: RequestInit): Response | nul
   if (path === '/api/promotions' && method === 'POST' && body) {
     return json(save(state, state.nextId++, body, 'planned'), 201)
   }
-  const m = /^\/api\/promotions\/(\d+)(?:\/(versions|cancel|restore))?$/.exec(path)
+  const m = /^\/api\/promotions\/(\d+)(?:\/(versions|cancel|restore|confirm))?$/.exec(path)
   const versions = m ? state.store.get(Number(m[1])) : undefined
   if (!m || !versions) return json({ detail: 'Not Found' }, 404)
   const id = Number(m[1])
@@ -212,6 +242,13 @@ function respond(state: FakeState, url: URL, init?: RequestInit): Response | nul
     return status === 'cancelled'
       ? json({ detail: 'promotion: already cancelled' }, 409)
       : json(save(state, id, {}, 'cancelled'))
+  }
+  if (m[2] === 'confirm') {
+    // Nothing to confirm: not from a send, already confirmed, or cancelled.
+    const last = versions[versions.length - 1]
+    return last.source !== 'sms_auto' || status === 'cancelled' || id === CONFIRM_REFUSED_ID
+      ? json({ detail: 'promotion: nothing to confirm' }, 409)
+      : json(save(state, id, {}, undefined, 'form_from_sms'))
   }
   if (m[2] === 'restore') {
     return status !== 'cancelled'

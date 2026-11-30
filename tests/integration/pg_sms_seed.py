@@ -41,13 +41,16 @@ needs_postgres = pytest.mark.skipif(
 # What `/sms` reads and writes. The audience reads Silver's orders through
 # `silver.order_lines` (a view over orders, lines, products and categories),
 # the buyers, the costs, the opt-outs and the buyers' gender; the campaigns
-# are the tab's own state.
+# are the tab's own state. A send records the promotion it announces
+# (`core/promo_from_sms.py`, revision 0040), so the promotions' versions are
+# emptied with the rest: one left behind would name a campaign the next test
+# freezes again, and stop its send recording one.
 SMS_TABLES = (
     "app.sms_dlr_events", "app.sms_campaign_members", "app.sms_campaigns",
     "app.sms_audience_presets", "app.marketing_optouts",
     "silver.orders", "bronze.order_products", "bronze.products",
     "bronze.categories", "bronze.buyers", "bronze.offer_stocks",
-    "app.buyer_gender",
+    "app.buyer_gender", "app.promotion_versions",
 )
 # Who may open the dashboard, and what each level may do there.
 ACCESS_TABLES = ("app.dashboard_users", "app.role_permissions")

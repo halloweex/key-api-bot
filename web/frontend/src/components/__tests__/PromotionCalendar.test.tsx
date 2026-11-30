@@ -35,6 +35,7 @@ vi.mock('../../hooks/useApi', () => ({
   usePromotionVersions: () => ({ data: undefined, isLoading: false, error: null, refetch: vi.fn() }),
   useSavePromotion: () => ({ mutate: store.save, isPending: false }),
   useCancelPromotion: () => ({ mutate: store.cancel, isPending: false }),
+  useConfirmPromotion: () => ({ mutate: vi.fn(), isPending: false }),
   useRestorePromotion: () => ({ mutate: store.restore, isPending: false }),
   useSmsCampaigns: (enabled: boolean) => {
     store.smsEnabled.push(enabled)

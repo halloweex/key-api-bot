@@ -99,8 +99,9 @@ from bot.handlers_legacy import (
     check_and_broadcast_milestones,
     # The button on an alert
     alert_action_callback,
-    # The Monday question about promotions
+    # The Monday question about promotions, and the question after an SMS send
     promo_ask_callback,
+    promo_sms_callback,
 )
 
 __all__ = [
@@ -187,4 +188,5 @@ __all__ = [
     # The button on an alert
     "alert_action_callback",
     "promo_ask_callback",
+    "promo_sms_callback",
 ]

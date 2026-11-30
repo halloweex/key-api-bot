@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from typing import Annotated, Any, Dict, List, Literal, NoReturn, Optional, Union
 
+from core import promo_from_sms
 from core.duckdb_constants import REVENUE_SOURCE_IDS
 from core.filters import EARLIEST_DATE, LATEST_DATE
 from core.gender import CONFIDENCE_LADDER, GENDERS
@@ -1747,6 +1748,10 @@ async def send_sms_campaign(
         summary["accepted"], summary["stoplisted"], summary["failed"],
         len(b.uncertain), unsent,
     )
+    # The promotion this send announces, recorded by itself and unconfirmed
+    # (`core/promo_from_sms.py`): after the send is on record, before its
+    # answer, which it never changes — the hook raises nothing.
+    await promo_from_sms.after_send(store, campaign)
     return _answer_send(campaign, summary, b, unsent, channel)
 
 
@@ -1857,6 +1862,9 @@ async def send_rest_of_sms_campaign(
         summary["accepted"], summary["stoplisted"], summary["failed"],
         len(b.uncertain), unsent,
     )
+    # As after the send: the promotion is recorded once, by whichever of the
+    # two first finds a message of the campaign accepted.
+    await promo_from_sms.after_send(store, campaign)
     if b.stop is not None and not b.went and b.stop.unsent:
         logger.error("TurboSMS rest send failed: campaign=%s error=%s", campaign, b.stop)
         raise SmsRefusal(502, str(b.stop), "gateway_refused", error=str(b.stop))

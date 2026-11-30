@@ -79,6 +79,7 @@ export {
   useSavePromotion,
   useCancelPromotion,
   useRestorePromotion,
+  useConfirmPromotion,
 } from './useApi'
 
 // Shared chart hooks

@@ -35,16 +35,17 @@ def _sql_without_comments() -> str:
 
 
 class TestTheRevision:
-    def test_it_follows_0038_and_is_the_head_the_code_requires(self):
-        """Kills: 0039 hung off anything but the discount columns, or the pin
-        left at 0038 — web would read tables a database at 0038 does not
-        have. `test_pg_plumbing` holds the pin to the directory's head."""
+    def test_it_follows_0038_and_is_in_the_lineage_the_code_requires(self):
+        """Kills: 0039 hung off anything but the discount columns, or left out
+        of the line the code requires — web would read tables a database
+        without it does not have. It was the head until 0040, which follows
+        it (`tests/unit/test_promotion_source_revision.py`);
+        `test_pg_plumbing` holds the pin to the directory's head."""
         from core import pg
 
         rev = _module()
         assert rev.revision == REV_ID
         assert rev.down_revision == "0038_order_discounts"
-        assert pg.REQUIRED_REVISION == REV_ID
         assert REV_ID in [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
 
     def test_it_creates_exactly_the_three_tables_and_the_sequence(self):

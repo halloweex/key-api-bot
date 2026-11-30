@@ -11,11 +11,17 @@ Pinned here, each named by the mutation it kills:
   refuses (an in-memory connection stands in for Postgres);
 - the routes: 201, 400, 404, 409, a refused read as the 503 naming
   `promotions`, and the `marketing` tab — view to read, edit to save;
-- the table has one writer, reached from the four saves alone, and they from
-  the routes alone.
+- the table has one writer, reached from the six saves alone, and they from
+  the routes, the hook after an SMS send and the bot's taps alone;
+- what the server records from an SMS send (revision 0040): `create_from_sms`
+  writes nothing for a campaign a promotion names, read under the lock;
+  `confirm` writes the same content as `form_from_sms`; a PUT confirms an
+  unconfirmed promotion though nothing changed; the bot's cancel refuses a
+  confirmed one; `sms_auto` never comes from a request.
 
 The server's half — the CHECKs, concurrent saves, `as_of`, the API over a
-real database — is `tests/integration/test_promotions_pg.py`.
+real database — is `tests/integration/test_promotions_pg.py` and, for what an
+SMS send records, `tests/integration/test_promo_from_sms_pg.py`.
 """
 from __future__ import annotations
 
@@ -364,6 +370,9 @@ class _Conn:
             self.m.log.append("NEXTVAL")
             self.m.next_id += 1
             return self.m.next_id
+        if sql == promotions._NAMES_CAMPAIGN_SQL:
+            self.m.log.append("NAMED?")
+            return 1 if any(r["sms_campaign"] == args[0] for r in self.m.rows) else None
         assert sql == promotions._INSERT_SQL, sql
         names = ("promotion_id", "version", "previous", "recorded_by", "source", "status",
                  "name", "starts_on", "ends_on", "start_time", "kind", "discount_pct",
@@ -554,6 +563,184 @@ class TestTheSmsLink:
         assert (cleared.version, cleared.data.sms_campaign) == (2, None)
 
 
+# ─── What the server records from an SMS send (revision 0040) ────────────────
+
+def _from_sms(**over) -> promotions.PromotionIn:
+    """What `core.promo_from_sms.draft` records for a send of «bf-2026»."""
+    fields: Dict[str, Any] = dict(
+        name="bf-2026", starts_on=date(2026, 11, 26), ends_on=date(2026, 11, 30),
+        kind="black_friday", scope="store", discount_pct=Decimal("50.00"),
+        channels=("sms",), sms_campaign="bf-2026", note="Перевірте", source="sms_auto")
+    fields.update(over)
+    return promotions.PromotionIn(**fields)
+
+
+class TestWhatTheServerRecords:
+    @pytest.mark.asyncio
+    async def test_a_send_is_version_one_unconfirmed_and_nobodys(self, memory):
+        """The named read comes under the lock and before an id is taken.
+        Kills: the check outside the lock (two sends of one campaign would
+        both record), or an id spent on a promotion never written."""
+        made = await promotions.create_from_sms(_from_sms())
+        assert made is not None
+        assert (made.version, made.status, made.recorded_by, made.data.source) == (
+            1, "planned", None, "sms_auto")
+        assert promotions.is_unconfirmed(made)
+        assert memory.log == ["BEGIN", "LOCK", "NAMED?", "NEXTVAL", "INSERT v1", "COMMIT"]
+        assert memory.rows[0]["recorded_by"] is None and memory.rows[0]["source"] == "sms_auto"
+
+    @pytest.mark.asyncio
+    async def test_a_campaign_any_version_names_records_nothing(self, memory):
+        """A promotion typed by hand from the SMS — cancelled since, and
+        renamed away from the campaign in a later version — still names it.
+        Kills: reading only current versions, or only planned ones."""
+        typed = await promotions.create(
+            promotions.parse(_payload(sms_campaign="bf-2026")), by=1, sms_view=True)
+        await promotions.update(typed.id, promotions.parse(_payload(name="Інша")), by=1,
+                                sms_view=True)
+        await promotions.cancel(typed.id, by=1)
+        memory.log.clear()
+        assert await promotions.create_from_sms(_from_sms()) is None
+        assert memory.log == ["BEGIN", "LOCK", "NAMED?", "ROLLBACK"]
+        assert len(memory.rows) == 3 and memory.next_id == 1
+
+    @pytest.mark.asyncio
+    async def test_a_second_send_of_the_campaign_records_nothing(self, memory):
+        first = await promotions.create_from_sms(_from_sms())
+        assert await promotions.create_from_sms(_from_sms(ends_on=date(2026, 12, 1))) is None
+        assert first is not None and len(memory.rows) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("over", [{"source": "form"}, {"source": "form_from_sms"},
+                                      {"sms_campaign": None}])
+    async def test_only_an_sms_auto_naming_its_campaign_is_recorded(self, memory, over):
+        with pytest.raises(ValueError):
+            await promotions.create_from_sms(_from_sms(**over))
+        assert memory.rows == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("save", ["create", "update"])
+    async def test_a_save_from_a_request_never_says_sms_auto(self, memory, save):
+        """`parse` refuses it in a body; this is the line behind it for any
+        other caller. Kills: a typed promotion marked unconfirmed."""
+        made = await promotions.create(promotions.parse(_payload()), by=1)
+        data = replace(promotions.parse(_payload(name="Y")), source="sms_auto")
+        with pytest.raises(ValueError, match="sms_auto"):
+            if save == "create":
+                await promotions.create(data, by=1)
+            else:
+                await promotions.update(made.id, data, by=1)
+        assert len(memory.rows) == 1
+
+    @pytest.mark.parametrize("body", [_payload(source="sms_auto")])
+    def test_a_body_saying_sms_auto_is_refused(self, body):
+        assert _refused(body).field == "source"
+
+    @pytest.mark.asyncio
+    async def test_confirming_writes_the_same_content_from_sms(self, memory):
+        """Though `same_content` calls it unchanged. Kills: a confirmation
+        that wrote nothing, or one that changed what the server recorded."""
+        made = await promotions.create_from_sms(_from_sms())
+        assert made is not None
+        memory.log.clear()
+        confirmed = await promotions.confirm(made.id, by=777)
+        assert memory.log == ["BEGIN", "LOCK", "LATEST", "INSERT v2", "COMMIT"]
+        assert (confirmed.version, confirmed.status, confirmed.recorded_by) == (2, "planned", 777)
+        assert confirmed.data == replace(made.data, source="form_from_sms")
+        assert made.data.same_content(confirmed.data)
+        assert not promotions.is_unconfirmed(confirmed)
+
+    @pytest.mark.asyncio
+    async def test_there_is_nothing_to_confirm_but_an_unconfirmed_one(self, memory):
+        """Confirmed already, typed by hand, cancelled: 409 with the version
+        it was decided on, nothing written. Kills: a second confirmation
+        version per tap, or a cancelled promotion planned again by «Верно»."""
+        made = await promotions.create_from_sms(_from_sms())
+        typed = await promotions.create(promotions.parse(_payload()), by=1)
+        assert made is not None
+        await promotions.confirm(made.id, by=1)
+        with pytest.raises(promotions.PromotionConflict, match="nothing to confirm") as again:
+            await promotions.confirm(made.id, by=1)
+        assert again.value.current is not None and again.value.current.version == 2
+        with pytest.raises(promotions.PromotionConflict, match="nothing to confirm"):
+            await promotions.confirm(typed.id, by=1)
+        other = await promotions.create_from_sms(_from_sms(sms_campaign="bf-2027"))
+        assert other is not None
+        await promotions.cancel(other.id, by=1)
+        with pytest.raises(promotions.PromotionConflict, match="is cancelled") as gone:
+            await promotions.confirm(other.id, by=1)
+        assert gone.value.current is not None and gone.value.current.status == "cancelled"
+        with pytest.raises(promotions.PromotionNotFound):
+            await promotions.confirm(99, by=1)
+        assert [r["version"] for r in memory.rows if r["promotion_id"] == made.id] == [1, 2]
+
+    @pytest.mark.asyncio
+    async def test_a_save_through_the_form_confirms_it_though_nothing_changed(self, memory):
+        """The form sends the promotion back as it reads it, with its own
+        source. Kills: «Зберегти» over an unconfirmed promotion writing
+        nothing and leaving it unconfirmed."""
+        made = await promotions.create_from_sms(_from_sms())
+        assert made is not None
+        body = {**promotions.to_json(made), "source": "form_from_sms"}
+        saved = await promotions.update(made.id, promotions.parse(body), by=5, sms_view=True)
+        assert (saved.version, saved.data.source) == (2, "form_from_sms")
+        assert made.data.same_content(saved.data)
+        again = await promotions.update(made.id, promotions.parse(body), by=5, sms_view=True)
+        assert again == saved and len(memory.rows) == 2
+
+    @pytest.mark.asyncio
+    async def test_without_the_sms_view_the_form_confirms_it_from_sms(self, memory):
+        """A version the server recorded from a send says already that the
+        promotion came from one: saying `form_from_sms` over it is no news
+        for the `sms` tab, as «Верно» is not. Kills: a marketing editor
+        without /sms refused the save the confirm endpoint lets them make."""
+        made = await promotions.create_from_sms(_from_sms())
+        assert made is not None
+        shown = {**promotions.to_json(made), "sms_campaign": None, "source": "form_from_sms"}
+        saved = await promotions.update(made.id, promotions.parse(shown), by=5)
+        assert (saved.data.source, saved.data.sms_campaign) == ("form_from_sms", "bf-2026")
+
+    @pytest.mark.asyncio
+    async def test_the_bots_cancel_refuses_one_somebody_confirmed(self, memory):
+        """[Не акция] answers the question about what the server recorded. A
+        late tap on another recipient's copy must not undo a confirmation.
+        The page's cancel still cancels it."""
+        made = await promotions.create_from_sms(_from_sms())
+        assert made is not None
+        await promotions.confirm(made.id, by=1)
+        with pytest.raises(promotions.PromotionConflict, match="is confirmed") as late:
+            await promotions.cancel(made.id, by=2, unconfirmed_only=True)
+        assert late.value.current is not None and late.value.current.data.source == "form_from_sms"
+        cancelled = await promotions.cancel(made.id, by=2)
+        assert cancelled.status == "cancelled"
+
+        other = await promotions.create_from_sms(_from_sms(sms_campaign="bf-2027"))
+        assert other is not None
+        dismissed = await promotions.cancel(other.id, by=3, unconfirmed_only=True)
+        assert (dismissed.status, dismissed.data.source) == ("cancelled", "sms_auto")
+        assert not promotions.is_unconfirmed(dismissed)
+
+    @pytest.mark.asyncio
+    async def test_a_connection_handed_in_is_the_one_written_on(self, memory, monkeypatch):
+        """The bot's adapter hands its own connection: `core.pg`'s pool is
+        never asked. Kills: a second path to the database from the bot."""
+        made = await promotions.create_from_sms(_from_sms())
+        assert made is not None
+
+        async def no_pool():
+            raise AssertionError("core.pg's pool asked though a connection was handed in")
+
+        monkeypatch.setattr(promotions, "_pool", no_pool)
+        async with memory.acquire() as conn:
+            confirmed = await promotions.confirm(made.id, by=9, conn=conn)
+            assert confirmed.version == 2
+            other = await promotions.create_from_sms(_from_sms(sms_campaign="x"), conn=conn)
+            assert other is not None
+            dismissed = await promotions.cancel(other.id, by=9, conn=conn,
+                                                unconfirmed_only=True)
+            assert dismissed.status == "cancelled"
+
+
 # ─── The routes ──────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -572,7 +759,7 @@ def saves(monkeypatch):
             return state["promotion"]
         return fake
 
-    for name in ("create", "update", "cancel", "restore", "current", "versions"):
+    for name in ("create", "update", "cancel", "restore", "confirm", "current", "versions"):
         monkeypatch.setattr(promotions, name, record(name))
     state["calls"] = calls
     return state
@@ -636,6 +823,7 @@ class TestTheRoutes:
         ("PUT", "/api/promotions/12", "update"),
         ("POST", "/api/promotions/12/cancel", "cancel"),
         ("POST", "/api/promotions/12/restore", "restore"),
+        ("POST", "/api/promotions/12/confirm", "confirm"),
     ])
     def test_the_saves_answer_the_promotion(self, admin_client, saves, method, path, save):
         response = admin_client.request(method, path, json=_payload())
@@ -645,7 +833,7 @@ class TestTheRoutes:
 
     @pytest.mark.parametrize("method,path", [
         ("PUT", "/api/promotions/99"), ("POST", "/api/promotions/99/cancel"),
-        ("POST", "/api/promotions/99/restore"),
+        ("POST", "/api/promotions/99/restore"), ("POST", "/api/promotions/99/confirm"),
     ])
     def test_an_unknown_id_is_404(self, admin_client, saves, method, path):
         saves["fail"] = promotions.PromotionNotFound(99)
@@ -657,6 +845,7 @@ class TestTheRoutes:
         ("PUT", "/api/promotions/12", "is cancelled: restore it first"),
         ("POST", "/api/promotions/12/cancel", "is already cancelled"),
         ("POST", "/api/promotions/12/restore", "is not cancelled"),
+        ("POST", "/api/promotions/12/confirm", "has nothing to confirm"),
     ])
     def test_what_the_status_refuses_is_409(self, admin_client, saves, method, path, message):
         saves["fail"] = promotions.PromotionConflict(12, message)
@@ -765,13 +954,15 @@ class TestTheMarketingTab:
         assert client.get("/api/promotions/12/versions").status_code == 200
         for method, path in (("POST", "/api/promotions"), ("PUT", "/api/promotions/12"),
                              ("POST", "/api/promotions/12/cancel"),
-                             ("POST", "/api/promotions/12/restore")):
+                             ("POST", "/api/promotions/12/restore"),
+                             ("POST", "/api/promotions/12/confirm")):
             assert client.request(method, path, json=_payload()).status_code == 403, path
 
     def test_an_editor_of_the_tab_saves(self, as_person):
         client = as_person("editor", ["marketing"])
         assert client.post("/api/promotions", json=_payload()).status_code == 201
         assert client.post("/api/promotions/12/cancel").status_code == 200
+        assert client.post("/api/promotions/12/confirm").status_code == 200
 
     def test_an_editor_without_the_tab_sees_nothing(self, as_person):
         client = as_person("editor", ["traffic"])
@@ -804,8 +995,9 @@ class TestTheSmsCampaignIsTheSmsTabs:
         edited = client.put("/api/promotions/12", json=_payload())
         cancelled = client.post("/api/promotions/12/cancel")
         restored = client.post("/api/promotions/12/restore")
+        confirmed = client.post("/api/promotions/12/confirm")
         for answer in (listed, version, made.json(), edited.json(),
-                       cancelled.json(), restored.json()):
+                       cancelled.json(), restored.json(), confirmed.json()):
             assert answer["sms_campaign"] == shown
             assert answer["name"] == "Весняний розпродаж"
 
@@ -902,40 +1094,60 @@ class TestOneWriter:
                     found.append(key)
         assert found == []
 
-    def test_the_writer_is_reached_from_the_four_saves_and_they_from_the_routes(self, walk):
-        """Kills: a save reached from a GET, a job or the bot."""
+    def test_the_writer_is_reached_from_the_six_saves_and_they_from_their_doors(self, walk):
+        """The routes; the hook after an SMS send (`create_from_sms`); the
+        bot's two taps (`confirm`, the cancel), through its adapter. Kills: a
+        save reached from a GET, a job, or the bot by any other way."""
         import ast
 
         assert walk.callers.get(("core/promotions.py", "_write_version")) == {
             ("core/promotions.py", "create"), ("core/promotions.py", "update"),
-            ("core/promotions.py", "cancel"), ("core/promotions.py", "restore")}
+            ("core/promotions.py", "cancel"), ("core/promotions.py", "restore"),
+            ("core/promotions.py", "confirm"), ("core/promotions.py", "create_from_sms")}
         expected = {
             "create": {(ROUTES, "create_promotion")},
             "update": {(ROUTES, "update_promotion")},
             "cancel": {(ROUTES, "cancel_promotion")},
             "restore": {(ROUTES, "restore_promotion")},
+            "confirm": {(ROUTES, "confirm_promotion")},
         }
         for save, routes in expected.items():
             callers = walk.callers.get(("core/promotions.py", save), set())
             assert {c for c in callers if c[0] == ROUTES} == routes, save
+        hook = "core/promo_from_sms.py"
+        assert walk.callers.get(("core/promotions.py", "create_from_sms")) == {(hook, "_record")}
+        assert walk.callers.get((hook, "_record")) == {(hook, "after_send")}
+        assert walk.callers.get((hook, "after_send")) == {
+            ("web/routes/api/customers.py", "send_sms_campaign"),
+            ("web/routes/api/customers.py", "send_rest_of_sms_campaign")}
+        # `x.cancel()` of a task resolves to this `cancel` too (the walk's
+        # "more callers, never fewer"); the read off the code below says no
+        # other module reaches a save.
+        assert (hook, "confirm_tap") in walk.callers.get(("core/promotions.py", "confirm"), set())
+        assert (hook, "dismiss_tap") in walk.callers.get(("core/promotions.py", "cancel"), set())
+        assert walk.callers.get((hook, "confirm_tap")) == {
+            ("bot/store_postgres.py", "_confirm_from_sms")}
+        assert walk.callers.get((hook, "dismiss_tap")) == {
+            ("bot/store_postgres.py", "_dismiss_from_sms")}
 
         # `x.update()` elsewhere resolves to every function of that name (the
         # walk's "more callers, never fewer"), so who reaches the saves is
         # read off the code itself: a call through a name bound to
         # `core.promotions`, or a save imported from it by name.
+        saves = set(expected) | {"create_from_sms"}
         reaching = set()
         for module in walk.modules.values():
             aliases = {a for a, target in module.module_aliases.items()
                        if target == "core.promotions"}
             imported = {name for name, (src, attr) in module.imports.items()
-                        if src == "core.promotions" and attr in expected}
+                        if src == "core.promotions" and attr in saves}
             for node in ast.walk(module.tree):
                 if not isinstance(node, ast.Call):
                     continue
                 f = node.func
                 if (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
-                        and f.value.id in aliases and f.attr in expected):
+                        and f.value.id in aliases and f.attr in saves):
                     reaching.add(module.rel)
                 if isinstance(f, ast.Name) and f.id in imported:
                     reaching.add(module.rel)
-        assert reaching == {ROUTES}
+        assert reaching == {ROUTES, hook}

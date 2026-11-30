@@ -581,18 +581,25 @@ class SqliteAlertActions:
 
 
 class SqlitePromoAsks:
-    """No answer to the Monday question under SQLite, and it says so.
+    """No answer about promotions under SQLite, and it says so.
 
-    The answer belongs in `app.promotion_checkins`, where the web container
-    reads it; a file this process holds is not that table, so `available()`
-    is false and the bot tells the person plainly instead of recording an
-    answer nothing will ever read.
+    The answers belong in `app.promotion_checkins` and
+    `app.promotion_versions`, where the web container reads them; a file this
+    process holds is neither table, so `available()` is false and the bot
+    tells the person plainly instead of recording an answer nothing will ever
+    read.
     """
 
     def available(self) -> bool:
         return False
 
     def record_none(self, *, period_from, period_to, by_user_id: int):
+        return None
+
+    def confirm_from_sms(self, *, promotion_id: int, by_user_id: int):
+        return None
+
+    def dismiss_from_sms(self, *, promotion_id: int, by_user_id: int):
         return None
 
 

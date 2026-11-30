@@ -71,3 +71,28 @@ export function useScrollIntoViewWhenSettled(
     return stop
   }, [ref, active])
 }
+
+// ─── /marketing?promotion=<id> ───────────────────────────────────────────────
+//
+// The bot's «Змінити» on a promotion it recorded from an SMS send opens the
+// dashboard on that promotion's form. The id is a query parameter, read here
+// and cleared when the form closes, so a reload does not reopen it.
+
+/** The positive integer in `?<name>=`, or null. */
+export function useSearchParamId(name: string): number | null {
+  const raw = useSyncExternalStore(
+    subscribe,
+    () => new URLSearchParams(window.location.search).get(name) ?? '',
+    () => '',
+  )
+  return /^[1-9]\d{0,9}$/.test(raw) ? Number(raw) : null
+}
+
+/** Drop `?<name>=` from the address without adding a history entry. */
+export function clearSearchParam(name: string): void {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has(name)) return
+  url.searchParams.delete(name)
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  window.dispatchEvent(new CustomEvent(NAVIGATE_EVENT))
+}

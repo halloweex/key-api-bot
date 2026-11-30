@@ -178,16 +178,23 @@ class TestAlertsGoToAdminsOnly:
         in the job is a bucket of `audience(...)`'s answer, so a send cannot
         be widened beside a line that still reads right.
         `tests/unit/test_promo_asks.py` pins `audience` itself.
+
+        The seventh is the question after an SMS send about the promotion the
+        server recorded from it (`core/promo_from_sms.py`, revision 0040). The
+        owner agreed it goes to the Monday question's readers, so it is
+        `notify`, held to the same dataflow: written to `audience(...)` and
+        nobody else. It carries a campaign's name, its days and its discount
+        — what the person already sees on /marketing — and three buttons.
         """
         hits = []
         for path in ("core/scheduler.py", "core/store.py",
                      "core/alerting.py", "core/alert_escalator.py",
                      "core/alert_archive.py", "core/prediction_service.py",
-                     "core/promo_asks.py",
+                     "core/promo_asks.py", "core/promo_from_sms.py",
                      "bot/main.py", "bot/canary.py", "bot/memory_watch.py",
                      "web/routes/api/webhooks.py"):
             hits += [(path, *c) for c in _calls_with_chat_ids(path)]
-        assert len(hits) == 6, hits
+        assert len(hits) == 7, hits
         assert {name for _, name, _ in hits} == {
             "send_rich_message_http",
             "send_admin_photo_http",
@@ -202,14 +209,16 @@ class TestAlertsGoToAdminsOnly:
                 f"chat_ids= at scheduler:{line} is not the weekly report"
             )
 
-        (question,) = [hit for hit in hits if hit[0] == "core/promo_asks.py"]
-        assert question[1] == "send_admin_message_http", question
-        tree = ast.parse((ROOT / "core/promo_asks.py").read_text())
-        (sender,) = [fn for fn in ast.walk(tree)
-                     if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-                     and fn.lineno <= question[2] <= fn.end_lineno]
-        assert sender.name == "run_weekly_ask"
-        _assert_written_to_its_audience_alone(sender)
+        for path, name in (("core/promo_asks.py", "run_weekly_ask"),
+                           ("core/promo_from_sms.py", "notify")):
+            (question,) = [hit for hit in hits if hit[0] == path]
+            assert question[1] == "send_admin_message_http", question
+            tree = ast.parse((ROOT / path).read_text())
+            (sender,) = [fn for fn in ast.walk(tree)
+                         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and fn.lineno <= question[2] <= (fn.end_lineno or fn.lineno)]
+            assert sender.name == name
+            _assert_written_to_its_audience_alone(sender)
 
     @pytest.mark.parametrize("body", list(_WIDENED.values()), ids=list(_WIDENED))
     def test_the_dataflow_guard_refuses_a_widened_question(self, body):
