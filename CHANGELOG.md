@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.378
+
+- feat(sms): «Кроме тех, кто…» — exclusion rules in the campaign audience
+- docs(claude): what an nginx recreate costs in a deploy, as measured
+
+
 ## 3.0.377
 
 - fix(deploy): nginx config edits land with the deploy, without a restart
