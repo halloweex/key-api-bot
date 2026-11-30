@@ -22,13 +22,18 @@
  * - `nobody` — its own conditions match no customer (`matched` is 0). The
  *   probes read `matched` too, so the campaign's common rules play no part.
  * - `unreachable` — they match people none of whom can be messaged (no valid
- *   number, opted out, or outside the campaign's value level). The probes
- *   read the people reached, and the level is probed as one more "condition".
+ *   number, opted out, outside the campaign's value level, or taken out by
+ *   its exclusions). The probes read the people reached; the level and the
+ *   exclusions are probed as one more "condition" each.
+ *
+ * `matched` is counted before the exclusions, so a `nobody` probe asks
+ * without them: they change nothing it reads, and leaving them in would only
+ * make each probe slower and re-ask it whenever a rule changes.
  */
 import { audienceToParams } from './smsAudience'
 import {
-  conditionProblem, definitionToCriteria, newId,
-  type AudienceDefinition, type Condition,
+  appliedExclusions, conditionProblem, definitionToCriteria, newId,
+  type AudienceDefinition, type Condition, type ExclusionRule,
 } from './smsConditions'
 import type { SmsAudienceGroupShare, SmsSegmentsResponse } from '../types/api'
 
@@ -36,6 +41,8 @@ export type EmptyKind = 'nobody' | 'unreachable'
 
 /** The probe that asks about the campaign's value level, not a condition. */
 export const LEVEL = 'level'
+/** The probe that asks about the campaign's exclusions. */
+export const EXCLUDED = 'excluded'
 
 export function emptyKind(share: SmsAudienceGroupShare | undefined): EmptyKind | null {
   if (!share) return null
@@ -67,15 +74,22 @@ export function diagnosisProbes(
 ): DiagnosisProbe[] {
   const conditions = applied(def, index)
   if (kind === 'nobody' && conditions.length < 2) return []
-  const ask = (without: string, groupConditions: Condition[], tiers = def.tiers) => ({
+  const rules = kind === 'nobody' ? [] : appliedExclusions(def)
+  const ask = (
+    without: string, groupConditions: Condition[], tiers = def.tiers,
+    exclusions: ExclusionRule[] = rules,
+  ) => ({
     key: `diagnose:${index}:${without}`,
     without,
     params: audienceToParams(definitionToCriteria({
-      ...def, tiers, groups: [{ id: newId('g'), conditions: groupConditions }],
+      ...def, tiers, exclusions, groups: [{ id: newId('g'), conditions: groupConditions }],
     }, today)),
   })
   const probes = conditions.map((c) => ask(c.id, conditions.filter((x) => x !== c)))
   if (kind === 'unreachable' && def.tiers.length > 0) probes.push(ask(LEVEL, conditions, []))
+  if (kind === 'unreachable' && rules.length > 0) {
+    probes.push(ask(EXCLUDED, conditions, def.tiers, []))
+  }
   return probes
 }
 
@@ -97,6 +111,8 @@ export type GroupDiagnosis =
   | { kind: 'together' }
   /** Unreachable: the campaign's value level leaves nobody to message. */
   | { kind: 'level'; without: number }
+  /** Unreachable: the campaign's exclusions take every one of them out. */
+  | { kind: 'excluded'; without: number }
   /** Unreachable: without this condition, `without` could be messaged. */
   | { kind: 'reach'; conditionId: string; without: number }
 
@@ -116,13 +132,17 @@ export function diagnoseGroup(
     return { kind: 'alone', conditionId: conditions[0].id }
   }
   const asked = [...conditions.map((c) => c.id),
-    ...(kind === 'unreachable' && def.tiers.length > 0 ? [LEVEL] : [])]
+    ...(kind === 'unreachable' && def.tiers.length > 0 ? [LEVEL] : []),
+    ...(kind === 'unreachable' && appliedExclusions(def).length > 0 ? [EXCLUDED] : [])]
   if (asked.some((id) => counts[id] === undefined)) return 'pending'
   if (asked.some((id) => counts[id] === null)) return null
   const n = (id: string) => counts[id] as number
 
   if (kind === 'unreachable') {
     if (asked.includes(LEVEL) && n(LEVEL) > 0) return { kind: 'level', without: n(LEVEL) }
+    if (asked.includes(EXCLUDED) && n(EXCLUDED) > 0) {
+      return { kind: 'excluded', without: n(EXCLUDED) }
+    }
     const best = conditions.map((c) => c.id).sort((a, b) => n(b) - n(a))[0]
     return n(best) > 0 ? { kind: 'reach', conditionId: best, without: n(best) } : null
   }

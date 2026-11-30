@@ -36,6 +36,7 @@ export function PeriodControl({
   unavailable = 'disable',
   ariaLabel,
   today = kyivToday(),
+  dayChips = DAY_CHIPS,
 }: {
   value: PeriodValue
   onChange: (next: PeriodValue) => void
@@ -46,6 +47,9 @@ export function PeriodControl({
   unavailable?: 'disable' | 'hide'
   ariaLabel: string
   today?: string
+  /** The quick picks beside "the last N days": months for an audience's
+   *  history, days for an exclusion (`EXCLUSION_DAY_CHIPS`). */
+  dayChips?: number[]
 }) {
   const { t } = useTranslation()
 
@@ -90,7 +94,7 @@ export function PeriodControl({
               unit={plural(t, 'word.days', value.days ?? 5)}
             />
             <Wrapper dir="row" gap="xs" wrap>
-              {DAY_CHIPS.map((d) => (
+              {dayChips.map((d) => (
                 <FilterChip
                   key={d}
                   size="md"

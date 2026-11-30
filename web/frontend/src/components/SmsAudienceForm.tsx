@@ -4,20 +4,25 @@ import { Plus } from 'lucide-react'
 import { AudienceGroupCard } from './AudienceGroupCard'
 import { Button } from './Button'
 import { FilterChip } from './FilterChip'
+import { SmsExclusions, type QuickExclusion } from './SmsExclusions'
+import type { SentCampaignOption } from './SmsExclusionEditor'
 import { TemplateChips } from './TemplateChips'
 import { Wrapper } from './Wrapper'
 import { useBrands, useCategories, useSmsAudienceCounts } from '../hooks/useApi'
 import { useIsPhone } from '../hooks/useMediaQuery'
 import {
-  applyTemplate, definitionToCriteria, emptyConditionGroup, newId, TEMPLATE_KEYS,
-  type AudienceDefinition, type ConditionGroup, type TemplateKey,
+  appliedExclusions, applyTemplate, definitionToCriteria, emptyConditionGroup, lastSentDate,
+  MAX_EXCLUSION_RULES, newId, QUICK_EXCLUSIONS, quickExclusion, sameExclusion, TEMPLATE_KEYS,
+  type AudienceDefinition, type ConditionGroup, type ExclusionRule, type TemplateKey,
 } from '../utils/smsConditions'
 import { audienceToParams, MAX_AUDIENCE_GROUPS } from '../utils/smsAudience'
 import {
   diagnoseGroup, diagnosisProbes, emptyKind, probeCount, type EmptyKind,
 } from '../utils/smsGroupDiagnosis'
 import { formatNumber } from '../utils/formatters'
-import type { SmsAudienceGroupShare, SmsSegment, SmsTier } from '../types/api'
+import type {
+  SmsAudienceGroupShare, SmsCampaignSummary, SmsExclusionShare, SmsSegment, SmsTier,
+} from '../types/api'
 
 // ─── SmsAudienceForm ─────────────────────────────────────────────────────────
 //
@@ -32,16 +37,23 @@ import type { SmsAudienceGroupShare, SmsSegment, SmsTier } from '../types/api'
 //    each of which fills the groups with ordinary, editable conditions;
 // 2. the groups: each one sentences joined by «и», and the groups joined by
 //    «ИЛИ» — a customer is in the audience if they match any group;
-// 3. what is common to the whole campaign: the value level as a filter.
+// 3. «Кроме тех, кто…» — who is taken out of the union, by phone number
+//    (`SmsExclusions`, 2026-11-30);
+// 4. what is common to the whole campaign: the value level as a filter.
 //
 // How the result is measured — the split by value level, its thresholds, the
 // ranking basis — is step 2's, beside the control group.
 //
-// Two kinds of preview besides the audience's own, both asked in turn through
+// Three kinds of preview besides the audience's own, all asked in turn through
 // one queue (`useSmsAudienceCounts`): which condition emptied a group, for a
-// group that brings nobody, and how many each template would select, once the
-// templates are on screen. The groups' questions go first — they are about the
-// audience being built.
+// group that brings nobody; what each quick exclusion would remove on top of
+// the rules set, once those picks are on screen; and how many each template
+// would select, once the templates are. The groups' and the exclusions'
+// questions go first — they are about the audience being built.
+//
+// A template's count is asked without the exclusions: nine previews again
+// after every edit of a rule would spend the minute's allowance on chips
+// nobody is looking at. The row says so once there are exclusions.
 
 // A template that opens with a blank to fill selects nothing in particular yet.
 const UNCOUNTED_TEMPLATES: TemplateKey[] = ['brand']
@@ -62,6 +74,9 @@ export const SmsAudienceForm = memo(function SmsAudienceForm({
   segments,
   library,
   settled = true,
+  exclusionShares,
+  reach,
+  sentCampaigns,
 }: {
   audience: AudienceDefinition
   onChange: (next: AudienceDefinition) => void
@@ -73,6 +88,14 @@ export const SmsAudienceForm = memo(function SmsAudienceForm({
   library?: ReactNode
   /** The shares are this audience's, not a previous one's still on screen. */
   settled?: boolean
+  /** What each finished exclusion removes, in order, from the latest preview. */
+  exclusionShares?: SmsExclusionShare[]
+  /** The audience's numbers before and after the exclusions (the funnel's
+   *  `uniquePhone` and `notExcluded`), from the latest preview. */
+  reach?: { before: number; after: number }
+  /** The campaigns, for «Получил(а) SMS в кампании …» and «после последней
+   *  рассылки»; only the sent ones are offered. */
+  sentCampaigns?: SmsCampaignSummary[]
 }) {
   const { t } = useTranslation()
   const phone = useIsPhone()
@@ -88,6 +111,14 @@ export const SmsAudienceForm = memo(function SmsAudienceForm({
     () => (categories ?? []).map((c) => ({ value: String(c.id), label: c.name })),
     [categories],
   )
+  const categoryName = (id: number) => categoryOptions.find((o) => o.value === String(id))?.label
+
+  // Sent campaigns, newest first: the ones an SMS can have come from.
+  const sent = useMemo<SentCampaignOption[]>(() => (sentCampaigns ?? [])
+    .filter((c): c is SmsCampaignSummary & { sentAt: string } => Boolean(c.sentAt))
+    .sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime())
+    .map((c) => ({ campaign: c.campaign, sentAt: c.sentAt, recipients: c.recipientsSent ?? c.target })),
+  [sentCampaigns])
 
   const groups = audience.groups
   // Shares belong to the groups they were counted for. While a new preview is
@@ -111,14 +142,49 @@ export const SmsAudienceForm = memo(function SmsAudienceForm({
     key: `template:${key}`,
     params: !templatesSeen || UNCOUNTED_TEMPLATES.includes(key) ? null
       : audienceToParams(definitionToCriteria(applyTemplate(key, {
-          grouping, ltvBasis, holdoutPct, tierRules, tiers: [], groups: [],
+          grouping, ltvBasis, holdoutPct, tierRules, tiers: [], groups: [], exclusions: [],
         }).definition)),
   })), [templatesSeen, grouping, ltvBasis, holdoutPct, tierRules])
 
+  // ── What each quick exclusion would remove on top of the rules set ──────
+  // The audience with the rules already set and the pick added: the pick's
+  // `onlyHere` — removed by it and by no other rule — is exactly what it
+  // adds. Asked without the campaign's name, which only moves the arms, and
+  // only once this audience's own count has settled.
+  const [quickSeen, setQuickSeen] = useState(false)
+  const lastSent = lastSentDate(sent)
+  const quickRules = useMemo(
+    () => QUICK_EXCLUSIONS
+      .map((key) => ({ key, rule: quickExclusion(key, lastSent) }))
+      .filter((q): q is { key: typeof q.key; rule: ExclusionRule } => q.rule !== null),
+    [lastSent],
+  )
+  const rules = audience.exclusions
+  const quickParams = useMemo(() => {
+    const set = appliedExclusions(audience)
+    return quickRules.map(({ key, rule }) => ({
+      key: `exclude:${key}`,
+      params: !quickSeen || !settled || rules.length >= MAX_EXCLUSION_RULES
+        || rules.some((r) => sameExclusion(r, rule)) ? null
+        : audienceToParams(definitionToCriteria({ ...audience, exclusions: [...set, rule] })),
+    }))
+  }, [quickSeen, settled, quickRules, audience, rules])
+
   const counts = useSmsAudienceCounts([
     ...probes.map((p) => ({ key: p.key, params: p.params })),
+    ...quickParams,
     ...templateParams,
   ])
+
+  const quick: QuickExclusion[] = quickRules.map(({ key, rule }) => {
+    const c = counts[`exclude:${key}`]
+    const on = rules.some((r) => sameExclusion(r, rule))
+    if (on || !quickSeen || rules.length >= MAX_EXCLUSION_RULES) return { key, rule }
+    if (!settled || !c || c.status === 'loading') return { key, rule, count: 'loading' }
+    if (c.status === 'error') return { key, rule }
+    const answer = c.data.exclusions
+    return { key, rule, count: answer?.length ? answer[answer.length - 1].onlyHere : undefined }
+  })
 
   const diagnoses = groups.map((_, i) => {
     const kind = empties[i] as EmptyKind | null | undefined
@@ -169,6 +235,9 @@ export const SmsAudienceForm = memo(function SmsAudienceForm({
         onVisible={() => setTemplatesSeen(true)}
         extra={(
           <Wrapper dir="column" gap="sm">
+            {appliedExclusions(audience).length > 0 && (
+              <p className="text-[11px] text-slate-500">{t('sms.tpl.beforeExclusions')}</p>
+            )}
             {library}
             {beforeTemplate && (
               <Wrapper dir="row" gap="sm" align="center" wrap>
@@ -242,6 +311,23 @@ export const SmsAudienceForm = memo(function SmsAudienceForm({
           </Wrapper>
         )}
       </Wrapper>
+
+      <SmsExclusions
+        rules={rules}
+        onChange={(exclusions) => onChange({ ...audience, exclusions })}
+        shares={settled ? exclusionShares : undefined}
+        reach={settled ? reach : undefined}
+        counting={!settled}
+        quick={quick}
+        onQuickVisible={() => setQuickSeen(true)}
+        campaigns={sent}
+        editingId={editingId}
+        onEditingChange={setEditingId}
+        phone={phone}
+        brandOptions={brandOptions}
+        categoryOptions={categoryOptions}
+        categoryName={categoryName}
+      />
 
       {/* Applied to everybody the groups selected, after one SMS per phone:
           "VIPs only" is the VIPs among the union, not a condition of one

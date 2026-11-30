@@ -167,6 +167,10 @@ export function AudienceGroupCard({
         return t('sms.groupWhy.level', {
           matched: formatNumber(share.matched), ...people(diagnosis.without),
         })
+      case 'excluded':
+        return t('sms.groupWhy.excluded', {
+          matched: formatNumber(share.matched), ...people(diagnosis.without),
+        })
       case 'reach':
         return t('sms.groupWhy.reach', {
           matched: formatNumber(share.matched), condition: named(diagnosis.conditionId),

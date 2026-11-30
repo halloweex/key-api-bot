@@ -1754,6 +1754,57 @@ export interface SmsTierRules {
 }
 
 /**
+ * One exclusion rule as the server reads it: an entry of the `exclude` query
+ * parameter, a JSON array of at most three. A phone number that matches ANY
+ * rule gets no SMS — it is in neither the target arm nor the control.
+ *
+ * `bought` counts a purchase on any sales type and any active source, never a
+ * return or a cancellation; its period and its content are asked of ONE order
+ * line, as a group's "bought" is. `sms` is a message the gateway took for a
+ * target member of a sent campaign, in the last `days` days or in `campaign`.
+ * Snake case, because this is the server's shape and nothing else.
+ */
+export type SmsExcludeRule =
+  | {
+      kind: 'bought'
+      /** `today − order_date <= N` in Kyiv; never beside the dates. */
+      period_days?: number
+      /** Inclusive; either end may be left out, not both. */
+      period_from?: string
+      period_to?: string
+      brands?: string[]
+      category_ids?: number[]
+      promocode?: string
+      source_ids?: number[]
+    }
+  | { kind: 'sms'; days: number }
+  | { kind: 'sms'; campaign: string }
+
+/** A rule as the server validated it, with the dates it resolved to — what a
+ *  frozen campaign states it used. */
+export type SmsExcludeRuleResolved = SmsExcludeRule & {
+  /** `bought`: the period as dates (null for an open end); `sms` of the last
+   *  N days: the first day it reaches; `sms` of a campaign: when it went out. */
+  resolved?: {
+    from?: string | null; to?: string | null; since?: string | null; sentAt?: string | null
+  }
+}
+
+/** What one exclusion rule does to the audience, counted in phone numbers. */
+export interface SmsExclusionShare {
+  /** The rule, 1-based, in the order the rules were sent. */
+  rule: number
+  /** Numbers in the whole base that match it. */
+  matched: number
+  /** Numbers of this audience (after one SMS per phone) it removes. */
+  removed: number
+  /** Of those, how many were in the target arm: SMS that will not be sent. */
+  removedTarget: number
+  /** Removed by this rule and by no other. */
+  onlyHere: number
+}
+
+/**
  * The whole audience definition: how it is split, ranked, and narrowed.
  *
  * `groups` is who it is for — one or more groups, ORed. Everything else is
@@ -1768,6 +1819,9 @@ export interface SmsAudienceCriteria {
   tierRules: SmsTierRules
   /** 1..MAX_AUDIENCE_GROUPS. The first is what the audience was before groups. */
   groups: SmsAudienceGroup[]
+  /** Who is taken out of the union, by phone number. Absent is nobody, and
+   *  then the query string is exactly the one sent before exclusions. */
+  exclude?: SmsExcludeRule[]
 }
 
 /** A saved audience. Built-ins ship with the page and cannot be edited. */
@@ -1810,6 +1864,9 @@ export type SmsFunnelStage =
   // opt-out, nobody asked; the operator keeps refusing the number.
   | 'reachable'
   | 'uniquePhone'
+  // The numbers left once the exclusions took theirs out — only when the
+  // audience has exclusions, right after `uniquePhone`.
+  | 'notExcluded'
   // A follow-up's roster: the first campaign's target arm, and those of them
   // the gateway accepted; then `subscribed` and `reachable`, as above, and
   // last whoever has not bought since the first campaign went out.
@@ -1840,10 +1897,17 @@ export interface SmsSegmentsResponse {
     filters?: Record<string, unknown>
     /** Every group, in the store's field names. Absent before groups shipped. */
     groups?: Array<{ maxRecencyDays: number; filters: Record<string, unknown> }>
+    /** The exclusions as the server validated them, each with the dates it
+     *  resolved to. Only when the audience has exclusions. */
+    exclude?: SmsExcludeRuleResolved[]
   }
   grouping?: SmsGrouping
   /** Each group's share of the audience. Absent on a follow-up's roster. */
   groups?: SmsAudienceGroupShare[]
+  /** What each exclusion rule removes, one per rule sent, in order. Only when
+   *  the audience has exclusions; `totals`, `segments` and each group's
+   *  `recipients` are then counted after them. */
+  exclusions?: SmsExclusionShare[]
   /** Set when this is a follow-up's roster — the campaign it follows. Its
    *  `criteria` then carry no thresholds: the people are that campaign's. */
   followUpOf?: string | null

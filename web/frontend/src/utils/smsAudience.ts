@@ -169,6 +169,12 @@ export function audienceToParams(
   if (rest.length > 0) {
     p.set('or_groups', JSON.stringify(rest.map(groupValues)))
   }
+  // Who is taken out of the union, by phone number: one JSON array beside
+  // the groups, in the server's own shape. Absent when there are none, so an
+  // audience without exclusions asks exactly what it asked before them.
+  if (audience.exclude && audience.exclude.length > 0) {
+    p.set('exclude', JSON.stringify(audience.exclude))
+  }
 
   for (const [key, value] of Object.entries(extra)) {
     if (value !== undefined && value !== '') p.set(key, value)

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { CalendarClock, ShoppingBag, Tag } from 'lucide-react'
+import { CalendarClock, MessageSquare, ShoppingBag, Tag } from 'lucide-react'
 import { Button } from './Button'
 import { ConditionRow } from './ConditionRow'
 import { NumberWithUnit } from './NumberWithUnit'
@@ -22,7 +22,7 @@ import type { IconComponent } from './icons'
  */
 
 function Live({
-  icon, label, blanks, problem, hint, initialEditing = false, editor,
+  icon, label, blanks, problem, hint, initialEditing = false, editor, tone,
 }: {
   icon: IconComponent
   label: string
@@ -31,6 +31,7 @@ function Live({
   hint?: ReactNode
   initialEditing?: boolean
   editor?: ReactNode
+  tone?: 'include' | 'exclude'
 }) {
   const [editing, setEditing] = useState(initialEditing)
   const [removed, setRemoved] = useState(false)
@@ -55,6 +56,7 @@ function Live({
       doneLabel="Done"
       problem={problem}
       hint={hint}
+      tone={tone}
     >
       {editor}
     </ConditionRow>
@@ -188,6 +190,43 @@ export const WithHint: Story = {
           <Button size="sm" variant="secondary">It&apos;s 92 days</Button>
         </Wrapper>
       }
+    />
+  ),
+}
+
+/**
+ * The same row inside «Кроме тех, кто…» (`tone="exclude"`): a rule that takes
+ * people out of the audience, in the exclusion block's rose so it never reads
+ * as one more condition of a group. Under it, the dates a relative period
+ * means today and what the rule removes, from the latest preview.
+ */
+export const ExclusionRule: Story = {
+  render: () => (
+    <Live
+      tone="exclude"
+      icon={ShoppingBag}
+      label="Bought"
+      blanks={['anything', 'in the last 7 days']}
+      hint={
+        <Wrapper dir="column" gap="xs">
+          <span className="text-xs text-slate-500">= Nov 23 to Nov 30, 2026, both included</span>
+          <span className="text-xs text-slate-700">removes 449 numbers, 405 of them would get the SMS</span>
+        </Wrapper>
+      }
+      editor={<OrdersEditor />}
+    />
+  ),
+}
+
+/** An exclusion rule not filled in yet: left out of the count, and it holds the step. */
+export const ExclusionRuleUnfinished: Story = {
+  render: () => (
+    <Live
+      tone="exclude"
+      icon={MessageSquare}
+      label="Got an SMS"
+      blanks={['in the last … days']}
+      problem="Not filled in — not counted yet."
     />
   ),
 }

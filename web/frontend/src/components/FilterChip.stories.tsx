@@ -40,6 +40,12 @@ export const Blue: Story = {
   render: () => <ChipRow tone="blue" />,
 }
 
+/** The SMS audience's exclusion block («Кроме тех, кто…»): a chip there takes people out. */
+export const Rose: Story = {
+  args: { active: true, onClick: () => {}, children: 'chip' },
+  render: () => <ChipRow tone="rose" />,
+}
+
 export const Disabled: Story = {
   args: { active: false, onClick: () => {}, children: 'unavailable', disabled: true },
 }

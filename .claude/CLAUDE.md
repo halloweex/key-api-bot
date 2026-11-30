@@ -1481,6 +1481,43 @@ On production on 2026-10-17, the new code's own SQL beside plain SQL: «2+ с
   can change without a clean-up. On production on 2026-10-18 it removed 17 of
   18 104 people from "all buyers".
 
+**«Кроме тех, кто…»: exclusions** (owner's request, 2026-11-30: «исключить
+купивших за период и другие фильтры»). Groups only OR, so until then the one
+exclusion was the follow-up's "bought since the first campaign".
+
+- **The block.** It sits under the groups: up to three rules
+  (`MAX_EXCLUSION_RULES`), each one sentence. A number any rule names gets no
+  SMS and is in neither arm.
+- **Two kinds of rule.**
+  - **bought** — «Купил(а) [бренд / категорию / промокод] [в канале] [за
+    период]». Content and period are one order line's. It counts every sales
+    type on revenue sources, never a return or cancellation: the follow-up's
+    rule.
+  - **sms** — «Получил(а) SMS за последние N дней | в кампании X». It counts
+    a sent campaign's target members whose message the gateway took; a
+    control never counts.
+- **By number, after the dedupe.** A number is named when any buyer record
+  with the same last nine digits matches. The rule is applied in `screened`,
+  after the one-SMS-per-phone dedupe (`core/sql_dialect.py`). So every
+  remaining number keeps the record that won it and its arm
+  (`assign_arm` hashes the buyer). A per-buyer flag before the dedupe would
+  promote a sibling with another arm. That is what the shared-number tests in
+  `tests/integration/test_sms_exclusions.py` refuse.
+- **Why every sales type.** Groups still count only the campaign's sales
+  type. Measured on 2026-11-30 on the Black Friday audience (9 305 numbers):
+  "bought since 26.11" removed 449 numbers, 405 of them targets. Seven of those
+  bought only in the offline store, which a retail-only rule would have
+  missed.
+- **Transport.** `exclude` is a JSON array, refused strictly like `or_groups`
+  (`exclude[i]: …`). It is accepted by the preview, the CSV and the freeze,
+  and refused beside `follow_up_of`. Without it the SQL, the response and the
+  frozen criteria are byte-identical to before.
+- **What comes back.** With rules, the response adds a funnel stage
+  `notExcluded` and `exclusions[]` (`matched`, `removed`, `removedTarget`,
+  `onlyHere`). The frozen `criteria.exclude` records each rule with
+  `resolved` dates, so a campaign says which days it excluded.
+- **When it is decided.** Exclusions are evaluated at freeze, not at send.
+
 ### Where a sign-in returns (`next`)
 
 A page that sends an anonymous visitor to /login names itself in `?next=`

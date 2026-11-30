@@ -21,6 +21,12 @@ import type { SmsSegmentsResponse } from '../types/api'
  * matches nobody, as it does on production. A template's own query answers
  * with what production counted for it on 2026-10-17, so the chips read as
  * they do there.
+ *
+ * Exclusions (`exclude`) are answered too: each rule takes a fixed run of the
+ * audience's numbers — the last seven days' buyers contain the ones since the
+ * last campaign, as they do — so the counts under each rule, «только из-за
+ * этого», the quick picks' increments, the bar's «исключено N» and the
+ * funnel's «Не исключены» all agree with each other.
  */
 
 const BASE: SmsSegmentsResponse = {
@@ -50,7 +56,7 @@ const BASE: SmsSegmentsResponse = {
 /** What production counted for each template's own query (no campaign name,
  *  one group), 2026-10-17, retail. */
 function templateCount(p: URLSearchParams): number | null {
-  if (p.has('campaign') || p.has('or_groups')) return null
+  if (p.has('campaign') || p.has('or_groups') || p.has('exclude')) return null
   const has = (k: string) => p.has(k)
   if (p.get('tier') === 'VIP') return 2_041
   if (p.get('period_days') === '30') return 1_185
@@ -63,7 +69,50 @@ function templateCount(p: URLSearchParams): number | null {
   return null
 }
 
+/** Which of the audience's numbers (by position) one exclusion rule takes. */
+function excludedRun(rule: Record<string, unknown>, size: number): [number, number] {
+  const run = (from: number, to: number): [number, number] =>
+    [Math.round(from * size), Math.round(to * size)]
+  if (rule.kind === 'sms') return rule.campaign ? run(0.1, 0.85) : run(0.05, 0.9)
+  if (rule.period_days === 7) return run(0, 0.065)
+  if (rule.period_from) return run(0, 0.05)
+  return run(0.97, 0.98)
+}
+
+/** The audience less its exclusions, the way the server answers it. */
+function withExclusions(answer: SmsSegmentsResponse, raw: string | null): SmsSegmentsResponse {
+  if (!raw) return answer
+  const rules = JSON.parse(raw) as Array<Record<string, unknown>>
+  const before = answer.totals.customers
+  const runs = rules.map((r) => excludedRun(r, before))
+  const hits = new Uint8Array(before)
+  for (const [from, to] of runs) for (let i = from; i < to; i++) hits[i] += 1
+  const removedAll = hits.reduce((n, h) => n + (h > 0 ? 1 : 0), 0)
+  const exclusions = runs.map(([from, to], i) => {
+    let only = 0
+    for (let j = from; j < to; j++) if (hits[j] === 1) only += 1
+    return {
+      rule: i + 1, matched: Math.round((to - from) * 1.2), removed: to - from,
+      removedTarget: Math.round((to - from) * 0.9), onlyHere: only,
+    }
+  })
+  const after = before - removedAll
+  const target = Math.round(after * 0.9)
+  return {
+    ...answer,
+    exclusions,
+    funnel: [...answer.funnel, { stage: 'notExcluded', remaining: after }],
+    segments: answer.segments.map((s) => ({ ...s, total: after, target, holdout: after - target })),
+    totals: { customers: after, target, holdout: after - target },
+  }
+}
+
 function segments(params: URLSearchParams): SmsSegmentsResponse {
+  if (params.has('follow_up_of')) return FOLLOW_UP
+  return withExclusions(audienceSegments(params), params.get('exclude'))
+}
+
+function audienceSegments(params: URLSearchParams): SmsSegmentsResponse {
   const counted = templateCount(params)
   if (counted != null) {
     const target = Math.round(counted * 0.9)
@@ -89,8 +138,38 @@ function segments(params: URLSearchParams): SmsSegmentsResponse {
   return { ...BASE, groups }
 }
 
+// Sent yesterday: what a follow-up can follow, and what «bought since the last
+// campaign» counts from.
+const YESTERDAY = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString()
+
+/** A follow-up's roster: the first campaign's accepted targets, no control. */
+const FOLLOW_UP: SmsSegmentsResponse = {
+  ...BASE,
+  followUpOf: 'nov-promo',
+  funnel: [
+    { stage: 'rootTarget', remaining: 3_691 },
+    { stage: 'accepted', remaining: 3_640 },
+    { stage: 'subscribed', remaining: 3_633 },
+    { stage: 'reachable', remaining: 3_630 },
+    { stage: 'notBought', remaining: 3_402 },
+  ],
+  segments: [{ ...BASE.segments[0], total: 3_402, target: 3_402, holdout: 0 }],
+  totals: { customers: 3_402, target: 3_402, holdout: 0 },
+}
+
 const CAMPAIGNS = {
   campaigns: [{
+    campaign: 'nov-promo', ltvBasis: 'margin', salesType: 'retail', holdoutPct: 10,
+    promocode: null, exportedAt: YESTERDAY, sentAt: YESTERDAY,
+    notes: null, members: 4_101, target: 3_691, holdout: 410, recipientsSent: 3_691,
+    followUpOf: null,
+    criteria: {
+      grouping: 'single', ltvBasis: 'margin', holdoutPct: 10,
+      groups: [{ maxRecencyDays: 3650, filters: { orders_min: 1 } }],
+      exclude: [{ kind: 'bought', period_days: 7,
+                  resolved: { from: '2026-11-21', to: '2026-11-28' } }],
+    },
+  }, {
     campaign: 'oct-promo', ltvBasis: 'margin', salesType: 'retail', holdoutPct: 10,
     promocode: null, exportedAt: '2026-10-01T09:00:00Z', sentAt: '2026-10-01T10:00:00Z',
     notes: null, members: 4_064, target: 3_635, holdout: 429, followUpOf: null,
@@ -141,23 +220,25 @@ function installFakeApi() {
 }
 
 /** A draft in session storage is how the wizard opens on an audience. */
-function seedDraft(audience: AudienceDefinition | null) {
+function seedDraft(audience: AudienceDefinition | null, followUpOf?: string) {
   try {
     sessionStorage.clear()
     if (audience) {
       sessionStorage.setItem('sms.campaignDraft.v2', JSON.stringify({
         audience: definitionToPreset(audience), campaign: '', promocode: '', text: '',
-        presetName: '', followUp: false, followUpOf: '',
+        presetName: '', followUp: Boolean(followUpOf), followUpOf: followUpOf ?? '',
       }))
     }
   } catch { /* storage blocked: the wizard opens empty */ }
 }
 
-function Harness({ audience, children }: { audience: AudienceDefinition | null; children: ReactNode }) {
+function Harness({
+  audience, followUpOf, children,
+}: { audience: AudienceDefinition | null; followUpOf?: string; children: ReactNode }) {
   // Once per story: seeded before the wizard first reads the draft.
   const [client] = useState(() => {
     installFakeApi()
-    seedDraft(audience)
+    seedDraft(audience, followUpOf)
     return new QueryClient({ defaultOptions: { queries: { retry: false } } })
   })
   return (
@@ -236,6 +317,48 @@ export const NinetyTwoOrders: Story = {
       groups: [{ id: 'a', conditions: [{ id: 'a1', type: 'orders', op: 'atLeast', count: 92,
         countMax: null, period: { kind: 'all' } }] }],
     }}>
+      <SmsCampaignWizard {...args} />
+    </Harness>
+  ),
+}
+
+// ─── Exclusions ──────────────────────────────────────────────────────────────
+
+/** The owner's request of 2026-11-30: the same people, less whoever bought since the last campaign. */
+const WITH_EXCLUSIONS: AudienceDefinition = {
+  ...emptyDefinition(),
+  groups: [{ id: 'a', conditions: [{ id: 'a1', type: 'orders', op: 'atLeast', count: 1,
+    countMax: null, period: { kind: 'all' } }] }],
+  exclusions: [{
+    id: 'x1', kind: 'bought', period: { kind: 'last', days: 7 },
+    brands: [], categoryIds: [], promocode: '', sourceIds: [],
+  }],
+}
+
+/**
+ * «Кроме тех, кто…» under the groups: the rule, what it removes, the quick
+ * picks with what each would add, and the bar with «исключено N» — every
+ * number after the exclusions, «Далее · N получателей» included.
+ */
+export const WithExclusions: Story = {
+  render: (args) => <Harness audience={WITH_EXCLUSIONS}><SmsCampaignWizard {...args} /></Harness>,
+}
+
+/** The same on a phone, where a rule is edited in a bottom sheet. */
+export const WithExclusionsOnAPhone: Story = {
+  ...WithExclusions,
+  globals: { viewport: { value: 'mobile2', isRotated: false } },
+}
+
+/**
+ * A follow-up has no exclusions block: its people are the first campaign's
+ * accepted targets, and whoever bought since it went out is left out on its
+ * own (the funnel's last stage). The draft here carries an exclusion; the
+ * follow-up neither shows it nor sends it.
+ */
+export const FollowUpHasNoExclusions: Story = {
+  render: (args) => (
+    <Harness audience={WITH_EXCLUSIONS} followUpOf="nov-promo">
       <SmsCampaignWizard {...args} />
     </Harness>
   ),

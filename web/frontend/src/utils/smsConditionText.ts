@@ -13,9 +13,11 @@ import { formatCurrency, formatNumber } from './formatters'
 import { plural, type T } from './plural'
 import { formatDay, isIsoDate } from './smsDates'
 import {
-  conditionProblem, definitionFromFrozen, SOURCES,
-  type AudienceDefinition, type BoughtCondition, type Condition, type ConditionGroup,
-  type OrdersCondition, type PeriodValue, type SourceCondition, type WhenValue,
+  appliedExclusions, conditionProblem, definitionFromFrozen, exclusionsFromParams,
+  isCampaignExclusion, SOURCES,
+  type AudienceDefinition, type BoughtCondition, type BoughtExclusion, type Condition,
+  type ConditionGroup, type ExclusionRule, type OrdersCondition, type PeriodValue,
+  type SourceCondition, type WhenValue,
 } from './smsConditions'
 import type { SmsTier } from '../types/api'
 
@@ -190,6 +192,90 @@ export function conditionSentence(
   }
 }
 
+// ─── An exclusion, for its card ──────────────────────────────────────────────
+
+/** What a "bought" rule names: «что-нибудь», «бренд Anua из категории Маски
+ *  с промокодом KS» — one order line, so one phrase. */
+function boughtWhat(r: BoughtExclusion, t: T, ctx: PhraseContext): string {
+  const what: string[] = []
+  if (r.brands.length) what.push(t('sms.excl.what.brands', { names: list(r.brands, t) }))
+  if (r.categoryIds.length) {
+    what.push(t('sms.excl.what.categories', {
+      names: list(r.categoryIds.map((id) => ctx.categoryName?.(id) ?? `#${id}`), t),
+    }))
+  }
+  if (r.promocode.trim()) what.push(t('sms.excl.what.promo', { code: r.promocode.trim() }))
+  return what.length ? what.join(' ') : t('sms.excl.what.anything')
+}
+
+/**
+ * A rule's sentence: the fixed words and the blanks that open its editor.
+ * «Купил(а)» [что-нибудь] [за последние 7 дней]; «Получил(а) SMS»
+ * [в кампании «black-friday»].
+ */
+export function exclusionSentence(
+  r: ExclusionRule, t: T, ctx: PhraseContext = {},
+): { label: string; blanks: string[] } {
+  if (r.kind === 'sms') {
+    return {
+      label: t('sms.excl.label.sms'),
+      blanks: [isCampaignExclusion(r)
+        ? (r.campaign.trim()
+            ? t('sms.excl.inCampaign', { campaign: r.campaign.trim() })
+            : t('sms.excl.pickCampaign'))
+        : periodPhrase({ kind: 'last', days: r.days }, t)],
+    }
+  }
+  const blanks = [boughtWhat(r, t, ctx)]
+  if (r.sourceIds.length) {
+    blanks.push(t('sms.excl.via', { names: list(r.sourceIds.map((id) => sourceLabel(id, t)), t) }))
+  }
+  blanks.push(periodPhrase(r.period, t))
+  return { label: t('sms.excl.label.bought'), blanks }
+}
+
+/** A rule in a sentence of its own, for a message that names it. */
+export function exclusionNamed(r: ExclusionRule, t: T, ctx: PhraseContext = {}): string {
+  const { label, blanks } = exclusionSentence(r, t, ctx)
+  return [label, ...blanks].join(' ')
+}
+
+/** A rule as a clause inside a longer sentence: «купил(а) что-нибудь за последние 7 дней». */
+export function exclusionClause(r: ExclusionRule, t: T, ctx: PhraseContext = {}): string {
+  return [t(`sms.excl.clause.${r.kind}`), ...exclusionSentence(r, t, ctx).blanks].join(' ')
+}
+
+/**
+ * The exclusions as the server recorded them — a frozen campaign's
+ * `criteria.exclude`, or the preview's validated ones — each a clause with
+ * the dates it used: «купил(а) что-нибудь с 23 ноя по 30 ноя 2026», so a
+ * campaign says which days it excluded, not "the last 7" of some day nobody
+ * remembers. A rule recorded without `resolved` is said as it was set.
+ */
+export function describeExcludeRules(raw: unknown, t: T, ctx: PhraseContext = {}): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((entry) => {
+    const [rule] = exclusionsFromParams([entry])
+    if (!rule) return []
+    const resolvedRaw = (entry as Record<string, unknown>).resolved
+    const resolved = (resolvedRaw && typeof resolvedRaw === 'object'
+      ? resolvedRaw : {}) as Record<string, unknown>
+    const date = (v: unknown) => (isIsoDate(v) ? v : '')
+    if (rule.kind === 'bought') {
+      const from = date(resolved.from)
+      const to = date(resolved.to)
+      return [exclusionClause(
+        from || to ? { ...rule, period: { kind: 'range', from, to } } : rule, t, ctx,
+      )]
+    }
+    const since = date(resolved.since)
+    if (!isCampaignExclusion(rule) && since) {
+      return [`${t('sms.excl.clause.sms')} ${t('sms.cond.since', { from: formatDay(since) })}`]
+    }
+    return [exclusionClause(rule, t, ctx)]
+  })
+}
+
 // ─── The whole audience ──────────────────────────────────────────────────────
 
 /** One condition as a clause of the summary: «2+ заказа с 1 янв по 14 окт 2026». */
@@ -246,16 +332,25 @@ function tierList(tiers: SmsTier[], t: T): string {
  *
  * A group with nothing in it is every buyer, and every buyer OR anything is
  * every buyer, so one empty group says the whole sentence.
+ *
+ * The finished exclusions close it — «…, кроме тех, кто купил(а) что-нибудь
+ * за последние 7 дней» — because the count after the dash is counted after
+ * them. `exclusions: false` leaves them to the caller, which says them on
+ * lines of their own with the dates a frozen campaign used.
  */
 export function audienceSentence(
   def: AudienceDefinition, t: T,
-  { count, ...ctx }: PhraseContext & { count?: number } = {},
+  { count, exclusions = true, ...ctx }: PhraseContext & { count?: number; exclusions?: boolean } = {},
 ): string {
   const clauses = def.groups.map((g) => groupClause(g, t, ctx))
   let head = !clauses.length || clauses.some((c) => c === null)
     ? t('sms.sum.everyone')
     : `${t('sms.sum.prefix')} ${clauses.join(t('sms.sum.or'))}`
   if (def.tiers.length) head += t('sms.sum.tiers', { tiers: tierList(def.tiers, t) })
+  const except = exclusions ? appliedExclusions(def) : []
+  if (except.length) {
+    head += t('sms.sum.except', { rules: list(except.map((r) => exclusionClause(r, t, ctx)), t) })
+  }
   if (count == null) return head
   return t('sms.sum.withCount', {
     sentence: head, count: formatNumber(count), word: plural(t, 'word.people', count),
@@ -276,7 +371,8 @@ export function describeMeasurement(
 /**
  * A frozen campaign's audience, in the same words the wizard used to build
  * it: the measurement on the first line, then the people — one line per
- * group when there are several.
+ * group when there are several — and a line per exclusion, «Кроме: …», with
+ * the dates it was frozen with.
  *
  * Read loosely: a campaign frozen by an older page must still describe itself.
  * A follow-up has no audience of its own and says only how it is measured.
@@ -292,9 +388,12 @@ export function describeFrozenCriteria(
   }, t)
   if (typeof criteria.followUpOf === 'string') return [head]
   const def = definitionFromFrozen(criteria)
+  const except = describeExcludeRules(criteria.exclude, t, ctx)
+    .map((rule) => t('sms.excl.frozenLine', { rule }))
   if (def.groups.length > 1) {
     return [head, ...def.groups.map((g, i) =>
-      `${t('sms.groupTitle', { n: i + 1 })}: ${groupClause(g, t, ctx) ?? t('sms.sum.everyone')}`)]
+      `${t('sms.groupTitle', { n: i + 1 })}: ${groupClause(g, t, ctx) ?? t('sms.sum.everyone')}`),
+    ...except]
   }
-  return [head, audienceSentence(def, t, ctx)]
+  return [head, audienceSentence(def, t, { ...ctx, exclusions: false }), ...except]
 }
