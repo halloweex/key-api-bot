@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.379
+
+- feat(promotions): an SMS send creates its promotion, confirmed with one tap
+
+
 ## 3.0.378
 
 - feat(sms): «Кроме тех, кто…» — exclusion rules in the campaign audience
