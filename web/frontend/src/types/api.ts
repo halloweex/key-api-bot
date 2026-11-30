@@ -2111,7 +2111,9 @@ export type PromotionScope = 'store' | 'brands' | 'categories'
 export type PromotionChannel = 'sms' | 'instagram' | 'telegram' | 'site'
 export type PromotionStatus = 'planned' | 'cancelled'
 /** How a version was entered: the form, or the form prefilled from an SMS campaign. */
-export type PromotionSource = 'form' | 'form_from_sms'
+/** `sms_auto`: made by the server when a campaign was sent; unconfirmed. A request may carry only the first two. */
+export type PromotionSource = 'form' | 'form_from_sms' | 'sms_auto'
+export type PromotionInSource = Exclude<PromotionSource, 'sms_auto'>
 
 /** What a person enters about a promotion. */
 export interface PromotionFields {
@@ -2180,7 +2182,7 @@ export interface PromotionIn {
   channels?: PromotionChannel[]
   sms_campaign?: string | null
   note?: string | null
-  source?: PromotionSource
+  source?: PromotionInSource
 }
 
 // ─── Telegram bot activity ───────────────────────────────────────────────────

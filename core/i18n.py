@@ -1219,6 +1219,84 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         UK: "Не вдалося записати відповідь, спробуйте ще раз",
         RU: "Не удалось записать ответ, попробуйте ещё раз",
     },
+
+    # ── A promotion recorded from an SMS send (`core/promo_from_sms.py`) ──
+    # `{campaign}` is escaped for HTML before it is put in; `{dates}` is
+    # `promo_sms.days` or `promo_sms.one_day`, `{discount}` is
+    # `promo_sms.discount` or `promo_sms.no_discount`, already in the
+    # reader's language. A tap the bot cannot place answers with
+    # `promo_ask.*`'s refusals, which say the same in both places.
+    "promo_sms.recorded": {
+        EN: "The SMS campaign “{campaign}” went out. I recorded it as a promotion: "
+            "{dates}, {discount}, the whole store. Is that right?",
+        UK: "Розсилка «{campaign}» пішла. Записав її як акцію: "
+            "{dates}, {discount}, весь магазин. Вірно?",
+        RU: "Рассылка «{campaign}» ушла. Записал её как акцию: "
+            "{dates}, {discount}, весь магазин. Верно?",
+    },
+    # `{first}` is a day alone when both days are in one month («с 26 по 30
+    # ноября»), a day and its month otherwise («с 30 ноября по 2 декабря»).
+    "promo_sms.days": {
+        EN: "{first}–{last}",
+        UK: "з {first} по {last}",
+        RU: "с {first} по {last}",
+    },
+    "promo_sms.one_day": {
+        EN: "one day, {day}",
+        UK: "один день — {day}",
+        RU: "один день — {day}",
+    },
+    # Non-breaking before the sign, so «50 %» never wraps in a narrow bubble.
+    "promo_sms.discount": {
+        EN: "up to {pct} % off",
+        UK: "знижка до {pct} %",
+        RU: "скидка до {pct} %",
+    },
+    "promo_sms.no_discount": {
+        EN: "no discount stated",
+        UK: "знижку не вказано",
+        RU: "скидка не указана",
+    },
+    "promo_sms.btn_confirm": {EN: "Correct", UK: "Вірно", RU: "Верно"},
+    "promo_sms.btn_edit": {EN: "Edit", UK: "Змінити", RU: "Изменить"},
+    "promo_sms.btn_dismiss": {EN: "Not a promo", UK: "Не акція", RU: "Не акция"},
+    "promo_sms.confirmed": {
+        EN: "Done: the promotion is in the calendar.",
+        UK: "Готово: акція в календарі.",
+        RU: "Готово: акция в календаре.",
+    },
+    "promo_sms.dismissed": {
+        EN: "Removed from the calendar.",
+        UK: "Прибрав з календаря.",
+        RU: "Убрал из календаря.",
+    },
+    "promo_sms.already_confirmed": {
+        EN: "Already confirmed: the promotion is in the calendar.",
+        UK: "Вже підтверджено: акція в календарі.",
+        RU: "Уже подтверждена: акция в календаре.",
+    },
+    "promo_sms.already_dismissed": {
+        EN: "Already removed from the calendar.",
+        UK: "Вже прибрано з календаря.",
+        RU: "Уже убрана из календаря.",
+    },
+
+    # ── A month after a day number: the genitive ──
+    # «26 листопада», «30 ноября». `month.*` above is the nominative, for a
+    # label standing alone; a date takes this. The SMS promotion's message
+    # writes its days with it, and its parser reads «до 30 листопада» by it.
+    "date.month_gen.1": {EN: "January", UK: "січня", RU: "января"},
+    "date.month_gen.2": {EN: "February", UK: "лютого", RU: "февраля"},
+    "date.month_gen.3": {EN: "March", UK: "березня", RU: "марта"},
+    "date.month_gen.4": {EN: "April", UK: "квітня", RU: "апреля"},
+    "date.month_gen.5": {EN: "May", UK: "травня", RU: "мая"},
+    "date.month_gen.6": {EN: "June", UK: "червня", RU: "июня"},
+    "date.month_gen.7": {EN: "July", UK: "липня", RU: "июля"},
+    "date.month_gen.8": {EN: "August", UK: "серпня", RU: "августа"},
+    "date.month_gen.9": {EN: "September", UK: "вересня", RU: "сентября"},
+    "date.month_gen.10": {EN: "October", UK: "жовтня", RU: "октября"},
+    "date.month_gen.11": {EN: "November", UK: "листопада", RU: "ноября"},
+    "date.month_gen.12": {EN: "December", UK: "грудня", RU: "декабря"},
 }
 
 

@@ -53,8 +53,12 @@ from __future__ import annotations
 
 from datetime import date
 from typing import (
-    Any, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable,
+    TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Sequence, Tuple,
+    runtime_checkable,
 )
+
+if TYPE_CHECKING:
+    from core.promo_from_sms import Tap
 
 
 @runtime_checkable
@@ -277,16 +281,20 @@ class AlertActions(Protocol):
 
 @runtime_checkable
 class PromoAsks(Protocol):
-    """The answer to the Monday question about promotions (revision 0039).
+    """The bot's answers about promotions: the Monday question (revision
+    0039), and the question after an SMS send about the promotion the server
+    recorded from it (revision 0040, `core/promo_from_sms.py`).
 
-    In this port for `AlertActions`' reason: the bot writes it at exactly one
-    moment — a recipient taps [Немає] — and that write goes through the same
-    pool and loop thread as everything else the bot stores. The statement is
-    `core.promo_asks.RECORD_NONE_SQL`, one text for any adapter.
+    In this port for `AlertActions`' reason: the bot writes at exactly these
+    moments — a recipient taps [Немає], [Верно] or [Не акция] — and those
+    writes go through the same pool and loop thread as everything else the
+    bot stores. The statements are core's, one text for any adapter:
+    `core.promo_asks.RECORD_NONE_SQL`, and `core.promotions`' one writer
+    reached through `core.promo_from_sms.confirm_tap` and `dismiss_tap`.
 
     `available()` is false on SQLite, honestly: the forecast and the page read
-    the answers from `app.promotion_checkins`, and a file this process holds
-    is not that table.
+    the answers from `app.promotion_checkins` and `app.promotion_versions`,
+    and a file this process holds is neither table.
     """
 
     def available(self) -> bool:
@@ -297,6 +305,20 @@ class PromoAsks(Protocol):
         """Record that no promotion is planned in the window, once per window
         and person. Returns the answer's id, or None when this person had
         answered for the window already (or where `available()` is false)."""
+        ...
+
+    def confirm_from_sms(self, *, promotion_id: int,
+                         by_user_id: int) -> "Optional[Tap]":
+        """[Верно]: confirm the promotion the server recorded from a send.
+        What it is afterwards and whether this tap made it so; None where
+        `available()` is false."""
+        ...
+
+    def dismiss_from_sms(self, *, promotion_id: int,
+                         by_user_id: int) -> "Optional[Tap]":
+        """[Не акция]: cancel it while nobody has confirmed it. What it is
+        afterwards and whether this tap made it so; None where `available()`
+        is false."""
         ...
 
 

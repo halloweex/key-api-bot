@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { userEvent, within } from 'storybook/test'
 import { Card, CardContent } from './Card'
 import { PromotionItem } from './PromotionItem'
-import { currentOf, installPromotionsApi, promotionHistories } from '../test/promotionFixtures'
+import { currentOf, installPromotionsApi, promotionHistories, unconfirmedHistories } from '../test/promotionFixtures'
 import { kyivToday } from '../utils/smsDates'
 
 /**
@@ -19,6 +19,7 @@ import { kyivToday } from '../utils/smsDates'
 
 const TODAY = kyivToday()
 const HISTORIES = promotionHistories(TODAY)
+const UNCONFIRMED = currentOf(unconfirmedHistories(TODAY)[0])
 const byId = (id: number) => currentOf(HISTORIES[id - 1])
 
 function Harness({ children }: { children: ReactNode }) {
@@ -53,6 +54,7 @@ const meta = {
     today: TODAY,
     canEdit: true,
     onEdit: () => {},
+    onConfirm: () => {},
     onCancel: () => {},
     onRestore: () => {},
   },
@@ -82,3 +84,12 @@ export const Cancelled: Story = { args: { promotion: byId(6) } }
 
 /** While its cancel is on its way. */
 export const Busy: Story = { args: { busy: true } }
+
+/** Recorded by the server from an SMS send: says so, and offers «Вірно», «Змінити» and «Не акція». */
+export const Unconfirmed: Story = { args: { promotion: UNCONFIRMED } }
+
+/** The same, while its confirm is on its way. */
+export const UnconfirmedBusy: Story = { args: { promotion: UNCONFIRMED, busy: true } }
+
+/** To somebody who may only read: the line, no actions. */
+export const UnconfirmedReadOnly: Story = { args: { promotion: UNCONFIRMED, canEdit: false } }

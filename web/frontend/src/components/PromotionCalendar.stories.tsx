@@ -5,7 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PromotionCalendar } from './PromotionCalendar'
 import { ToastProvider } from './Toast'
 import { authQueryKey } from '../hooks/useAuth'
-import { installPromotionsApi, promotionHistories, promotionsSession } from '../test/promotionFixtures'
+import { userEvent, within } from 'storybook/test'
+import {
+  installPromotionsApi, promotionHistories, promotionsSession, unconfirmedHistories,
+} from '../test/promotionFixtures'
 import type { CurrentUserResponse, PromotionVersion } from '../types/api'
 
 /**
@@ -94,4 +97,33 @@ export const OnAPhone: Story = {
 export const OnAPhoneReadOnly: Story = {
   globals: { viewport: { value: 'mobile2', isRotated: false } },
   render: () => <Harness session={promotionsSession('view')}><PromotionCalendar /></Harness>,
+}
+
+const WITH_UNCONFIRMED = [...promotionHistories(), ...unconfirmedHistories()]
+const rowOf = (canvas: ReturnType<typeof within>, name: string) =>
+  canvas.getByText(name).closest('li') as HTMLElement
+
+/** Recorded by the server when an SMS campaign went out: «Вірно», «Змінити», «Не акція». */
+export const Unconfirmed: Story = {
+  render: () => <Harness session={EDITOR} histories={WITH_UNCONFIRMED}><PromotionCalendar /></Harness>,
+}
+
+/** After «Вірно»: the line and the button are gone, and the toast says it. */
+export const ConfirmedWithOneTap: Story = {
+  render: () => <Harness session={EDITOR} histories={WITH_UNCONFIRMED}><PromotionCalendar /></Harness>,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await canvas.findByText('black-friday-2026-11-26')
+    await userEvent.click(within(rowOf(canvas, 'black-friday-2026-11-26')).getByRole('button', { name: 'Вірно' }))
+  },
+}
+
+/** «Вірно» on one confirmed elsewhere meanwhile: 409, said in a toast, the list asked again. */
+export const ConfirmRefused: Story = {
+  render: () => <Harness session={EDITOR} histories={WITH_UNCONFIRMED}><PromotionCalendar /></Harness>,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await canvas.findByText('cyber-week')
+    await userEvent.click(within(rowOf(canvas, 'cyber-week')).getByRole('button', { name: 'Вірно' }))
+  },
 }

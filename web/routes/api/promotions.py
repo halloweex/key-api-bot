@@ -6,14 +6,20 @@ month's forecast badge reads what is planned through
 table's one writer and holds every rule; this module turns requests into its
 calls and its answers into the contract's JSON.
 
-- **The tab is `marketing`**: `view` for the two GETs, `edit` for the four
+- **The tab is `marketing`**: `view` for the two GETs, `edit` for the five
   saves, through `require_permission` on each endpoint — the two levels
   differ, so the gate is not at the include.
 - **Every invalid field is a 400 `{"detail": "<field>: <reason>"}`**, in
   English, the codebase's convention: the body is read and checked here, not
   by a pydantic model whose refusal would be a 422. An unknown id is a 404;
   a save the promotion's status refuses — an edit or a cancel of a cancelled
-  promotion, a restore of a planned one — a 409.
+  promotion, a restore of a planned one, a confirmation of one that is not
+  unconfirmed — a 409.
+- **A promotion the server recorded from an SMS send is unconfirmed** while
+  its current version is planned and `source` is `sms_auto`
+  (`core/promo_from_sms.py`, revision 0040). `POST …/{id}/confirm` is the
+  page's «Верно»; a PUT confirms it too, with the source the form sends; the
+  cancel is «Не акция». A body never says `sms_auto`: `parse` refuses it.
 - **A read whose Postgres fails is refused**, a 503 naming `promotions`, as
   every tab's read is (`core.read_fallback.refuse`). A save that fails is the
   500 it is.
@@ -240,4 +246,21 @@ async def restore_promotion(
     _promotion_id(promotion_id)
     sms_view = await _sms_view(user)
     return await _saved(promotions.restore(promotion_id, by=_user_id(user)),
+                        request, user, sms_view)
+
+
+@router.post("/promotions/{promotion_id}/confirm")
+@limiter.limit("30/minute")
+async def confirm_promotion(
+    request: Request,
+    promotion_id: int,
+    user=Depends(require_permission("marketing", "edit")),
+):
+    """«Верно» on a promotion the server recorded from an SMS send: a version
+    with the same content and source `form_from_sms`. 409 when there is
+    nothing to confirm — typed by hand, confirmed or edited already, or
+    cancelled; 404 for an unknown id."""
+    _promotion_id(promotion_id)
+    sms_view = await _sms_view(user)
+    return await _saved(promotions.confirm(promotion_id, by=_user_id(user)),
                         request, user, sms_view)

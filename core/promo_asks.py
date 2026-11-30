@@ -191,28 +191,35 @@ def add_url(dashboard_url: Optional[str]) -> Optional[str]:
     return f"{base}{ADD_PATH}" if base else None
 
 
+def link_button(text: str, url: str) -> Dict[str, Any]:
+    """A button that opens the dashboard at `url` as the bot's menu button
+    does, as a Web App (`MenuButtonWebApp`), so the page opens inside
+    Telegram, signed in. Telegram takes a Web App only over https; any other
+    address is a plain link. [Додати] here and the SMS promotion's
+    [Змінити] (`core.promo_from_sms`) are both this."""
+    button: Dict[str, Any] = {"text": text}
+    if url.startswith("https://"):
+        button["web_app"] = {"url": url}
+    else:
+        button["url"] = url
+    return button
+
+
 def keyboard(lang: str, period_from: date, dashboard_url: Optional[str], *,
              listed: bool = False) -> Dict[str, Any]:
     """[Немає] and [Додати], as the Bot API's `reply_markup`. When the
     question lists promotions already planned (`listed`), the first button is
     [Інших немає]: "no promotion" would contradict the message above it.
 
-    [Додати] opens the dashboard as the bot's menu button does, as a Web App
-    (`MenuButtonWebApp`), so the calendar opens inside Telegram, signed in.
-    Telegram takes a Web App only over https; any other address is a plain
-    link, and no address no button."""
+    [Додати] opens the calendar inside Telegram (`link_button`); no
+    dashboard address, no button."""
     label = "promo_ask.btn_no_other" if listed else "promo_ask.btn_none"
     row: List[Dict[str, Any]] = [
         {"text": t(label, lang), "callback_data": callback_for(period_from, listed)},
     ]
     url = add_url(dashboard_url)
     if url:
-        button: Dict[str, Any] = {"text": t("promo_ask.btn_add", lang)}
-        if url.startswith("https://"):
-            button["web_app"] = {"url": url}
-        else:
-            button["url"] = url
-        row.append(button)
+        row.append(link_button(t("promo_ask.btn_add", lang), url))
     return {"inline_keyboard": [row]}
 
 

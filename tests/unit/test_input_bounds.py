@@ -58,6 +58,7 @@ OUT_OF_RANGE = [
     ("PUT", f"/api/promotions/{INT64_MAX + 1}", "promotion_id"),
     ("POST", f"/api/promotions/{INT64_MAX + 1}/cancel", "promotion_id"),
     ("POST", f"/api/promotions/{-INT64_MAX - 2}/restore", "promotion_id"),
+    ("POST", f"/api/promotions/{INT64_MAX + 1}/confirm", "promotion_id"),
 ]
 
 

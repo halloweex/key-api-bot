@@ -375,6 +375,14 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(
         handlers.promo_ask_callback, pattern=PROMO_ASK_PATTERN))
 
+    # [Верно] and [Не акция] under the message about a promotion the server
+    # recorded from an SMS send (`core/promo_from_sms.py`). Standalone and
+    # authorised as the Monday question's buttons are.
+    from core.promo_from_sms import CALLBACK_PATTERN as PROMO_SMS_PATTERN
+
+    application.add_handler(CallbackQueryHandler(
+        handlers.promo_sms_callback, pattern=PROMO_SMS_PATTERN))
+
     application.add_handler(CallbackQueryHandler(handlers.auth_request_access, pattern=r"^auth_request_access$"))
     application.add_handler(CallbackQueryHandler(handlers.auth_request_again, pattern=r"^auth_request_again$"))
     application.add_handler(CallbackQueryHandler(handlers.auth_approve_user, pattern=r"^auth_approve_\d+$"))

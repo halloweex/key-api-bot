@@ -22,14 +22,29 @@ version is a change, not an observation — `app.order_versions`' rule.
 ONE WRITER
 
 `_write_version` is the table's only writer — `tests/unit/test_promotions.py`
-walks the repository for it — and `create`, `update`, `cancel` and `restore`
-its only callers. Each is one INSERT in one transaction, after
-`pg_advisory_xact_lock(PROMOTIONS_LOCK_KEY)`: the latest version is read
-under the lock, so two saves of one promotion cannot both write version N+1,
-and a save waits for the other to commit and then builds on it. One key for
-every promotion, because saves are typed by people and a few a week:
-serialising them costs nothing, and it keeps `recorded_at` in the order the
-versions were written.
+walks the repository for it — and `create`, `update`, `cancel`, `restore`,
+`confirm` and `create_from_sms` its only callers. Each is one INSERT in one
+transaction, after `pg_advisory_xact_lock(PROMOTIONS_LOCK_KEY)`: the latest
+version is read under the lock, so two saves of one promotion cannot both
+write version N+1, and a save waits for the other to commit and then builds on
+it. One key for every promotion, because saves are typed by people and a few a
+week: serialising them costs nothing, and it keeps `recorded_at` in the order
+the versions were written.
+
+The web container saves on `core.pg`'s pool; the bot's adapter hands the
+writer a connection of its own pool (`conn=`), which is how a tap in the bot
+confirms or cancels a promotion without a second path to the database.
+
+WHAT THE SERVER RECORDS ITSELF (revision 0040)
+
+When an SMS campaign is sent, `core.promo_from_sms` records a promotion from
+it (`create_from_sms`): version 1, planned, source `sms_auto`, nobody's. A
+promotion is **unconfirmed** while its current version is planned and
+`sms_auto` (`is_unconfirmed`), and nothing else marks it. `confirm` writes the
+next version with the same content and source `form_from_sms`; a save through
+the form (`update`) confirms it too, even with nothing changed; `cancel` is
+"not a promotion". `sms_auto` comes from the server alone: `SOURCES` is what a
+request may say, and `create` and `update` refuse anything else.
 
 `recorded_at` is the writer's clock after it took the lock
 (`clock_timestamp()`), never earlier than the previous version's, so "as of T"
@@ -60,10 +75,11 @@ from __future__ import annotations
 
 import math
 import re
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from core.duckdb_constants import DEFAULT_TZ
 from core.exceptions import ValidationError
@@ -77,7 +93,11 @@ KINDS: Tuple[str, ...] = ("black_friday", "other")
 SCOPES: Tuple[str, ...] = ("store", "brands", "categories")
 # In this order on the way out, whatever order they came in.
 CHANNELS: Tuple[str, ...] = ("sms", "instagram", "telegram", "site")
+# What a request may say a version came from. The table holds one more,
+# `SMS_AUTO`, which only `create_from_sms` writes.
 SOURCES: Tuple[str, ...] = ("form", "form_from_sms")
+FROM_SMS = "form_from_sms"
+SMS_AUTO = "sms_auto"
 
 NAME_MAX = 120
 SPAN_MAX_DAYS = 62           # the first and the last day included
@@ -332,11 +352,25 @@ class PromotionNotFound(LookupError):
 
 class PromotionConflict(Exception):
     """The save asks for a state the promotion's current status refuses: an
-    edit or a cancel of a cancelled promotion, a restore of a planned one."""
+    edit or a cancel of a cancelled promotion, a restore of a planned one, a
+    confirmation of one that is not unconfirmed. `current` is the version the
+    refusal was decided on, read under the lock, so a caller can say what the
+    promotion is instead of only that the save was refused."""
 
-    def __init__(self, promotion_id: int, message: str):
+    def __init__(self, promotion_id: int, message: str,
+                 current: Optional["Promotion"] = None):
         super().__init__(f"Promotion {promotion_id} {message}")
         self.promotion_id = promotion_id
+        self.current = current
+
+
+class CampaignNamed(Exception):
+    """A version of some promotion names the SMS campaign already: the server
+    records no promotion of its own from that campaign's send."""
+
+    def __init__(self, campaign: str):
+        super().__init__(f"A promotion names SMS campaign {campaign!r} already")
+        self.campaign = campaign
 
 
 class PromotionForbidden(Exception):
@@ -359,7 +393,11 @@ def sms_link(current: Optional[PromotionIn], data: PromotionIn,
     or says it came from one when the current version does not, raises
     `PromotionForbidden`; and its `sms_campaign: null` is the null the API
     showed, so the current campaign is carried into the new version rather
-    than cleared. With the view, `data` is saved as it came."""
+    than cleared. With the view, `data` is saved as it came.
+
+    A version the server recorded from a send (`SMS_AUTO`) already says the
+    promotion came from an SMS, so saying `form_from_sms` over it changes
+    nothing the `sms` tab keeps, as `confirm` does for anyone who may edit."""
     if sms_view:
         return data
     stored = current.sms_campaign if current is not None else None
@@ -367,9 +405,17 @@ def sms_link(current: Optional[PromotionIn], data: PromotionIn,
         data = replace(data, sms_campaign=stored)
     elif data.sms_campaign != stored:
         raise PromotionForbidden()
-    if data.source == "form_from_sms" and (current is None or current.source != "form_from_sms"):
+    if data.source == FROM_SMS and (
+            current is None or current.source not in (FROM_SMS, SMS_AUTO)):
         raise PromotionForbidden()
     return data
+
+
+def is_unconfirmed(promotion: "Promotion") -> bool:
+    """Whether the server recorded this promotion from an SMS send and nobody
+    has confirmed, edited or cancelled it since: its current version is
+    planned and its source `SMS_AUTO`. Nothing else marks it."""
+    return promotion.status == PLANNED and promotion.data.source == SMS_AUTO
 
 
 def _kyiv(stamp: datetime) -> str:
@@ -445,6 +491,13 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock($1)"
 
 _NEXT_ID_SQL = "SELECT nextval('app.promotion_ids')"
 
+# Whether any version of any promotion — cancelled ones and old versions
+# included — names the SMS campaign. Read under the lock by
+# `create_from_sms`, so two sends of one campaign cannot both record one.
+_NAMES_CAMPAIGN_SQL = (
+    "SELECT 1 FROM app.promotion_versions WHERE sms_campaign = $1 LIMIT 1"
+)
+
 # The promotion's latest version and its first version's time. Read after
 # the lock, in a statement of its own: under READ COMMITTED it sees the
 # version a save that held the lock before this one committed.
@@ -503,6 +556,19 @@ async def _pool():
     return pool
 
 
+@asynccontextmanager
+async def _connection(conn: Any = None) -> AsyncIterator[Any]:
+    """`conn` when the caller holds one — the bot's adapter, on its own pool
+    and loop thread, which checked the revision when it started — else one
+    of `core.pg`'s pool, after `require_revision()`."""
+    if conn is not None:
+        yield conn
+        return
+    pool = await _pool()
+    async with pool.acquire() as acquired:
+        yield acquired
+
+
 def _promotion(row: Mapping[str, Any]) -> Promotion:
     return Promotion(
         id=int(row["promotion_id"]),
@@ -537,23 +603,28 @@ _Decision = Callable[[Optional[Promotion]], Optional[Tuple[str, PromotionIn]]]
 
 
 async def _write_version(promotion_id: Optional[int], decide: _Decision,
-                         by: Optional[int]) -> Promotion:
+                         by: Optional[int], *, conn: Any = None,
+                         unnamed: Optional[str] = None) -> Promotion:
     """The one writer: lock, read the latest version, decide, insert the next.
 
     A new promotion (`promotion_id` None) takes its id from `app.promotion_ids`
-    and writes version 1. Returns the promotion as this save left it — the
-    current version unchanged when `decide` says there is nothing to write.
-    Raises `PromotionNotFound`, or what `decide` raises, with nothing written.
+    and writes version 1 — unless `unnamed` is given and some version of some
+    promotion names that SMS campaign, read under the lock: then
+    `CampaignNamed`, before an id is taken. Returns the promotion as this save
+    left it — the current version unchanged when `decide` says there is
+    nothing to write. Raises `PromotionNotFound`, or what `decide` raises,
+    with nothing written. On `conn` when given (`_connection`).
     """
-    pool = await _pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            await conn.execute(_LOCK_SQL, PROMOTIONS_LOCK_KEY)
+    async with _connection(conn) as c:
+        async with c.transaction():
+            await c.execute(_LOCK_SQL, PROMOTIONS_LOCK_KEY)
+            if unnamed is not None and await c.fetchval(_NAMES_CAMPAIGN_SQL, unnamed) is not None:
+                raise CampaignNamed(unnamed)
             current: Optional[Promotion] = None
             if promotion_id is None:
-                promotion_id = int(await conn.fetchval(_NEXT_ID_SQL))
+                promotion_id = int(await c.fetchval(_NEXT_ID_SQL))
             else:
-                row = await conn.fetchrow(_LATEST_SQL, promotion_id)
+                row = await c.fetchrow(_LATEST_SQL, promotion_id)
                 if row is None:
                     raise PromotionNotFound(promotion_id)
                 current = _promotion(row)
@@ -563,7 +634,7 @@ async def _write_version(promotion_id: Optional[int], decide: _Decision,
                 return current
             status, data = decided
             version = current.version + 1 if current else 1
-            recorded_at = await conn.fetchval(
+            recorded_at = await c.fetchval(
                 _INSERT_SQL, promotion_id, version,
                 current.recorded_at if current else None, by, data.source,
                 status, data.name, data.starts_on, data.ends_on, data.start_time,
@@ -576,43 +647,80 @@ async def _write_version(promotion_id: Optional[int], decide: _Decision,
                 data=data)
 
 
+def _typed(data: PromotionIn) -> PromotionIn:
+    """`data` when its source is one a request may say (`SOURCES`): a save
+    from the API or the page never writes `SMS_AUTO`, which is the server's."""
+    if data.source not in SOURCES:
+        raise ValueError(f"source {data.source!r} is not one a save may say")
+    return data
+
+
 async def create(data: PromotionIn, *, by: Optional[int],
                  sms_view: bool = False) -> Promotion:
     """A new promotion, planned: its version 1. `sms_view` says whether the
     one saving may open the `sms` tab (`sms_link`)."""
+    data = _typed(data)
     return await _write_version(
         None, lambda _current: (PLANNED, sms_link(None, data, sms_view)), by)
+
+
+async def create_from_sms(data: PromotionIn, *, conn: Any = None) -> Optional[Promotion]:
+    """Version 1 of a promotion the server recorded from an SMS campaign's
+    send (`core.promo_from_sms`): planned, source `SMS_AUTO`, nobody's — or
+    None, with nothing written, when any version of any promotion names
+    `data.sms_campaign` already, read under the lock."""
+    if data.source != SMS_AUTO or not data.sms_campaign:
+        raise ValueError("a promotion from a send is SMS_AUTO and names its campaign")
+    try:
+        return await _write_version(None, lambda _current: (PLANNED, data), None,
+                                    conn=conn, unnamed=data.sms_campaign)
+    except CampaignNamed:
+        return None
 
 
 async def update(promotion_id: int, data: PromotionIn, *, by: Optional[int],
                  sms_view: bool = False) -> Promotion:
     """The promotion with `data` as its content, in a version of its own —
-    none when nothing changed. A cancelled promotion refuses an edit:
-    restoring it is a decision of its own. The SMS link is decided against
-    the version read under the lock (`sms_link`)."""
+    none when nothing changed, unless the promotion is unconfirmed: a save
+    through the form confirms it (`is_unconfirmed`), so it writes a version
+    with the form's source even when the content is the same. A cancelled
+    promotion refuses an edit: restoring it is a decision of its own. The SMS
+    link is decided against the version read under the lock (`sms_link`)."""
+    data = _typed(data)
 
     def decide(current: Optional[Promotion]):
         assert current is not None
         if current.status == CANCELLED:
-            raise PromotionConflict(promotion_id, "is cancelled: restore it first")
+            raise PromotionConflict(promotion_id, "is cancelled: restore it first",
+                                    current)
         saved = sms_link(current.data, data, sms_view)
-        if current.data.same_content(saved):
+        if current.data.same_content(saved) and not is_unconfirmed(current):
             return None
         return PLANNED, saved
 
     return await _write_version(promotion_id, decide, by)
 
 
-async def cancel(promotion_id: int, *, by: Optional[int]) -> Promotion:
-    """A version saying the promotion will not happen, its content kept."""
+async def cancel(promotion_id: int, *, by: Optional[int], conn: Any = None,
+                 unconfirmed_only: bool = False) -> Promotion:
+    """A version saying the promotion will not happen, its content kept.
+
+    `unconfirmed_only` is the bot's [Не акция]: it answers a question about
+    what the server recorded, so it cancels only a promotion still
+    unconfirmed, and refuses (`PromotionConflict`) one somebody has confirmed
+    or edited since — a late tap on one recipient's copy must not undo what
+    another decided."""
 
     def decide(current: Optional[Promotion]):
         assert current is not None
         if current.status == CANCELLED:
-            raise PromotionConflict(promotion_id, "is already cancelled")
+            raise PromotionConflict(promotion_id, "is already cancelled", current)
+        if unconfirmed_only and not is_unconfirmed(current):
+            raise PromotionConflict(promotion_id, "is confirmed: it is not cancelled "
+                                    "from the question", current)
         return CANCELLED, current.data
 
-    return await _write_version(promotion_id, decide, by)
+    return await _write_version(promotion_id, decide, by, conn=conn)
 
 
 async def restore(promotion_id: int, *, by: Optional[int]) -> Promotion:
@@ -621,10 +729,29 @@ async def restore(promotion_id: int, *, by: Optional[int]) -> Promotion:
     def decide(current: Optional[Promotion]):
         assert current is not None
         if current.status != CANCELLED:
-            raise PromotionConflict(promotion_id, "is not cancelled")
+            raise PromotionConflict(promotion_id, "is not cancelled", current)
         return PLANNED, current.data
 
     return await _write_version(promotion_id, decide, by)
+
+
+async def confirm(promotion_id: int, *, by: Optional[int], conn: Any = None) -> Promotion:
+    """«Верно» on a promotion the server recorded from an SMS send: the next
+    version, with the same content and source `form_from_sms` — a person has
+    confirmed it from the SMS — although `same_content` would call it
+    unchanged. `PromotionConflict` when it is not unconfirmed
+    (`is_unconfirmed`): typed by hand, confirmed or edited already, or
+    cancelled."""
+
+    def decide(current: Optional[Promotion]):
+        assert current is not None
+        if current.status == CANCELLED:
+            raise PromotionConflict(promotion_id, "is cancelled: nothing to confirm", current)
+        if not is_unconfirmed(current):
+            raise PromotionConflict(promotion_id, "has nothing to confirm", current)
+        return PLANNED, replace(current.data, source=FROM_SMS)
+
+    return await _write_version(promotion_id, decide, by, conn=conn)
 
 
 # ─── The reads ───────────────────────────────────────────────────────────────

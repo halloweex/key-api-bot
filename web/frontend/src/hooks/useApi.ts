@@ -1404,6 +1404,11 @@ export function useCancelPromotion(effects: PromotionWriteEffects<number> = {}) 
   return usePromotionWrite<number>((id) => api.cancelPromotion(id), effects)
 }
 
+/** «Верно»: confirm a promotion made from an SMS send. */
+export function useConfirmPromotion(effects: PromotionWriteEffects<number> = {}) {
+  return usePromotionWrite<number>((id) => api.confirmPromotion(id), effects)
+}
+
 export function useRestorePromotion(effects: PromotionWriteEffects<number> = {}) {
   return usePromotionWrite<number>((id) => api.restorePromotion(id), effects)
 }

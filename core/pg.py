@@ -102,7 +102,14 @@ VERSION_TABLE = "alembic_version"
 # an image-only rollback below it needs `alembic downgrade 0038_order_discounts`
 # (or further) with the 0039 migrate image first; the downgrade moves the
 # stamp and keeps the tables, which an older image never names.
-REQUIRED_REVISION = "0039_promotions"
+#
+# 0040 lets `app.promotion_versions.source` hold 'sms_auto' (the owner's
+# agreement of 2026-11-30): the server records a promotion, unconfirmed, when
+# an SMS campaign is sent (`core/promo_from_sms.py`). An image-only rollback
+# below it needs `alembic downgrade 0039_promotions` with the 0040 migrate
+# image first, and that downgrade refuses while any version says 'sms_auto' —
+# what those rows become is a person's decision (the revision's docstring).
+REQUIRED_REVISION = "0040_promotion_source_sms_auto"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

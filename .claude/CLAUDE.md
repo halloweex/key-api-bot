@@ -23,7 +23,8 @@ key-api-bot/
 │   ├── scheduler.py             # APScheduler jobs, addressed by string id
 │   ├── prediction_service.py    # LightGBM revenue prediction (train, predict, forecast)
 │   ├── promotions.py            # The promotions calendar: its one writer and the as-of reads
-│   └── promo_asks.py            # The bot's Monday question about promotions
+│   ├── promo_asks.py            # The bot's Monday question about promotions
+│   └── promo_from_sms.py        # A promotion an SMS send creates by itself, and its one-tap confirm
 │
 ├── bot/                          # Telegram bot package
 │   ├── config.py                # Configuration, constants, enums
@@ -186,6 +187,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/promotions/{id}/versions` | One promotion's versions, newest first, each with `recorded_at` and `recorded_by_me` — never the author's id (tab `marketing`, view). 404 for an unknown id |
 | `/api/promotions/{id}` | PUT (marketing edit): the body as a new version — none when nothing changed, a reorder of `scope_items` included; 404 unknown, 409 when cancelled, 403 when it changes the SMS link without `sms` view |
 | `/api/promotions/{id}/cancel`, `/restore` | POST (marketing edit): a version with `status` `cancelled` / `planned`, the content kept; 409 when it already is / is not cancelled |
+| `/api/promotions/{id}/confirm` | POST (marketing edit): confirms a promotion an SMS send created by itself (current `source` `sms_auto`, owner's request 2026-11-30): a version with the same content and `form_from_sms`; 409 when there is nothing to confirm. Every real send of a campaign that is not a follow-up, with at least one message accepted, creates one unless a promotion already names the campaign: dates and discount read from the SMS text, `kind` black_friday when it says so; the bot asks the Monday question's readers [Верно] [Изменить] [Не акция] (`core/promo_from_sms.py`). A failure there never touches the send |
 
 **Retired by the owner's decision OD-10 (2026-09-30)**, and kept retired by
 `tests/unit/test_od10_retired_doors.py`: `GET /api/buyers/{id}`,
@@ -314,7 +316,7 @@ meta ──── the store's own bookkeeping
 - `app.data_quality_runs` / `_issues` / `_diffs` - one row per check run plus its findings; the digest and `/api/health/data-quality` read these. A failed run writes a row too, with `error_message` set — never treat row-existence as "the check ran"
 - `app.order_backfill_misses` - ids KeyCRM cannot supply, or supplies without line items, so a repair job cannot loop on them forever. The two kinds are skipped differently (`core/pg_orders_read.py`): an id the gap scan found absent upstream is never asked for again (`order_id_gaps` excludes every ledgered id, whatever its age), while an order KeyCRM served without line items is re-fetched by the half-written repair once its `checked_at` is 30 days old (`MISS_RETRY_DAYS`), and each such re-fetch that comes back empty restamps it
 - `app.weekly_report_sends` / `app.traffic_report_sends` - one row per week delivered; what keeps a daily job to one message a week and makes a missed Monday recoverable
-- `app.promotion_versions` - every saved state of a planned promotion (revision 0039): the current state is the highest `version`, the state as of T the highest recorded at T or earlier; a promotion's id comes from the sequence `app.promotion_ids`. Append-only, one writer, `core/promotions.py` (see "Календарь акций")
+- `app.promotion_versions` - every saved state of a planned promotion (revision 0039): the current state is the highest `version`, the state as of T the highest recorded at T or earlier; a promotion's id comes from the sequence `app.promotion_ids`. Append-only, one writer, `core/promotions.py` (see "Календарь акций"). `source` is `form`, `form_from_sms`, or `sms_auto` (revision 0040: written by the server when an SMS send creates the promotion; the promotion is unconfirmed while its current version carries it)
 - `app.promotion_checkins` - the answers to the bot's Monday question; `none` is an answer and is kept. Written by the bot through its store port (`core.promo_asks.RECORD_NONE_SQL`)
 - `app.promotion_asks` - one row per ISO week the Monday question went out (`week_start`, its Monday): the ledger of the daily `promo_weekly_ask`
 - `app.dashboard_users`, `app.role_permissions` - Access (see "Which tabs one person may open"); `app.authorized_users`, `app.user_preferences` - the bot's

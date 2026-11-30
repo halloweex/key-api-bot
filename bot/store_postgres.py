@@ -758,11 +758,15 @@ class PostgresAlertActions:
 
 
 class PostgresPromoAsks:
-    """`promo_asks` against `app.promotion_checkins` (revision 0039).
+    """`promo_asks` against `app.promotion_checkins` (revision 0039) and
+    `app.promotion_versions` (revision 0040's taps).
 
-    The statement is `core.promo_asks`', run on this adapter's pool and loop
-    thread: the answer to the Monday question lands where the web container
-    reads it, and the bot keeps one path to the database.
+    The statements are core's, run on this adapter's pool and loop thread:
+    the answer to the Monday question, and a tap on the message about a
+    promotion recorded from an SMS send, land where the web container reads
+    them, and the bot keeps one path to the database. A tap is written by
+    `core.promotions`' one writer, which takes this connection
+    (`core.promo_from_sms.confirm_tap`, `dismiss_tap`).
     """
 
     def __init__(self, run, pool):
@@ -782,6 +786,24 @@ class PostgresPromoAsks:
         async with self._pool.acquire() as conn:
             return await write_none_answer(conn, period_from=period_from,
                                            period_to=period_to, by_user_id=by_user_id)
+
+    def confirm_from_sms(self, *, promotion_id: int, by_user_id: int):
+        return self._run(self._confirm_from_sms(promotion_id, by_user_id))
+
+    async def _confirm_from_sms(self, promotion_id, by_user_id):
+        from core.promo_from_sms import confirm_tap
+
+        async with self._pool.acquire() as conn:
+            return await confirm_tap(conn, promotion_id=promotion_id, by_user_id=by_user_id)
+
+    def dismiss_from_sms(self, *, promotion_id: int, by_user_id: int):
+        return self._run(self._dismiss_from_sms(promotion_id, by_user_id))
+
+    async def _dismiss_from_sms(self, promotion_id, by_user_id):
+        from core.promo_from_sms import dismiss_tap
+
+        async with self._pool.acquire() as conn:
+            return await dismiss_tap(conn, promotion_id=promotion_id, by_user_id=by_user_id)
 
 
 class PostgresBotStore:

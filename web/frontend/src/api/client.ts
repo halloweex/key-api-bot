@@ -1041,6 +1041,11 @@ export const api = {
 
   restorePromotion: (id: number) =>
     fetchApiMutation<Promotion>(`/promotions/${id}/restore`, 'POST'),
+
+  // «Верно» on a promotion the server made from an SMS send: 409 when there
+  // is nothing to confirm (already confirmed, cancelled).
+  confirmPromotion: (id: number) =>
+    fetchApiMutation<Promotion>(`/promotions/${id}/confirm`, 'POST'),
 }
 
 /**

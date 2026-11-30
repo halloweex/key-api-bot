@@ -3026,6 +3026,38 @@ class CustomersMixin:
             "messageParts": values[2],
         }
 
+    async def get_sms_campaign_sent(self, campaign: str) -> Optional[Dict[str, Any]]:
+        """What the promotion a send records needs (`core.promo_from_sms`),
+        or None if the campaign is not frozen.
+
+        `sentAt` (an aware moment, None before a send), the text it went
+        with, the campaign it follows up (`followUpOf`, None for one of its
+        own) and how many of its messages the gateway accepted — read off the
+        roster as `get_sms_send_progress` counts them, so a send and the rest
+        sent after it count together.
+        """
+        row = await self._sms_run(
+            """
+            SELECT c.sent_at, c.message_text, c.criteria,
+                   (SELECT COUNT(*) FROM {members} m
+                     WHERE m.campaign = c.campaign
+                       AND (m.message_id IS NOT NULL
+                            OR m.delivery_status = 'Accepted')) AS accepted
+            FROM {campaigns} c
+            WHERE c.campaign = ?
+            """,
+            [campaign], mode="one",
+        )
+        if row is None:
+            return None
+        values = cast(Sequence[Any], row)
+        return {
+            "sentAt": values[0],
+            "messageText": values[1],
+            "followUpOf": follow_up_root(_load_json(values[2])),
+            "accepted": int(values[3] or 0),
+        }
+
     async def claim_sms_resend(self, campaign: str) -> List[Dict[str, Any]]:
         """Take the targets a send never reached, to send them the rest.
 
