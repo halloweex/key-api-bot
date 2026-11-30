@@ -11,15 +11,17 @@ from fastapi import APIRouter, Path, Query, Request, HTTPException, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, NoReturn, Optional, Union
 
+from core.duckdb_constants import REVENUE_SOURCE_IDS
+from core.filters import EARLIEST_DATE, LATEST_DATE
 from core.gender import CONFIDENCE_LADDER, GENDERS
 from core.validators import INT32_MAX
 from core.sms_refusals import REFUSAL_REASONS
 from core.repositories.customers import (
-    DEFAULT_WINDOW_DAYS, MAX_AUDIENCE_GROUPS,
+    DEFAULT_WINDOW_DAYS, MAX_AUDIENCE_GROUPS, MAX_EXCLUSION_RULES,
     SMS_GROUPINGS, SMS_LTV_BASES, SMS_RECENT_CAMPAIGN_HOURS, SMS_TIER_DEFAULTS,
-    SmsAudienceFilters, SmsAudienceGroup,
+    SmsAudienceFilters, SmsAudienceGroup, SmsExclusionRefused, SmsExclusionRule,
 )
 from core.turbosms import (
     RECIPIENTS_PER_REQUEST, PartialSendError, SendResult, TurboSmsClient,
@@ -269,7 +271,7 @@ _AUDIENCE_SHAPING_PARAMS = frozenset({
     "aov_min", "aov_max", "first_order_from", "first_order_to", "city", "gender",
     "gender_min_confidence", "brand", "category_id", "source_id", "promocode_used",
     "bought_within_days", "period_orders_min", "period_orders_max", "period_from",
-    "period_to", "period_days", "or_groups",
+    "period_to", "period_days", "or_groups", "exclude",
 })
 
 
@@ -480,6 +482,161 @@ def _extra_audience_groups(raw: Optional[str]) -> List[SmsAudienceGroup]:
         _audience_group(group.model_dump(), f"group {n}")
         for n, group in enumerate(parsed, start=2)
     ]
+
+
+# ─── Exclusions ───────────────────────────────────────────────────────────
+# «Кроме тех, кто…»: up to three rules, each one sentence naming phone numbers
+# that get no SMS — "bought in the last 7 days", "got an SMS in campaign X".
+# One query parameter, `exclude`, a JSON array, for `or_groups`' reasons: the
+# CSV is a link the browser follows. Refused as strictly, a rule named by its
+# place counted from 1 (`exclude[2]: …`), as a group is (`group 2: …`).
+# `core.repositories.customers.SmsExclusionRule` says what each rule means.
+
+class _ExcludeBoughtParams(BaseModel):
+    """«Купил(а) [что-нибудь | бренд … | категорию … | промокод …] [в канале
+    …] [за период]»."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["bought"]
+    # The last N days, `today − order_date <= N` in Kyiv: N + 1 calendar days.
+    period_days: Optional[int] = Field(None, ge=0, le=_MAX_WINDOW_DAYS)
+    period_from: Optional[_date] = None
+    period_to: Optional[_date] = None
+    brands: Optional[List[_Text]] = Field(None, max_length=50)
+    category_ids: Optional[List[_DbInt]] = Field(None, max_length=100)
+    promocode: Optional[str] = Field(None, max_length=100)
+    source_ids: Optional[List[_DbInt]] = Field(None, max_length=20)
+
+
+class _ExcludeSmsParams(BaseModel):
+    """«Получил(а) SMS [за последние N дней | в кампании X]»."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["sms"]
+    days: Optional[int] = Field(None, ge=0, le=365)
+    campaign: Optional[str] = Field(None, max_length=100)
+
+
+_EXCLUDE_RULES = TypeAdapter(List[Annotated[
+    Union[_ExcludeBoughtParams, _ExcludeSmsParams], Field(discriminator="kind"),
+]])
+
+# The kinds, as the discriminated union writes them into an error's location.
+_EXCLUDE_KINDS = frozenset({"bought", "sms"})
+
+
+def _exclusion_rule(rule: Any, label: str) -> SmsExclusionRule:
+    """One validated rule, or a 400 that names it (`label`)."""
+    def refuse(detail: str) -> NoReturn:
+        raise HTTPException(status_code=400, detail=f"{label}: {detail}")
+
+    if isinstance(rule, _ExcludeSmsParams):
+        campaign = rule.campaign.strip() if rule.campaign is not None else None
+        if campaign == "":
+            refuse("campaign must name a campaign")
+        if (rule.days is None) == (campaign is None):
+            refuse("an SMS rule is the last N days or one campaign — give days or "
+                   "campaign, exactly one")
+        return SmsExclusionRule(kind="sms", days=rule.days, campaign=campaign)
+
+    if rule.period_days is not None and (
+            rule.period_from is not None or rule.period_to is not None):
+        refuse("period_days and period_from/period_to are two ways to say one "
+               "period — pick one")
+    # The dates every dashboard date is held to (`core.filters`).
+    for name in ("period_from", "period_to"):
+        value = getattr(rule, name)
+        if value is not None and not EARLIEST_DATE <= value <= LATEST_DATE:
+            refuse(f"{name}: Date must be between {EARLIEST_DATE.isoformat()} "
+                   f"and {LATEST_DATE.isoformat()}")
+    if rule.period_from is not None and rule.period_to is not None \
+            and rule.period_from > rule.period_to:
+        refuse("period_from must not exceed period_to")
+    # A purchase only ever counts on a source that counts as revenue, so a
+    # retired one would be a channel the rule can never match.
+    sources = tuple(dict.fromkeys(rule.source_ids or ()))
+    for source in sources:
+        if source not in REVENUE_SOURCE_IDS:
+            refuse(f"source_ids: {source} is not an active source — one of "
+                   f"{', '.join(str(s) for s in REVENUE_SOURCE_IDS)}")
+    try:
+        return SmsExclusionRule(
+            kind="bought",
+            period_days=rule.period_days,
+            period_from=rule.period_from,
+            period_to=rule.period_to,
+            brands=tuple(_clean_texts(rule.brands)),
+            category_ids=tuple(dict.fromkeys(rule.category_ids or ())),
+            promocode=(rule.promocode or "").strip() or None,
+            source_ids=sources,
+        )
+    except ValueError as e:  # the store's own rules, held where the SQL is built
+        refuse(str(e))
+
+
+def _exclusion_rules(raw: Optional[str]) -> List[SmsExclusionRule]:
+    """The rules out of `exclude`, or a 400 saying what is wrong with it."""
+    if raw is None:
+        return []
+    if len(raw) > _OR_GROUPS_MAX_CHARS:
+        raise HTTPException(status_code=400, detail="exclude is too long")
+    try:
+        parsed = _EXCLUDE_RULES.validate_json(raw)
+    except PydanticValidationError as e:
+        first = e.errors()[0]
+        loc = list(first.get("loc", ()))
+        where = "exclude"
+        if loc and isinstance(loc[0], int):
+            where = f"exclude[{loc[0] + 1}]"
+            loc = loc[1:]
+            # The union puts the kind it read into the location.
+            if loc and loc[0] in _EXCLUDE_KINDS:
+                loc = loc[1:]
+        field_name = ".".join(str(part) for part in loc)
+        raise HTTPException(
+            status_code=400,
+            detail=(f"{where}: {field_name + ': ' if field_name else ''}"
+                    f"{first.get('msg', 'invalid')}"),
+        )
+    if not parsed:
+        raise HTTPException(
+            status_code=400,
+            detail="exclude must hold at least one rule — leave it out for none",
+        )
+    if len(parsed) > MAX_EXCLUSION_RULES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"an audience holds at most {MAX_EXCLUSION_RULES} exclusions",
+        )
+    return [_exclusion_rule(rule, f"exclude[{n}]")
+            for n, rule in enumerate(parsed, start=1)]
+
+
+def _exclude_query():
+    """The `exclude` parameter, declared by each route that takes an audience.
+
+    The routes' own, parsed in their bodies by `_exclusion_rules`, and not a
+    parameter of `_sms_segment_params`, whose signature is the list of a
+    group's conditions (`tests/integration/test_sms_audience_groups_api.py`
+    holds it to `or_groups`' fields): a rule is not a group's condition. Nor
+    a dependency of its own, which would be one more dependency in the Rust
+    pilot's access contract (`rust/contract/access.json`) for every route that
+    takes an audience. A route's body runs after its dependencies, so a
+    follow-up is refused for carrying `exclude` (`_AUDIENCE_SHAPING_PARAMS`)
+    before the rules are read.
+    """
+    return Query(
+        None,
+        description="JSON array of 1..3 exclusion rules; a phone number any rule "
+                    "names gets no SMS, in neither arm. Each is "
+                    '{"kind": "bought", "period_days"? | "period_from"?, '
+                    '"period_to"?, "brands"?, "category_ids"?, "promocode"?, '
+                    '"source_ids"?} — a purchase in any sales type — or '
+                    '{"kind": "sms", "days" | "campaign"} — a message a sent '
+                    "campaign's gateway took",
+    )
 
 
 def _sms_segment_params(
@@ -693,12 +850,14 @@ def _sms_segment_params(
     }
 
 
-async def _sms_audience(store, criteria: dict, *, include_customers: bool, limit: int) -> dict:
+async def _sms_audience(store, criteria: dict, *, include_customers: bool, limit: int,
+                       exclusions: Optional[List[SmsExclusionRule]] = None) -> dict:
     """The audience `criteria` names — the one call the preview and the freeze share.
 
     A follow-up is read off the campaign it follows; everything else is
     segmented. Both answers have one shape, and both routes go through here,
-    so the roster frozen is the roster that was on screen.
+    so the roster frozen is the roster that was on screen — its exclusions
+    (`_exclusion_rules`) included.
     """
     root = criteria["follow_up_of"]
     if root is None:
@@ -712,9 +871,21 @@ async def _sms_audience(store, criteria: dict, *, include_customers: bool, limit
                                 filters=groups[0].filters)
         else:
             segment_args["groups"] = groups
-        return await store.get_sms_segments(
-            include_customers=include_customers, limit=limit, **segment_args,
-        )
+        if exclusions:
+            # Only when there are any: without them the store is asked
+            # exactly what it was asked before exclusions existed.
+            segment_args["exclusions"] = exclusions
+        try:
+            return await store.get_sms_segments(
+                include_customers=include_customers, limit=limit, **segment_args,
+            )
+        except SmsExclusionRefused as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    if exclusions:
+        # `_sms_segment_params` refused it already (`exclude` shapes an
+        # audience); a follow-up's roster is its root's, and nothing narrows it.
+        raise HTTPException(status_code=400, detail="a follow-up takes no exclusions")
 
     try:
         data = await store.get_sms_follow_up_audience(
@@ -747,6 +918,7 @@ async def _sms_audience(store, criteria: dict, *, include_customers: bool, limit
 async def get_sms_segments(
     request: Request,
     criteria: dict = Depends(_sms_segment_params),
+    exclude: Optional[str] = _exclude_query(),
     include_customers: bool = Query(False),
     limit: int = Query(20000, ge=1, le=100000),
     user: dict = Depends(require_permission("sms", "view")),
@@ -769,7 +941,12 @@ async def get_sms_segments(
     `follow_up_of=X` previews a follow-up instead: X's accepted target arm,
     less anyone opted out since, in the same shape — the same function the
     freeze calls, so what is frozen is what this showed.
+
+    `exclude` names numbers that get no SMS (`_exclusion_rules`); with it the
+    answer also says what each rule removes (`exclusions`) and the funnel
+    ends at `notExcluded`.
     """
+    exclusions = _exclusion_rules(exclude)
     if include_customers and not await has_permission(user, "sms", "edit"):
         raise HTTPException(
             status_code=403,
@@ -778,6 +955,7 @@ async def get_sms_segments(
     store = await get_store()
     return await _sms_audience(
         store, criteria, include_customers=include_customers, limit=limit,
+        exclusions=exclusions,
     )
 
 
@@ -786,6 +964,7 @@ async def get_sms_segments(
 async def export_sms_segments_csv(
     request: Request,
     criteria: dict = Depends(_sms_segment_params),
+    exclude: Optional[str] = _exclude_query(),
     include_holdout: bool = Query(False),
     limit: int = Query(50000, ge=1, le=100000),
     freeze: bool = Query(
@@ -820,8 +999,10 @@ async def export_sms_segments_csv(
             detail="a follow-up is created with POST /customers/sms-campaigns, "
                    "not exported",
         )
+    exclusions = _exclusion_rules(exclude)
     store = await get_store()
-    data = await _sms_audience(store, criteria, include_customers=True, limit=limit)
+    data = await _sms_audience(store, criteria, include_customers=True, limit=limit,
+                               exclusions=exclusions)
 
     # Freezing must happen before the file leaves — the roster recorded here is
     # the only control group that will exist when results are measured.
@@ -853,9 +1034,10 @@ async def export_sms_segments_csv(
 
     # Exports carry customer PII — record who pulled which list.
     logger.info(
-        "SMS segment export: user=%s campaign=%s tier=%s groups=%d rows=%d holdout=%s",
+        "SMS segment export: user=%s campaign=%s tier=%s groups=%d exclusions=%d "
+        "rows=%d holdout=%s",
         user.get("user_id"), criteria["campaign"], criteria["tier"] or "all",
-        len(criteria["groups"]), len(rows), include_holdout,
+        len(criteria["groups"]), len(exclusions), len(rows), include_holdout,
     )
 
     output = io.StringIO()
@@ -1076,6 +1258,7 @@ async def delete_sms_audience_preset(
 async def create_sms_campaign(
     request: Request,
     criteria: dict = Depends(_sms_segment_params),
+    exclude: Optional[str] = _exclude_query(),
     limit: int = Query(50000, ge=1, le=100000),
     overwrite: bool = Query(False, description="Replace an existing frozen roster"),
     promocode: Optional[str] = Query(
@@ -1104,8 +1287,10 @@ async def create_sms_campaign(
             "name_placeholder",
         )
 
+    exclusions = _exclusion_rules(exclude)
     store = await get_store()
-    data = await _sms_audience(store, criteria, include_customers=True, limit=limit)
+    data = await _sms_audience(store, criteria, include_customers=True, limit=limit,
+                               exclusions=exclusions)
 
     if data["truncated"]:
         raise SmsRefusal(
@@ -1139,9 +1324,9 @@ async def create_sms_campaign(
 
     logger.info(
         "SMS campaign created: user=%s campaign=%s grouping=%s groups=%d "
-        "follow_up_of=%s target=%d holdout=%d",
+        "exclusions=%d follow_up_of=%s target=%d holdout=%d",
         user.get("user_id"), criteria["campaign"], criteria["grouping"],
-        len(criteria["groups"]), criteria["follow_up_of"],
+        len(criteria["groups"]), len(exclusions), criteria["follow_up_of"],
         data["totals"]["target"], data["totals"]["holdout"],
     )
     return {

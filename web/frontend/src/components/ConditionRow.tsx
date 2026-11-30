@@ -20,6 +20,25 @@ import type { IconComponent } from './icons'
 // passes nothing (phone). What is wrong with the condition — unfinished,
 // backwards, suspicious — is said under the sentence, in both cases, so it is
 // on screen while the sheet is closed.
+//
+// `tone="exclude"` is the same row inside «Кроме тех, кто…»: a rule that takes
+// people OUT, drawn in the exclusion block's rose so it never reads as one
+// more condition of a group above it.
+
+type Tone = 'include' | 'exclude'
+
+const TONE: Record<Tone, { idle: string; editing: string; blank: string }> = {
+  include: {
+    idle: 'border-slate-200',
+    editing: 'border-purple-300',
+    blank: 'text-purple-800 decoration-purple-300 hover:bg-purple-50 focus-visible:ring-purple-500/40',
+  },
+  exclude: {
+    idle: 'border-rose-200',
+    editing: 'border-rose-400',
+    blank: 'text-rose-800 decoration-rose-300 hover:bg-rose-50 focus-visible:ring-rose-500/40',
+  },
+}
 
 export function ConditionRow({
   icon: Icon,
@@ -34,6 +53,7 @@ export function ConditionRow({
   doneLabel,
   problem,
   hint,
+  tone = 'include',
   children,
 }: {
   icon: IconComponent
@@ -53,17 +73,20 @@ export function ConditionRow({
   problem?: string | null
   /** Anything else worth saying under the sentence (a suspected slip). */
   hint?: ReactNode
+  /** A condition of a group, or a rule of the exclusion block. */
+  tone?: Tone
   /** The editor, drawn inline while `editing`. */
   children?: ReactNode
 }) {
   const inline = editing && children
+  const look = TONE[tone]
 
   return (
     <div
       role="group"
       aria-label={label}
       className={`rounded-lg border bg-white px-3 py-2.5 transition-colors ${
-        problem ? 'border-amber-200' : editing ? 'border-purple-300' : 'border-slate-200'
+        problem ? 'border-amber-200' : editing ? look.editing : look.idle
       }`}
     >
       <div className="flex items-start gap-2">
@@ -78,10 +101,8 @@ export function ConditionRow({
                 onClick={onEdit}
                 aria-expanded={editing}
                 aria-label={editLabel(b)}
-                className="rounded px-0.5 font-medium text-purple-800 underline
-                           decoration-purple-300 decoration-dotted decoration-2
-                           underline-offset-4 hover:bg-purple-50 focus:outline-none
-                           focus-visible:ring-2 focus-visible:ring-purple-500/40"
+                className={`rounded px-0.5 font-medium underline decoration-dotted decoration-2
+                            underline-offset-4 focus:outline-none focus-visible:ring-2 ${look.blank}`}
               >
                 {b}
               </button>

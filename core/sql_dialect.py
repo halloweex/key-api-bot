@@ -878,11 +878,11 @@ _SMS_SEGMENTS_BODY = """
                       AND ok_reachable
                 ) deduped
                 WHERE phone_rn = 1
-            ),
+            ),{exclusion_ctes}
             selected AS (
                 -- Tier filter applies after de-duplication so asking for a
                 -- subset cannot change which buyer wins a shared phone number.
-                SELECT * FROM eligible
+                SELECT * FROM {selected_from}
                 {tier_subset}
             ),
             funnel AS (
@@ -898,7 +898,7 @@ _SMS_SEGMENTS_BODY = """
                         AS f_subscribed,
                     COUNT(*) FILTER (WHERE ok_filters AND ok_tier AND ok_phone AND ok_subscribed
                                        AND ok_reachable) AS f_reachable,
-                    (SELECT COUNT(*) FROM eligible) AS f_eligible{group_funnel}
+                    (SELECT COUNT(*) FROM eligible) AS f_eligible{group_funnel}{exclusion_funnel}
                 FROM matched
             )
             SELECT
@@ -923,13 +923,142 @@ _SMS_SEGMENTS_BODY = """
                 group_mask,
                 -- After the pre-groups projection, which a test holds by
                 -- position: the numbers the gateway keeps rejecting.
-                f_reachable{group_funnel_columns}
+                f_reachable{group_funnel_columns}{exclusion_columns}
             -- RIGHT JOIN, not CROSS: when nothing survives the filters the
             -- funnel is the only thing left to explain why, so its single row
             -- has to come back regardless.
             FROM selected RIGHT JOIN funnel ON TRUE
             ORDER BY tier, ltv DESC, buyer_id
             """
+
+
+# ─── Exclusions: the numbers an audience leaves out ─────────────────────────
+#
+# "Except whoever bought in the last seven days", "except whoever got an SMS in
+# the last three" — the owner's request of 2026-11-30. A rule names a set of
+# phone numbers by their last nine digits, the key the follow-up and the
+# campaign results match people on, and a number in any rule's set gets no
+# SMS: it is in neither the target arm nor the control.
+#
+# Applied to the numbers the one-SMS-per-phone dedupe left, never to the
+# buyers before it. The dedupe gives each number one record, and the arm is a
+# hash of that record's buyer (`core/sms_holdout.py`). A per-buyer flag before
+# the dedupe would hand a number whose winning record matched to a sibling
+# record instead — another buyer, another hash, possibly another arm, so the
+# control would move. After it, every number that stays keeps the record, and
+# the arm, it had without exclusions.
+#
+# Rendered only when a rule is given. Without one every hole these fill is
+# empty, `selected` reads `eligible` as it did, and the body is byte for byte
+# the one before exclusions existed.
+_SMS_BUYER_NUMBERS = """
+            buyer_numbers AS (
+                -- Every buyer record's number by its last nine digits: a
+                -- record whose phone lacks the 380, or carries spaces and
+                -- brackets, names the same number. Fewer than nine digits
+                -- names none.
+                SELECT id AS buyer_id, right(digits, 9) AS number
+                FROM (
+                    SELECT id, regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') AS digits
+                    FROM {buyers}
+                ) phones
+                WHERE length(digits) >= 9
+            ),"""
+
+_SMS_EXCLUDED_BY_PURCHASE = """
+            excluded_{n} AS (
+                -- Exclusion {n}: the numbers with a purchase it names, under
+                -- any of their records. Every sales type, on a source that
+                -- counts as revenue, never a return or a cancellation — the
+                -- follow-up's rule for a purchase — and the period and what
+                -- was bought are one order line's.
+                SELECT DISTINCT bn.number
+                FROM {order_lines} xl
+                JOIN buyer_numbers bn ON bn.buyer_id = xl.buyer_id
+                WHERE NOT xl.is_return
+                  AND xl.is_active_source
+                  AND {predicate}
+            ),"""
+
+_SMS_EXCLUDED_BY_MESSAGE = """
+            excluded_{n} AS (
+                -- Exclusion {n}: the numbers a sent campaign's message
+                -- reached — its target arm, where the gateway took the
+                -- message (it gave an id, or a repair recorded it accepted).
+                -- A control was never messaged, so it never counts.
+                SELECT DISTINCT right(m.phone, 9) AS number
+                FROM {sms_campaign_members} m
+                JOIN {sms_campaigns} c ON c.campaign = m.campaign
+                WHERE c.sent_at IS NOT NULL
+                  AND m.assignment = 'target'
+                  AND (m.message_id IS NOT NULL OR m.delivery_status = 'Accepted')
+                  AND length(m.phone) >= 9
+                  AND {predicate}
+            ),"""
+
+_SMS_SCREENED = """
+            screened AS (
+                -- The exclusions, on the numbers the dedupe left: one bit per
+                -- rule that names the number. Each number keeps the record
+                -- that won it, so whoever stays is in the arm they were in
+                -- without exclusions, and a number a rule names leaves whole.
+                SELECT e.*,
+                       {mask} AS excluded_mask
+                FROM eligible e{joins}
+            ),"""
+
+# The kinds of exclusion the body can render, and the template of each.
+_SMS_EXCLUSION_TEMPLATES = {
+    "bought": _SMS_EXCLUDED_BY_PURCHASE,
+    "sms": _SMS_EXCLUDED_BY_MESSAGE,
+}
+
+
+def _sms_exclusion_holes(dialect: Dialect, exclusions: Sequence[Tuple[str, str]]) -> dict:
+    """What the exclusions put into the audience body's holes.
+
+    Empty strings and `eligible` without a rule, so the body renders as it
+    did before exclusions. Each rule is `(kind, predicate)`: the kind picks
+    the set it names (`_SMS_EXCLUSION_TEMPLATES`), the predicate narrows it —
+    over the order line `xl` for a purchase, over the member `m` and its
+    campaign `c` for a message — and carries only `?` placeholders, so the
+    values bind in the order the rules are given.
+    """
+    if not exclusions:
+        return dict(exclusion_ctes="", selected_from="eligible",
+                    exclusion_funnel="", exclusion_columns="")
+    ctes: List[str] = []
+    if any(kind == "bought" for kind, _ in exclusions):
+        ctes.append(_SMS_BUYER_NUMBERS.format(buyers=dialect.buyers))
+    for n, (kind, predicate) in enumerate(exclusions, start=1):
+        template = _SMS_EXCLUSION_TEMPLATES.get(kind)
+        if template is None:
+            raise ValueError(f"unknown exclusion kind {kind!r}")
+        ctes.append(template.format(
+            n=n, predicate=predicate,
+            order_lines=dialect.order_lines,
+            sms_campaign_members=dialect.sms_campaign_members,
+            sms_campaigns=dialect.sms_campaigns,
+        ))
+    numbers = range(1, len(exclusions) + 1)
+    ctes.append(_SMS_SCREENED.format(
+        mask="\n                       + ".join(
+            f"CASE WHEN x{n}.number IS NULL THEN 0 ELSE {1 << (n - 1)} END"
+            for n in numbers),
+        joins="".join(
+            f"\n                LEFT JOIN excluded_{n} x{n} ON x{n}.number = right(e.phone, 9)"
+            for n in numbers),
+    ))
+    return dict(
+        exclusion_ctes="".join(ctes),
+        selected_from="screened",
+        exclusion_funnel="".join(
+            f",\n                    (SELECT COUNT(*) FROM excluded_{n}) AS f_excluded_{n}"
+            for n in numbers),
+        # The mask, then how many numbers each rule names in the whole base.
+        exclusion_columns=", excluded_mask" + "".join(
+            f", f_excluded_{n}" for n in numbers),
+    )
 
 
 def _sql_literals(values: Sequence[str]) -> str:
@@ -951,6 +1080,7 @@ def sms_segments_select(
     group_predicates: Sequence[str],
     tier_subset: str,
     period_columns: Sequence[str] = (),
+    exclusions: Sequence[Tuple[str, str]] = (),
 ) -> str:
     """The SMS audience query, rendered for one engine.
 
@@ -970,11 +1100,21 @@ def sms_segments_select(
     `f_group_N`, the bit each group sets in a phone's `group_mask` — are made
     here and nowhere else, so the caller cannot render a flag the projection
     does not read.
+
+    `exclusions` are the audience's exclusion rules, each `(kind, predicate)`
+    (`_sms_exclusion_holes`). With any, the rows come back with their number's
+    `excluded_mask` — one bit per rule that names it — after the group
+    counts, followed by one `f_excluded_N` per rule, the numbers it names in
+    the whole base; the excluded rows are still returned, so the caller can
+    say what each rule removed. Their parameters bind after the groups' and
+    before the level subset's. Without any, the text is the one before
+    exclusions existed.
     """
     if not group_predicates:
         raise ValueError("an audience needs at least one group")
     flags = [f"in_group_{n}" for n in range(1, len(group_predicates) + 1)]
     return _SMS_SEGMENTS_BODY.format(
+        **_sms_exclusion_holes(dialect, exclusions),
         today=TODAY_IN_KYIV,
         order_lines=dialect.order_lines,
         offer_stocks=dialect.offer_stocks,

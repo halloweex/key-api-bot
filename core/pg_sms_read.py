@@ -58,6 +58,7 @@ def render(
     group_predicates: Sequence[str],
     tier_subset: str,
     period_columns: Sequence[str] = (),
+    exclusions: Sequence[Tuple[str, str]] = (),
 ) -> str:
     """The Postgres rendering, placeholders already renumbered."""
     return numbered(sms_segments_select(
@@ -70,6 +71,7 @@ def render(
         group_predicates=group_predicates,
         tier_subset=tier_subset,
         period_columns=period_columns,
+        exclusions=exclusions,
     ))
 
 

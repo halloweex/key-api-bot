@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { formatCurrency, formatNumber } from '../utils/formatters'
 import { ALL_TIME_DAYS } from '../utils/smsAudience'
+import { describeExcludeRules } from '../utils/smsConditionText'
 import type { SmsFunnelStep, SmsSegmentsResponse } from '../types/api'
 
 // ─── SmsSelectionCriteria ────────────────────────────────────────────────────
@@ -18,6 +19,10 @@ import type { SmsFunnelStep, SmsSegmentsResponse } from '../types/api'
 //
 // Collapsed by default because it is an explanation, not a control; the
 // headline (base → sendable) stays visible so the drop is never hidden.
+//
+// The exclusions are rules too: one «Кроме» line each, said with the dates the
+// server resolved them to today — the dates the campaign will be frozen with —
+// and their stage, «Не исключены», in the funnel after one SMS per phone.
 
 function Rule({ label, value }: { label: string; value: string }) {
   return (
@@ -57,6 +62,7 @@ export const SmsSelectionCriteria = memo(function SmsSelectionCriteria({
   const base = funnel[0]?.remaining ?? 0
   const sendable = funnel[funnel.length - 1]?.remaining ?? 0
   const basis = criteria.ltvBasis === 'margin' ? t('sms.basisMargin') : t('sms.basisRevenue')
+  const except = describeExcludeRules(criteria.exclude, t)
 
   return (
     <div className="mt-4 pt-4 border-t border-slate-100">
@@ -116,6 +122,9 @@ export const SmsSelectionCriteria = memo(function SmsSelectionCriteria({
                 label={t('sms.ruleHoldout')}
                 value={t('sms.ruleHoldoutValue', { pct: criteria.holdoutPct })}
               />
+              {except.map((rule, i) => (
+                <Rule key={`except-${i}`} label={t('sms.ruleExcept')} value={rule} />
+              ))}
             </dl>
             <p className="mt-2 text-[11px] text-slate-500 leading-snug">
               {t('sms.ruleOrderNote')}

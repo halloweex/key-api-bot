@@ -4,9 +4,10 @@ import { memo, type ReactNode } from 'react'
 //
 // Toggleable pill used in segmented controls / source filters. Visual is owned
 // here — consumers pass `active` state, an optional `tone`, and the label
-// (children). No className/style escape.
+// (children). No className/style escape. `rose` is the SMS audience's
+// exclusion block: a chip there takes people out.
 
-type Tone = 'purple' | 'slate' | 'blue'
+type Tone = 'purple' | 'slate' | 'blue' | 'rose'
 /** `md` is a thumb-sized chip (36px) for forms used on a phone. */
 type Size = 'sm' | 'md'
 
@@ -23,6 +24,7 @@ const activeClass: Record<Tone, string> = {
   purple: 'bg-purple-100 text-purple-700',
   slate: 'bg-slate-700 text-white',
   blue: 'bg-blue-100 text-blue-700',
+  rose: 'bg-rose-100 text-rose-800',
 }
 
 const sizeClass: Record<Size, string> = {

@@ -20,12 +20,13 @@ import type { PeriodValue } from '../utils/smsConditions'
 const TODAY = '2026-10-17'
 
 function Live({
-  initial, kinds, unavailable, today = TODAY,
+  initial, kinds, unavailable, today = TODAY, dayChips,
 }: {
   initial: PeriodValue
   kinds?: Array<PeriodValue['kind']>
   unavailable?: 'disable' | 'hide'
   today?: string
+  dayChips?: number[]
 }) {
   const [value, setValue] = useState<PeriodValue>(initial)
   return (
@@ -36,6 +37,7 @@ function Live({
       unavailable={unavailable}
       ariaLabel="When"
       today={today}
+      dayChips={dayChips}
     />
   )
 }
@@ -103,4 +105,15 @@ export const AllTimeTakenBySibling: Story = {
  */
 export const LimitedAndHidden: Story = {
   render: () => <Live initial={{ kind: 'last', days: 180 }} kinds={['all', 'last']} unavailable="hide" />,
+}
+
+/**
+ * An SMS exclusion's period («Купил(а) что-нибудь за последние N дней»): its
+ * quick picks are days, not months (`dayChips`), and it opens with the number
+ * still to choose — nothing is excluded by a default nobody picked.
+ */
+export const ExclusionDays: Story = {
+  render: () => (
+    <Live initial={{ kind: 'last', days: null }} today="2026-11-30" dayChips={[3, 7, 14, 30, 90]} />
+  ),
 }
