@@ -146,6 +146,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/health` | Health check (status, version, uptime, the blocks the canary judges); `status` is `healthy` and `degraded_by` empty since step 14's S14-17 took DuckDB's block, its ledger and their three causes out |
 | `/api/summary` | Summary statistics |
 | `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions) |
+| `/api/revenue/customer-split` | The trend's sold days split into returning and new customers' money, for the chart's toggle «Постоянные и новые» (tab `dashboard`): the trend's own parameters (period or dates, `source_id`, `category_id`, `brand`, `promocode`, `sales_type`, `granularity` daily\|monthly), read through min(end, today in Kyiv). `points` holds only the days (months) that sold, `{date, returning, new}`, keyed by ISO date or the trend's `MM.YYYY`; on each `returning + new` is the trend's revenue there. Beside them `returning_total`, `new_total`, `returning_share` (0..1) and `previous_returning_share` over the same dates a year earlier, null for `all_time` or a year ago that sold nothing — see "The trend split into returning and new customers". A route of its own: `/api/revenue/trend`'s request and answer are unchanged |
 | `/api/revenue/forecast` | ML revenue forecast for current month, with `month_range` (the month total's 80% range: `lo`, `hi`, `coverage`, `days_left`) and `black_friday` (what last year's Black Friday would add, its days still ahead: `extra`, `total`, `size_days`, `normal_day`, `last_year_start`, `last_year_end`, `kind`) and `planned_promotions` (the calendar's promotions planned for today..the month's end: `id`, `name`, `starts_on`, `ends_on`, `kind`, `extra` — what a past noticeable promotion added, null for `black_friday`; `[]` when nothing is planned; null for a caller without `marketing` view, the calendar being that tab's), retail only, each null when it cannot be said — see "Revenue Prediction" and "Календарь акций". The trend's `forecast` carries none of them |
 | `/api/revenue/forecast/train` | Manually trigger model training (POST, admin). Retail only, as the scheduled training is: there is one model, in memory and in `data/revenue_model.joblib`, and its forecast in `app.revenue_predictions` is read as retail's. Any other `sales_type` is a 400 naming the field: `PredictionService.train` refuses it, for every caller. Until 2026-11-20 a b2b training replaced the retail model |
 | `/api/revenue/forecast/evaluate` | Walk-forward CV evaluation with baselines (GET) |
@@ -807,7 +808,46 @@ What does exist:
 - Customer insights (new vs returning, AOV trend)
 - MilestoneProgress with goal tracking and celebrations
 - ML revenue prediction (forecast bars for remaining month days)
+- The revenue trend's toggle «Постоянные и новые»: each sold bar split into returning and new customers
 - Responsive design with mobile optimizations
+
+### The trend split into returning and new customers
+
+A toggle in the revenue chart's header, «Постоянные и новые» (the owner's
+request and his choice of variant A of the mockup, 2026-12-01). Off by
+default, and off the chart is exactly what it was: the split is not asked
+for. On, each sold day's
+bar (a month's, by month) is drawn in two parts, returning customers at the
+bottom (`#2563EB`) and new ones on top (`#eb6834`), with a 1.5 px gap of the
+card's colour between them; the legend's «Постоянные» and «Новые» replace the
+period's own entry, the tooltip says «Постоянные ₴X (Y %) · Новые ₴Z», and the
+header says «постоянные 71 % (год назад 69 %)». The forecast bars and last
+year's line are never split: a forecast split by returning share was tried on
+history and was not more accurate. The choice is remembered per viewer in
+`localStorage` (`ks_trend_customer_split`). While the split loads, or after
+it failed (a line says so), the bars stay whole. A sold day the split does not
+hold yet, because the trend was read after it, is drawn whole and the split is
+asked again once.
+
+**Who is returning** is Silver's rule (`silver_recompute_ctes`): a buyer whose
+earliest non-return order, on any source and of any sales type, is before the
+day. So returning is `buyer_id IS NOT NULL AND NOT is_new_customer`, Gold's
+`returning_customers` in money, and new is every other earning row: a first
+day's orders and an order with no buyer. A buyer whose first order was on
+Opencart, an internal shipment or a b2b order is returning on a retail order.
+One predicate and its complement, so the two parts add up to the slice.
+
+**It adds up to the trend's bar** under every filter, because the slice is
+`insights_filter_scope`, which picks the trend's measure by the trend's rule:
+the order lines and their value under a brand or a category, whole orders'
+`grand_total` otherwise, Gold's revenue over the same rows.
+`tests/integration/test_revenue_customer_split.py` holds `returning + new` to
+the trend's revenue on every date, by day and by month, for every filter the
+header sets. It reads Silver while the unfiltered trend reads Gold, so in the
+moment between their two rebuilds (separate transactions) a new order can be
+in one and not yet the other. The page's next read agrees. Colours are a
+pair of their own, `CUSTOMER_SPLIT_COLORS` (`utils/colors.ts`):
+`CUSTOMER_COLORS`' blue and purple are 0.4 ΔE apart to a deuteranope.
 
 ### Revenue Prediction (LightGBM)
 - Trains on ~780 days of historical daily revenue data from `gold_daily_revenue`
