@@ -813,8 +813,8 @@ What does exist:
 
 ### The trend split into returning and new customers
 
-A toggle in the revenue chart's header, «Постоянные и новые» (the owner's
-request and his choice of variant A of the mockup, 2026-12-01). Off by
+A toggle in the revenue chart's header, «Постоянные и новые» (requested by
+the owner, who chose variant A of the mockup, 2026-12-01). Off by
 default, and off the chart is exactly what it was: the split is not asked
 for. On, each sold day's
 bar (a month's, by month) is drawn in two parts, returning customers at the
