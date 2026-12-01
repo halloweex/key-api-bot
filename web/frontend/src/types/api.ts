@@ -150,6 +150,33 @@ export interface RevenueTrendResponse {
   forecast?: RevenueForecast
 }
 
+/** One sold day — or month, by month — of `/api/revenue/customer-split`.
+ *  `returning + new` is the trend's revenue there. */
+export interface RevenueCustomerSplitPoint {
+  /** The ISO date, or the trend's `MM.YYYY` label by month. */
+  date: string
+  returning: number
+  new: number
+}
+
+/** The trend's bars split into returning and new customers' money: the
+ *  chart's toggle «Постоянные и новые». Only the days that sold. */
+export interface RevenueCustomerSplitResponse {
+  granularity: 'daily' | 'monthly'
+  start_date: string
+  end_date: string
+  points: RevenueCustomerSplitPoint[]
+  returning_total: number
+  new_total: number
+  /** Returning's part of the period's money, 0..1; null when nothing sold. */
+  returning_share: number | null
+  /** The same over the same dates a year earlier; null for the whole history
+   *  or a year ago that sold nothing. */
+  previous_returning_share: number | null
+  previous_period: { start: string; end: string } | null
+  measure: RevenueMeasure
+}
+
 export interface SalesBySourceResponse {
   labels: string[]
   revenue: number[]

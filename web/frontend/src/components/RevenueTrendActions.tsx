@@ -12,15 +12,31 @@ import {
   getCompareTypeOptions,
 } from './revenueTrendHelpers'
 import type { CompareType } from './revenueTrendTypes'
+import { FilterChip } from './FilterChip'
 import { Select } from './Select'
 import { navigate } from '../hooks/useRouter'
 import { PROMOTIONS_HREF } from '../utils/deepLink'
+import { formatShare } from '../utils/formatters'
 import { promotionDays } from '../utils/promotions'
 
 interface GrowthTotals {
   current: number
   previous: number
   growth_percent: number
+}
+
+/** The toggle «Постоянные и новые» and what it says once it is on. */
+export interface CustomerSplitControl {
+  on: boolean
+  onToggle: () => void
+  /** The period's returning share, 0..1, once the split has loaded; null
+   *  when nothing sold. */
+  share?: number | null
+  /** The same dates a year earlier, 0..1; null when there is nothing to
+   *  set beside it. */
+  previousShare?: number | null
+  /** The split could not be read: the bars stay whole, and a line says so. */
+  failed?: boolean
 }
 
 interface ActionsProps {
@@ -40,6 +56,9 @@ interface ActionsProps {
   /** False when the period has nothing before it: no comparison to pick. */
   canCompare?: boolean
   onCompareTypeChange: (type: CompareType) => void
+  /** The toggle that splits the sold bars into returning and new customers:
+   *  absent, the header has no toggle. */
+  customerSplit?: CustomerSplitControl
   t: (key: string, options?: Record<string, string | number>) => string
 }
 
@@ -61,6 +80,7 @@ export function RevenueTrendActions({
   compareType,
   canCompare = true,
   onCompareTypeChange,
+  customerSplit,
   t,
 }: ActionsProps) {
   const point = forecast?.predicted_total
@@ -80,6 +100,13 @@ export function RevenueTrendActions({
   // range; and only where the point is said at all.
   const outlook = Boolean(forecast) && !isLoading
   const planned = outlook ? plannedPromotions ?? [] : []
+  // «постоянные 71 % (год назад 69 %)»: said once the split has answered,
+  // and the year ago only where there is one.
+  const share = customerSplit?.on && typeof customerSplit.share === 'number' ? customerSplit.share : null
+  const previousShare = typeof customerSplit?.previousShare === 'number' ? customerSplit.previousShare : null
+  const shareText = share === null ? null
+    : previousShare === null ? t('chart.returningShare', { share: formatShare(share) })
+    : t('chart.returningShareYearAgo', { share: formatShare(share), previous: formatShare(previousShare) })
 
   // The line about Black Friday sits under the row, not in it: a row that
   // wraps counts every item's width in its own, and would squeeze the title.
@@ -102,6 +129,15 @@ export function RevenueTrendActions({
           </span>
         )}
 
+        {shareText && !isLoading && (
+          <span
+            className="px-1.5 sm:px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-medium whitespace-nowrap bg-slate-50 text-slate-800 border border-slate-200"
+            title={t('chart.customerSplitHint')}
+          >
+            {shareText}
+          </span>
+        )}
+
         {growthData && !isLoading && (
           <div
             className={`px-1.5 sm:px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-semibold flex items-center gap-1 ${
@@ -113,6 +149,17 @@ export function RevenueTrendActions({
             <span>{growthData.growth_percent >= 0 ? '↑' : '↓'}</span>
             <span>{Math.abs(growthData.growth_percent).toFixed(1)}%</span>
           </div>
+        )}
+
+        {customerSplit && (
+          <FilterChip
+            active={customerSplit.on}
+            onClick={customerSplit.onToggle}
+            tone="blue"
+            size="touch"
+          >
+            {t('chart.customerSplit')}
+          </FilterChip>
         )}
 
         {canCompare && (
@@ -128,6 +175,12 @@ export function RevenueTrendActions({
           />
         )}
       </div>
+
+      {customerSplit?.on && customerSplit.failed && (
+        <p role="status" className="text-right text-[10px] sm:text-xs text-amber-700">
+          {t('chart.customerSplitFailed')}
+        </p>
+      )}
 
       {promo && !isLoading && (
         <p

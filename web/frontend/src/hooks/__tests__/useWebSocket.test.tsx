@@ -51,6 +51,7 @@ beforeEach(() => {
     ['revenueForecast', 'retail'],
     ['revenueForecast', 'b2b'],
     ['revenueTrend', 'period=month'],
+    ['revenueCustomerSplit', 'period=month'],
     ['promotions'],
   ]) {
     client.setQueryData(key, {})
@@ -83,6 +84,8 @@ describe('orders synced', () => {
     act(() => socket.receive('orders_synced', { count: 3 }))
 
     expect(invalidated(['revenueTrend', 'period=month'])).toBe(true)
+    // The trend's bars split into returning and new, read again with it.
+    expect(invalidated(['revenueCustomerSplit', 'period=month'])).toBe(true)
     expect(invalidated(['revenueForecast', 'retail'])).toBe(true)
     expect(invalidated(['revenueForecast', 'b2b'])).toBe(true)
     // Orders move no promotion.

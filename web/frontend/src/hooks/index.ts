@@ -5,6 +5,7 @@ export {
   useSummary,
   useReturns,
   useRevenueTrend,
+  useRevenueCustomerSplit,
   useMaxForecastDate,
   useMonthForecastOutlook,
   // Sales

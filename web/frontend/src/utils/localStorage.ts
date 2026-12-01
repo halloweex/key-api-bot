@@ -17,3 +17,25 @@ export function setStoredExpenses(value: number): void {
     // Silently fail if localStorage is unavailable
   }
 }
+
+// The revenue chart's toggle «Постоянные и новые», remembered per viewer in
+// this browser. Off unless this viewer turned it on: a missing, unreadable or
+// unknown value is off, so the chart opens as it always has.
+const TREND_CUSTOMER_SPLIT_KEY = 'ks_trend_customer_split'
+
+export function getStoredTrendCustomerSplit(): boolean {
+  try {
+    return localStorage.getItem(TREND_CUSTOMER_SPLIT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setStoredTrendCustomerSplit(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(TREND_CUSTOMER_SPLIT_KEY, '1')
+    else localStorage.removeItem(TREND_CUSTOMER_SPLIT_KEY)
+  } catch {
+    // The toggle still works for this visit; it is only not remembered.
+  }
+}
