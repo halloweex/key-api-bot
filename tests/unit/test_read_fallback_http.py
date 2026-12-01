@@ -73,6 +73,10 @@ CASES: List[Case] = [
          "/api/summary", WINDOW),
     Case("trend", "dashboard",
          "/api/revenue/trend", WINDOW),
+    # The trend's bars split into returning and new customers (the chart's
+    # toggle), read beside it through the same router.
+    Case("customer_split", "dashboard",
+         "/api/revenue/customer-split", WINDOW),
     Case("goals", "goals", "/api/goals"),
     Case("traffic", "traffic",
          "/api/traffic/analytics", WINDOW),
@@ -279,7 +283,8 @@ class TestCohorts:
 # the refusal and answers anyway leaves it counted behind a 200. Both are
 # found here by what the route answers, however the code is written.
 DASHBOARD_ROUTES = frozenset({
-    "/api/summary", "/api/revenue/trend", "/api/sales/by-source",
+    "/api/summary", "/api/revenue/trend", "/api/revenue/customer-split",
+    "/api/sales/by-source",
     "/api/products/top", "/api/products/performance", "/api/brands/analytics",
     "/api/categories/breakdown", "/api/returns", "/api/customers/insights",
 })

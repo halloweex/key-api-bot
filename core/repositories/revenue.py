@@ -8,7 +8,7 @@ from typing import Optional, List, Dict, Any, Tuple
 from core.duckdb_constants import OFFLINE_STORE_SOURCE_ID, UNKNOWN_BRAND, brand_where
 from core.filters import by_month
 from core.models import OrderStatus
-from core.repositories.customers import _INSIGHTS_PERIOD_SQL
+from core.repositories.customers import _INSIGHTS_PERIOD_SQL, insights_filter_scope
 from core.sql_dialect import DOUGHNUT_SOURCE_IDS, TODAY_IN_KYIV
 from core import read_fallback
 
@@ -355,6 +355,61 @@ _MARKETING_LINES_PERIOD_SQL = """
       AND l.order_date BETWEEN ? AND ?
       AND {where}
 """
+
+
+# ─── The trend's sold days, split into returning and new customers ──────────
+#
+# The chart's toggle «Постоянные и новые» (the owner's request, 2026-12-01):
+# each sold day's money in two parts that add up to the trend's bar.
+#
+# Returning is a buyer who had bought before: Silver's first purchase
+# (`silver_recompute_ctes`) puts `is_new_customer` on an earning order placed
+# on its buyer's first day, on any source and of any sales type, so a buyer
+# whose first order was on another source or of another sales type is
+# returning here — Gold's `returning_customers`, counted in money. New is every
+# other earning row: a first day's orders, and an order with no buyer, whom
+# nobody can call returning.
+#
+# One predicate and its complement, so the two sums are the slice's money
+# split and never more or less: an `is_new_customer` that were NULL would land
+# in "new", not in neither.
+#
+# `{rel}`, `{amt}` and `{where}` are the slice the header's filters select
+# (`insights_filter_scope`): the order lines and their value under a brand or
+# a category, the orders and their `grand_total` otherwise. That is the
+# trend's own choice of measure (`get_revenue_trend`), and Gold's revenue is
+# `grand_total` over the same earning rows, so on every date the two parts
+# add up to the trend's revenue under every filter. `{order_lines}` and
+# `{silver_orders}` inside `{rel}` are rendered by the runner.
+_RETURNING_ROW = "x.buyer_id IS NOT NULL AND NOT x.is_new_customer"
+
+_CUSTOMER_SPLIT_MEASURES = (
+    "COALESCE(SUM(CASE WHEN " + _RETURNING_ROW + " THEN {amt} ELSE 0 END), 0),\n"
+    "           COALESCE(SUM(CASE WHEN " + _RETURNING_ROW + " THEN 0 ELSE {amt} END), 0)"
+)
+
+_CUSTOMER_SPLIT_DAILY_SQL = """
+    SELECT x.order_date,
+           """ + _CUSTOMER_SPLIT_MEASURES + """
+    FROM {rel}
+    WHERE {where}
+    GROUP BY x.order_date
+    ORDER BY x.order_date
+"""
+
+# The same dates a year earlier, for the share beside the chip: one row.
+_CUSTOMER_SPLIT_TOTALS_SQL = """
+    SELECT """ + _CUSTOMER_SPLIT_MEASURES + """
+    FROM {rel}
+    WHERE {where}
+"""
+
+
+def _returning_share(returning: float, new: float) -> Optional[float]:
+    """Returning's part of the money, 0..1 to four places; None with no money
+    to divide."""
+    total = returning + new
+    return round(returning / total, 4) if total > 0 else None
 
 
 class RevenueMixin:
@@ -1131,6 +1186,94 @@ class RevenueMixin:
         if comparison:
             result["comparison"] = comparison
         return result
+
+    async def get_revenue_customer_split(
+        self,
+        start_date: date,
+        end_date: date,
+        source_id: Optional[int] = None,
+        category_id: Optional[int] = None,
+        brand: Optional[str] = None,
+        sales_type: str = "retail",
+        promocode: Optional[str] = None,
+        granularity: str = "daily",
+        include_previous: bool = True,
+    ) -> Dict[str, Any]:
+        """The trend's sold days, each split into returning and new customers'
+        money (`_CUSTOMER_SPLIT_DAILY_SQL` says who is which).
+
+        `end_date` is the last day that has happened: the route passes the
+        trend's `through`, min(period's end, today in Kyiv). Only the days
+        that sold are answered, keyed as the trend keys its points — the ISO
+        date, or under `granularity="monthly"` the trend's `MM.YYYY` — and
+        on every one `returning + new` is the trend's revenue for it, under
+        the same filters: the slice is `insights_filter_scope`, which picks
+        the trend's measure by the trend's rule (`measure` says which).
+
+        `previous_returning_share` is the same share over the same dates a
+        year earlier (`_comparison_window`, `year_ago`), with the same
+        filters, or None when the caller asks for none
+        (`include_previous`, the route's `has_comparison`) or that window
+        sold nothing.
+
+        Postgres alone, through the dashboard's router: a failure is a
+        refusal naming `dashboard`, as for the trend beside it, and a
+        category is resolved by the filter bar's router first.
+        """
+        cat_ids = (await self._category_ids(category_id)
+                   if category_id else None)
+        rel, _oid, amt, where, params = insights_filter_scope(
+            sales_type, source_id=source_id, category_ids=cat_ids, brand=brand,
+            promocode=promocode)
+
+        def query(sql: str, first: date, last: date) -> Tuple[str, List[Any]]:
+            clauses = ["x.order_date BETWEEN ? AND ?"] + where
+            text = (sql.replace("{rel}", rel).replace("{amt}", amt)
+                    .replace("{where}", " AND ".join(clauses)))
+            return text, [first, last] + list(params)
+
+        rows = await self._dashboard_run(
+            *query(_CUSTOMER_SPLIT_DAILY_SQL, start_date, end_date))
+
+        monthly = granularity == "monthly"
+        points: Dict[str, List[float]] = {}
+        for day, returning, new in rows:
+            key = day.strftime("%m.%Y") if monthly else day.isoformat()
+            bucket = points.setdefault(key, [0.0, 0.0])
+            bucket[0] += float(returning or 0)
+            bucket[1] += float(new or 0)
+        returning_total = sum(r for r, _n in points.values())
+        new_total = sum(n for _r, n in points.values())
+
+        previous_share: Optional[float] = None
+        previous_period: Optional[Dict[str, str]] = None
+        if include_previous:
+            prev_start, prev_end = self._comparison_window(
+                start_date, end_date, "year_ago")
+            previous_period = {"start": prev_start.isoformat(),
+                               "end": prev_end.isoformat()}
+            totals = await self._dashboard_run(
+                *query(_CUSTOMER_SPLIT_TOTALS_SQL, prev_start, prev_end))
+            if totals:
+                previous_share = _returning_share(
+                    float(totals[0][0] or 0), float(totals[0][1] or 0))
+
+        return {
+            "granularity": "monthly" if monthly else "daily",
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "points": [
+                {"date": key, "returning": round(r, 2), "new": round(n, 2)}
+                for key, (r, n) in points.items()
+            ],
+            "returning_total": round(returning_total, 2),
+            "new_total": round(new_total, 2),
+            "returning_share": _returning_share(returning_total, new_total),
+            "previous_returning_share": previous_share,
+            "previous_period": previous_period,
+            # The trend's two measures, as `get_revenue_trend` names them.
+            "measure": "goods_value" if (category_id or brand) else "revenue",
+        }
 
     async def get_sales_by_source(
         self,

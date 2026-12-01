@@ -189,6 +189,15 @@ DASHBOARD_READS = (
     ("get_revenue_trend", {"brand": "BrandA", "compare_type": "year_ago"}),
     ("get_revenue_trend", {"brand": "BrandA", "include_comparison": False}),
     ("get_revenue_trend", {"promocode": "SAVE10", "compare_type": "month_ago"}),
+    # The trend's bars split into returning and new customers.
+    ("get_revenue_customer_split", {}),
+    ("get_revenue_customer_split", {"sales_type": "all"}),
+    ("get_revenue_customer_split", {"source_id": 3}),
+    ("get_revenue_customer_split", {"brand": "BrandA"}),
+    ("get_revenue_customer_split", {"category_id": 1}),
+    ("get_revenue_customer_split", {"promocode": "SAVE10"}),
+    ("get_revenue_customer_split", {"granularity": "monthly"}),
+    ("get_revenue_customer_split", {"include_previous": False}),
 )
 
 # The summary for a source Gold is not asked about (Opencart, the exhibition)

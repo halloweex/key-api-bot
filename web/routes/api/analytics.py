@@ -147,6 +147,55 @@ async def get_revenue_trend(
     return result
 
 
+@router.get("/revenue/customer-split")
+@limiter.limit("30/minute")
+async def get_revenue_customer_split(
+    request: Request,
+    period: Optional[str] = Query(None, description="Shortcut: today, yesterday, week, month"),
+    start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
+    end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
+    source_id: Optional[int] = Query(None, description="Filter by source ID"),
+    category_id: Optional[int] = Query(None, description="Filter by category ID"),
+    brand: Optional[str] = Query(None, description="Filter by brand name"),
+    promocode: Optional[str] = Query(None, description="Filter by promocode"),
+    sales_type: Optional[str] = Query("retail", description="Sales type: retail, b2b, or all"),
+    granularity: str = Query("daily", description="daily, or monthly: one point a calendar month"),
+    _gate=Depends(require_permission("dashboard")),
+):
+    """The trend's sold days, each split into returning and new customers'
+    money — the chart's toggle «Постоянные и новые».
+
+    The trend's own parameters and period, read through the last day that
+    has happened, as its growth badge reads it: the days, or months, that
+    sold, keyed as the trend keys its points, with `returning + new` equal to
+    the trend's revenue on each; the period's totals and returning share, and
+    the share over the same dates a year earlier — null where the period has
+    nothing before it (`has_comparison`). A route of its own, so that
+    `/api/revenue/trend` keeps its request and its answer.
+    """
+    try:
+        validate_period(period)
+        if granularity not in ("daily", "monthly"):
+            raise ValidationError("granularity", "Must be one of: daily, monthly", granularity)
+        validate_source_id(source_id)
+        validate_category_id(category_id)
+        brand = validate_brand_name(brand)
+        promocode = validate_promocode(promocode)
+        sales_type = validate_sales_type(sales_type)
+        start, end = dashboard_service.parse_period(period, start_date, end_date)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    first, last = _date.fromisoformat(start), _date.fromisoformat(end)
+    today = _datetime.now(_KYIV_TZ).date()
+    return await dashboard_service.get_revenue_customer_split(
+        first, min(last, today), granularity=granularity,
+        include_previous=has_comparison(period), category_id=category_id,
+        brand=brand, source_id=source_id, sales_type=sales_type,
+        promocode=promocode,
+    )
+
+
 @router.get("/revenue/forecast")
 @limiter.limit("30/minute")
 async def get_revenue_forecast(
