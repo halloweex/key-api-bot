@@ -6,6 +6,7 @@ import type {
   SummaryResponse,
   ReturnsResponse,
   RevenueTrendResponse,
+  RevenueCustomerSplitResponse,
   RevenueForecast,
   SalesBySourceResponse,
   TopProductsResponse,
@@ -461,6 +462,9 @@ export const api = {
   // Revenue
   getRevenueTrend: (params: string, options?: FetchOptions) =>
     fetchApi<RevenueTrendResponse>('/revenue/trend', params, options),
+
+  getRevenueCustomerSplit: (params: string, options?: FetchOptions) =>
+    fetchApi<RevenueCustomerSplitResponse>('/revenue/customer-split', params, options),
 
   getRevenueForecast: (salesType: string, options?: FetchOptions) =>
     fetchApi<RevenueForecast>('/revenue/forecast', `sales_type=${salesType}`, options),

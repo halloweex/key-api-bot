@@ -10,6 +10,7 @@ import type {
   SummaryResponse,
   ReturnsResponse,
   RevenueTrendResponse,
+  RevenueCustomerSplitResponse,
   SalesBySourceResponse,
   TopProductsResponse,
   ProductPerformanceResponse,
@@ -105,6 +106,7 @@ export const queryKeys = {
   summary: (params: string) => ['summary', params] as const,
   returns: (params: string) => ['returns', params] as const,
   revenueTrend: (params: string) => ['revenueTrend', params] as const,
+  revenueCustomerSplit: (params: string) => ['revenueCustomerSplit', params] as const,
   revenueForecast: (salesType: string) => ['revenueForecast', salesType] as const,
   salesBySource: (params: string) => ['salesBySource', params] as const,
   topProducts: (params: string) => ['topProducts', params] as const,
@@ -236,6 +238,25 @@ export function useRevenueTrend(compareType: string = 'previous_period') {
     queryKey: [...queryKeys.revenueTrend(queryParams), compareType, wantsForecast],
     queryFn: () => api.getRevenueTrend(fullParams),
     staleTime: CACHE_TTL.REALTIME,
+  })
+}
+
+/** The trend's sold bars split into returning and new customers' money
+ * (`/api/revenue/customer-split`), for the chart's toggle «Постоянные и
+ * новые». Asked only while the toggle is on, with the trend's own filters and
+ * period, and by month for the whole history as the trend is: the two answers
+ * meet point by point. Its own route, so the trend's request and answer stay
+ * as they are. */
+export function useRevenueCustomerSplit(enabled: boolean) {
+  const queryParams = useQueryParams()
+  const { period } = useFilterStore()
+  const fullParams = period === 'all_time' ? `${queryParams}&granularity=monthly` : queryParams
+
+  return useQuery<RevenueCustomerSplitResponse>({
+    queryKey: queryKeys.revenueCustomerSplit(fullParams),
+    queryFn: () => api.getRevenueCustomerSplit(fullParams),
+    staleTime: CACHE_TTL.REALTIME,
+    enabled,
   })
 }
 

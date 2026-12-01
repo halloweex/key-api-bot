@@ -1,5 +1,5 @@
 import { CHART_THEME, TOOLTIP_STYLE } from './chartConfig'
-import { formatCurrency } from '../utils/formatters'
+import { formatCurrency, formatShare } from '../utils/formatters'
 import { FORECAST_BAR_COLOR, type ChartDataPoint, type PeriodLabels } from './revenueTrendTypes'
 
 interface TooltipProps {
@@ -11,7 +11,7 @@ interface TooltipProps {
   }>
   label?: string
   periodLabels: PeriodLabels
-  t: (key: string) => string
+  t: (key: string, options?: Record<string, string | number>) => string
 }
 
 export function RevenueTrendTooltip({ active, payload, periodLabels, t }: TooltipProps) {
@@ -26,6 +26,16 @@ export function RevenueTrendTooltip({ active, payload, periodLabels, t }: Toolti
   const isPositive = data.change >= 0
   const changeColor = isPositive ? CHART_THEME.primary : CHART_THEME.danger
   const changeIcon = isPositive ? '↑' : '↓'
+  // Under the toggle «Постоянные и новые», a sold day's two parts.
+  const returning = data.returningRevenue ?? 0
+  const fresh = data.newRevenue ?? 0
+  const split = returning + fresh > 0
+    ? t('chart.customerSplitTooltip', {
+        returning: formatCurrency(returning),
+        share: formatShare(returning / (returning + fresh)),
+        new: formatCurrency(fresh),
+      })
+    : null
 
   return (
     <div
@@ -49,6 +59,10 @@ export function RevenueTrendTooltip({ active, payload, periodLabels, t }: Toolti
           </span>
         )}
       </p>
+
+      {split && (
+        <p style={{ color: CHART_THEME.text, fontSize: '12px', marginBottom: '8px' }}>{split}</p>
+      )}
 
       {/* Current Period — actual revenue */}
       <div
