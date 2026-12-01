@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.380
+
+- docs: neutral wording in the returning/new toggle's section
+- rust: the access contract names /api/revenue/customer-split
+- docs: /api/revenue/customer-split and the trend's returning/new toggle
+- feat(dashboard): the revenue chart's toggle «Постоянные и новые»
+- feat(dashboard): /api/revenue/customer-split, the trend's sold days split into returning and new
+
+
 ## 3.0.379
 
 - feat(promotions): an SMS send creates its promotion, confirmed with one tap
