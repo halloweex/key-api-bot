@@ -43,6 +43,7 @@ LANDING_SHADOWS = {
 # Each landing module, and the harness that makes and grants its shadows
 # until their revision.
 K2_HARNESSES = {
+    "categories.rs": "tests.integration.test_rust_k2_categories",
     "expense_types.rs": "tests.integration.test_rust_k2_expense_types",
     "managers.rs": "tests.integration.test_rust_k2_managers",
 }
@@ -85,6 +86,7 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
         assert shadow == live + "_rust"
     assert {grant for k2 in harnesses for grant in k2.SHADOW_GRANTS} == {
         "GRANT USAGE ON SCHEMA bronze TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.categories_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.expense_types_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.managers_rust TO ks_rust_worker",
         # The baseline is only ever inserted: ON CONFLICT DO NOTHING.

@@ -6,12 +6,14 @@
 //! Step 1 ported the first table, chain 6a's expense-type dictionary
 //! ([`expense_types`]). Chain 5's managers ([`managers`]) are the second:
 //! `bronze.managers` and the baseline classification every new manager
-//! gets. Each is proven against Python on the same payloads: a contract
-//! under `contract/` for the parse, and a harness under
-//! `tests/integration/test_rust_k2_*.py` for the write.
+//! gets. Chain 6's category tree ([`categories`]) is the third. Each is
+//! proven against Python on the same payloads: a contract under `contract/`
+//! for the parse, and a harness under `tests/integration/test_rust_k2_*.py`
+//! for the write.
 
 use serde_json::{Map, Value};
 
+pub mod categories;
 pub mod expense_types;
 pub mod managers;
 
