@@ -59,8 +59,10 @@ use std::time::Duration;
 
 use ks_core::pg::within;
 use ks_core::watermark;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::PgPool;
+
+use super::{got, truthy};
 
 /// The live table, Python's (chain 6a). Named for the contract test alone.
 pub const LIVE_TABLE: &str = "bronze.expense_types";
@@ -359,23 +361,6 @@ async fn write(
         .await
         .map_err(|error| error.to_string())?;
     Ok(rows.len())
-}
-
-/// Python's `payload.get(key, default)`: a key present and null is null.
-fn got(fields: &Map<String, Value>, key: &str, default: Value) -> Value {
-    fields.get(key).cloned().unwrap_or(default)
-}
-
-/// Python's truth of a value its `json` produced.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(fields) => !fields.is_empty(),
-    }
 }
 
 /// asyncpg's `int4_encode`: an int as it is; anything else with `__int__`,
