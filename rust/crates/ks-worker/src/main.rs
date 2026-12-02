@@ -7,8 +7,10 @@
 //! ks-worker expense-types --payloads FILE
 //! ks-worker managers --payloads FILE
 //! ks-worker categories --payloads FILE
+//! ks-worker orders --payloads FILE [--force-update] [--skip-products]
 //! ks-worker products --payloads FILE
 //! ks-worker offers --payloads FILE
+//! ks-worker stocks --payloads FILE
 //! ks-worker run
 //! ```
 //!
@@ -30,7 +32,15 @@
 //! fourth (`ks_worker::landing::products`), the catalogue the hourly step
 //! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`. `offers` opens chain 1
 //! (`ks_worker::landing::offers`): the offer→product map the inventory step
-//! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`.
+//! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`. `stocks`
+//! follows (`ks_worker::landing::stocks`): the levels the same step hands to
+//! `upsert_stocks` and the movements they imply, `{"stocks": n}` or
+//! `{"stocks_error": …}`.
+//! `orders` opens chain 3 (`ks_worker::landing::orders`): a page of orders as
+//! the sync hands it to `upsert_orders_with_expenses`, headers and lines into
+//! the shadows beside chain 3's two order tables, with that function's two
+//! flags; its answer carries `UpsertResult`'s counts, `{"orders": n, …}`, or
+//! `{"orders_error": …}`.
 //! `buyers` is chain 4's (`ks_worker::landing::buyers`): the buyers the
 //! buyers step fetches by id and hands to `upsert_buyers`, into the shadows
 //! beside `bronze.buyers` and `bronze.buyer_contacts`, `{"buyers": n}` or
@@ -66,7 +76,9 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
-use ks_worker::landing::{buyers, categories, expense_types, managers, offers, products};
+use ks_worker::landing::{
+    buyers, categories, expense_types, managers, offers, orders, products, stocks,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -76,8 +88,10 @@ const USAGE: &str = "usage:
   ks-worker expense-types --payloads FILE
   ks-worker managers --payloads FILE
   ks-worker categories --payloads FILE
+  ks-worker orders --payloads FILE [--force-update] [--skip-products]
   ks-worker products --payloads FILE
   ks-worker offers --payloads FILE
+  ks-worker stocks --payloads FILE
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -246,8 +260,11 @@ enum Landing {
     ExpenseTypes,
     Managers,
     Categories,
+    /// The orders, with `upsert_orders_with_expenses`' two flags.
+    Orders(orders::Mode),
     Products,
     Offers,
+    Stocks,
 }
 
 impl Landing {
@@ -257,8 +274,10 @@ impl Landing {
             Landing::ExpenseTypes => "expense-types",
             Landing::Managers => "managers",
             Landing::Categories => "categories",
+            Landing::Orders(_) => "orders",
             Landing::Products => "products",
             Landing::Offers => "offers",
+            Landing::Stocks => "stocks",
         }
     }
 
@@ -269,8 +288,10 @@ impl Landing {
             Landing::ExpenseTypes => "expense-type",
             Landing::Managers => "manager",
             Landing::Categories => "category",
+            Landing::Orders(_) => "order",
             Landing::Products => "product",
             Landing::Offers => "offer",
+            Landing::Stocks => "stock",
         }
     }
 
@@ -280,8 +301,10 @@ impl Landing {
             Landing::ExpenseTypes => expense_types::ERROR_KEY,
             Landing::Managers => managers::ERROR_KEY,
             Landing::Categories => categories::ERROR_KEY,
+            Landing::Orders(_) => orders::ERROR_KEY,
             Landing::Products => products::ERROR_KEY,
             Landing::Offers => offers::ERROR_KEY,
+            Landing::Stocks => stocks::ERROR_KEY,
         }
     }
 
@@ -291,8 +314,10 @@ impl Landing {
             Landing::ExpenseTypes => expense_types::ship_shadow(pool, timeout, payloads).await,
             Landing::Managers => managers::ship_shadow(pool, timeout, payloads).await,
             Landing::Categories => categories::ship_shadow(pool, timeout, payloads).await,
+            Landing::Orders(mode) => orders::ship_shadow(pool, timeout, payloads, mode).await,
             Landing::Products => products::ship_shadow(pool, timeout, payloads).await,
             Landing::Offers => offers::ship_shadow(pool, timeout, payloads).await,
+            Landing::Stocks => stocks::ship_shadow(pool, timeout, payloads).await,
         }
     }
 
@@ -302,10 +327,28 @@ impl Landing {
             Landing::ExpenseTypes => expense_types::refused(pool, timeout, why).await,
             Landing::Managers => managers::refused(pool, timeout, why).await,
             Landing::Categories => categories::refused(pool, timeout, why).await,
+            Landing::Orders(_) => orders::refused(pool, timeout, why).await,
             Landing::Products => products::refused(pool, timeout, why).await,
             Landing::Offers => offers::refused(pool, timeout, why).await,
+            Landing::Stocks => stocks::refused(pool, timeout, why).await,
         }
     }
+}
+
+/// `--payloads FILE`, and for the orders their two flags.
+fn landing_options(landing: Landing, args: &[String]) -> Option<(PathBuf, Landing)> {
+    let mut path = None;
+    let mut landing = landing;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), &mut landing) {
+            ("--payloads", _) if path.is_none() => path = Some(PathBuf::from(args.next()?)),
+            ("--force-update", Landing::Orders(mode)) => mode.force_update = true,
+            ("--skip-products", Landing::Orders(mode)) => mode.skip_products = true,
+            _ => return None,
+        }
+    }
+    Some((path?, landing))
 }
 
 /// One К2 table, once: the payloads in `--payloads FILE` into the shadow
@@ -313,12 +356,9 @@ impl Landing {
 /// touches nothing; a file that is not a JSON list is a refusal, counted on
 /// the shadow's state row like any other.
 async fn landing_once(landing: Landing, args: &[String]) -> ExitCode {
-    let path = match args {
-        [flag, path] if flag == "--payloads" => PathBuf::from(path),
-        _ => {
-            eprintln!("{} needs --payloads FILE\n{USAGE}", landing.command());
-            return ExitCode::from(2);
-        }
+    let Some((path, landing)) = landing_options(landing, args) else {
+        eprintln!("{} needs --payloads FILE\n{USAGE}", landing.command());
+        return ExitCode::from(2);
     };
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -469,8 +509,10 @@ async fn main() -> ExitCode {
         Some("expense-types") => landing_once(Landing::ExpenseTypes, &args[1..]).await,
         Some("managers") => landing_once(Landing::Managers, &args[1..]).await,
         Some("categories") => landing_once(Landing::Categories, &args[1..]).await,
+        Some("orders") => landing_once(Landing::Orders(orders::Mode::default()), &args[1..]).await,
         Some("products") => landing_once(Landing::Products, &args[1..]).await,
         Some("offers") => landing_once(Landing::Offers, &args[1..]).await,
+        Some("stocks") => landing_once(Landing::Stocks, &args[1..]).await,
         Some("run") => run().await,
         _ => {
             eprintln!("{USAGE}");

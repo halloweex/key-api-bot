@@ -8,8 +8,10 @@
 //! `bronze.managers` and the baseline classification every new manager
 //! gets. Chain 6's category tree ([`categories`]) is the third, and its
 //! products ([`products`]) the fourth. Chain 1's offers ([`offers`]) open
-//! the inventory chain. Chain 4's buyers ([`buyers`]), with their phones
-//! and emails, read the payload through Python's own answers
+//! the inventory chain, and its stock levels with the movements they imply
+//! ([`stocks`]) follow. Chain 3's order headers and their line items
+//! ([`orders`]) open the orders'. Chain 4's buyers ([`buyers`]), with their
+//! phones and emails, read the payload through Python's own answers
 //! ([`crate::py`]). Each is
 //! proven against Python on the same payloads: a contract under `contract/`
 //! for the parse, and a harness under `tests/integration/test_rust_k2_*.py`
@@ -22,7 +24,9 @@ pub mod categories;
 pub mod expense_types;
 pub mod managers;
 pub mod offers;
+pub mod orders;
 pub mod products;
+pub mod stocks;
 
 /// Python's `payload.get(key, default)`: a key present and null is null.
 pub(crate) fn got(fields: &Map<String, Value>, key: &str, default: Value) -> Value {
