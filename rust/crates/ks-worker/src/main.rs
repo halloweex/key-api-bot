@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
+//! ks-worker buyers --payloads FILE
 //! ks-worker expense-types --payloads FILE
 //! ks-worker managers --payloads FILE
 //! ks-worker categories --payloads FILE
@@ -30,6 +31,10 @@
 //! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`. `offers` opens chain 1
 //! (`ks_worker::landing::offers`): the offer→product map the inventory step
 //! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`.
+//! `buyers` is chain 4's (`ks_worker::landing::buyers`): the buyers the
+//! buyers step fetches by id and hands to `upsert_buyers`, into the shadows
+//! beside `bronze.buyers` and `bronze.buyer_contacts`, `{"buyers": n}` or
+//! `{"buyers_error": …}`.
 //!
 //! `ch-sync` is one run, its answer on stdout: Python's keys
 //! (`_run_ch_sync`'s result) when it ran, exit 1 when either half failed; or
@@ -61,12 +66,13 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
-use ks_worker::landing::{categories, expense_types, managers, offers, products};
+use ks_worker::landing::{buyers, categories, expense_types, managers, offers, products};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const USAGE: &str = "usage:
   ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
+  ks-worker buyers --payloads FILE
   ks-worker expense-types --payloads FILE
   ks-worker managers --payloads FILE
   ks-worker categories --payloads FILE
@@ -236,6 +242,7 @@ async fn once(args: &[String]) -> ExitCode {
 /// К2's tables, each run once on a file of KeyCRM payloads.
 #[derive(Clone, Copy)]
 enum Landing {
+    Buyers,
     ExpenseTypes,
     Managers,
     Categories,
@@ -246,6 +253,7 @@ enum Landing {
 impl Landing {
     fn command(self) -> &'static str {
         match self {
+            Landing::Buyers => "buyers",
             Landing::ExpenseTypes => "expense-types",
             Landing::Managers => "managers",
             Landing::Categories => "categories",
@@ -257,6 +265,7 @@ impl Landing {
     /// What one payload is, as a refusal names it.
     fn kind(self) -> &'static str {
         match self {
+            Landing::Buyers => "buyer",
             Landing::ExpenseTypes => "expense-type",
             Landing::Managers => "manager",
             Landing::Categories => "category",
@@ -267,6 +276,7 @@ impl Landing {
 
     fn error_key(self) -> &'static str {
         match self {
+            Landing::Buyers => buyers::ERROR_KEY,
             Landing::ExpenseTypes => expense_types::ERROR_KEY,
             Landing::Managers => managers::ERROR_KEY,
             Landing::Categories => categories::ERROR_KEY,
@@ -277,6 +287,7 @@ impl Landing {
 
     async fn ship(self, pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
         match self {
+            Landing::Buyers => buyers::ship_shadow(pool, timeout, payloads).await,
             Landing::ExpenseTypes => expense_types::ship_shadow(pool, timeout, payloads).await,
             Landing::Managers => managers::ship_shadow(pool, timeout, payloads).await,
             Landing::Categories => categories::ship_shadow(pool, timeout, payloads).await,
@@ -287,6 +298,7 @@ impl Landing {
 
     async fn refused(self, pool: &PgPool, timeout: Duration, why: &str) -> Value {
         match self {
+            Landing::Buyers => buyers::refused(pool, timeout, why).await,
             Landing::ExpenseTypes => expense_types::refused(pool, timeout, why).await,
             Landing::Managers => managers::refused(pool, timeout, why).await,
             Landing::Categories => categories::refused(pool, timeout, why).await,
@@ -453,6 +465,7 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("ch-sync") => once(&args[1..]).await,
+        Some("buyers") => landing_once(Landing::Buyers, &args[1..]).await,
         Some("expense-types") => landing_once(Landing::ExpenseTypes, &args[1..]).await,
         Some("managers") => landing_once(Landing::Managers, &args[1..]).await,
         Some("categories") => landing_once(Landing::Categories, &args[1..]).await,

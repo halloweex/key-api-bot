@@ -43,6 +43,7 @@ LANDING_SHADOWS = {
 # Each landing module, and the harness that makes and grants its shadows
 # until their revision.
 K2_HARNESSES = {
+    "buyers.rs": "tests.integration.test_rust_k2_buyers",
     "categories.rs": "tests.integration.test_rust_k2_categories",
     "expense_types.rs": "tests.integration.test_rust_k2_expense_types",
     "managers.rs": "tests.integration.test_rust_k2_managers",
@@ -88,6 +89,9 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
         assert shadow == live + "_rust"
     assert {grant for k2 in harnesses for grant in k2.SHADOW_GRANTS} == {
         "GRANT USAGE ON SCHEMA bronze TO ks_rust_worker",
+        # A buyer's contacts are deleted and written again, never updated.
+        "GRANT SELECT, INSERT, DELETE ON bronze.buyer_contacts_rust TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.buyers_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.categories_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.expense_types_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.managers_rust TO ks_rust_worker",
@@ -102,7 +106,11 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
         assert "LazyLock::new(|| upsert_sql(SHADOW_TABLE))" in source, module
     managers = (LANDING / "managers.rs").read_text()
     assert "LazyLock::new(|| baseline_sql(SHADOW_TABLE, SHADOW_CLASSIFICATIONS))" in managers
-    for rendered_live in ("upsert_sql(LIVE_TABLE)", "baseline_sql(LIVE_TABLE"):
+    buyers = (LANDING / "buyers.rs").read_text()
+    assert "LazyLock::new(|| delete_contacts_sql(SHADOW_CONTACTS))" in buyers
+    assert "LazyLock::new(|| insert_contact_sql(SHADOW_CONTACTS))" in buyers
+    for rendered_live in ("upsert_sql(LIVE_TABLE)", "baseline_sql(LIVE_TABLE",
+                          "delete_contacts_sql(LIVE", "insert_contact_sql(LIVE"):
         assert rendered_live not in SOURCES
 
 
