@@ -129,9 +129,11 @@ class TestTheTableIsWhereItsMeaningPutsIt:
         """`REQUIRED_REVISION` is what makes deploying `web` before `migrate`
         fail closed instead of writing into a table that is not there.
 
-        The pin moves with the head migration — 0040 since a promotion is
+        The pin moves with the head migration — 0041 since the ad spend is
+        imported from Meta (two tables in `app` and one in `bronze`, whose
+        downgrade keeps them), after 0040, a promotion
         recorded from an SMS send (`sms_auto` in the source's CHECK, whose
-        downgrade refuses while such a version exists), after 0039, the
+        downgrade refuses while such a version exists), 0039, the
         promotions calendar (three tables and a sequence in `app`, whose
         downgrade keeps them), 0038, the discount on orders and their lines (eleven
         nullable columns, whose downgrade keeps them), 0037, the month's goal
@@ -150,7 +152,7 @@ class TestTheTableIsWhereItsMeaningPutsIt:
         Moving it obliges the deploy to run `migrate` before `web`, which
         `docker compose up -d` does and the workflow then checks with
         `docker wait ks-migrate`."""
-        assert pg.REQUIRED_REVISION == "0040_promotion_source_sms_auto"
+        assert pg.REQUIRED_REVISION == "0041_ad_spend"
 
     def test_money_keeps_the_scale_it_has_everywhere_else(self):
         """NUMERIC(12,2), as in `bronze.orders` and as DECIMAL(12,2) in DuckDB.

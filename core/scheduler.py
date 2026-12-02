@@ -1039,6 +1039,30 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: the Meta ad spend import (daily, 06:10 Kyiv), revision 0041.
+        #
+        # Each configured ad account's daily spend into `app.ad_spend_daily`:
+        # the last 7 days pulled again every run, because Meta revises them,
+        # and a first run backfilling from 2023-12 a month at a time
+        # (`core/ad_spend.py`). Then the NBU rates the new days need. 06:10 is
+        # clear of every window the schedule keeps clear and of the goal
+        # freeze at 06:30. It stands down without `KS_META_ACCESS_TOKEN` or
+        # `KS_META_AD_ACCOUNT_IDS`, and never raises: a failure is its stamp
+        # in `meta.mirror_state` and `/api/health`'s `meta_ads` block. No
+        # first-run delay: a day missed by a deploy costs nothing, the next
+        # run starts where the last one stopped.
+        from core.ad_spend import RUN_AT as META_ADS_RUN_AT
+
+        self._add_job(
+            job_id="meta_ads_sync",
+            name="Meta ad spend import",
+            description="Daily ad spend from Meta's Marketing API, and the NBU rates it needs",
+            func=self._run_meta_ads_sync,
+            trigger=CronTrigger(hour=META_ADS_RUN_AT.hour, minute=META_ADS_RUN_AT.minute),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: Memory monitor (every 30 minutes)
         # Reads cgroup memory stats and alerts admin via Telegram
         # when usage crosses warning/critical thresholds
@@ -1417,6 +1441,18 @@ class BackgroundScheduler:
                     "month_goal_freeze", exc,
                     "nothing frozen; the month's goal is computed live "
                     "until a run freezes it")}
+
+    async def _run_meta_ads_sync(self) -> Dict[str, Any]:
+        """The Meta ad spend import (revision 0041, `core/ad_spend.py`).
+
+        Never raises, as `_run_ga4_capture` does not: a Meta, NBU or Postgres
+        fault is the import's stamp and its result's `error`, not the failure
+        history the scheduler shares with the sync. No heavy lock: it reads
+        Meta and the NBU and writes only its own three tables."""
+        from core.ad_spend import run_sync
+
+        with correlation_context():
+            return await run_sync()
 
     async def _run_promo_weekly_ask(self) -> Dict[str, Any]:
         """Ask about the next two weeks' promotions, once an ISO week

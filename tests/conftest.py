@@ -54,6 +54,12 @@ os.environ["KEYCRM_API_KEY"] = "test-keycrm-key-not-a-real-secret"
 # `load_dotenv()` only declines to overwrite a name that is *present*, so
 # popping this one just clears the way for `.env` to put it back.
 os.environ["KS_ALERTS_DISABLED"] = "0"
+# The Meta ad spend import (revision 0041): assigned empty, for the same
+# reason, so a laptop's `.env` holding a real token cannot reach Meta from a
+# test. Each test that wants the import configured sets its own fake values.
+os.environ["KS_META_ACCESS_TOKEN"] = ""
+os.environ["KS_META_AD_ACCOUNT_IDS"] = ""
+os.environ["KS_META_APP_SECRET"] = ""
 
 # Same shape, different reason: every message signs itself with the instance
 # name, which without this is the developer's hostname and makes any assertion

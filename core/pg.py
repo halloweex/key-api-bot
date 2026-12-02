@@ -109,7 +109,14 @@ VERSION_TABLE = "alembic_version"
 # below it needs `alembic downgrade 0039_promotions` with the 0040 migrate
 # image first, and that downgrade refuses while any version says 'sms_auto' —
 # what those rows become is a person's decision (the revision's docstring).
-REQUIRED_REVISION = "0040_promotion_source_sms_auto"
+#
+# 0041 is the ad spend imported from Meta (the owner's choice of 2026-12-02,
+# «Импорт из Meta»): `app.ad_accounts`, `app.ad_spend_daily` and
+# `bronze.nbu_rates`. The shape of 0036 to 0039: an image-only rollback below
+# it needs `alembic downgrade 0040_promotion_source_sms_auto` (or further)
+# with the 0041 migrate image first; the downgrade moves the stamp and keeps
+# the tables, which an older image never names.
+REQUIRED_REVISION = "0041_ad_spend"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()
