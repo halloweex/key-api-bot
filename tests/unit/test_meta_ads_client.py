@@ -199,7 +199,21 @@ class TestThrottling:
         http, api = _client(meta, sleeps=sleeps)
         async with http:
             await api.account(ACCOUNT)
-        assert sleeps.calls[0] == 120.0
+        # Meta's two minutes, and no pace on top of them.
+        assert sleeps.calls == [120.0]
+
+    @pytest.mark.asyncio
+    async def test_a_throttled_answers_usage_does_not_pace_what_follows(self):
+        """The answer that got in carries no usage header. Kills: the 100 %
+        of the refused answer pacing every later request until the budget
+        runs out."""
+        meta = FakeMeta(queued=[meta_error(17, headers=buc_usage(pct=100))])
+        sleeps = Sleeps()
+        http, api = _client(meta, sleeps=sleeps)
+        async with http:
+            for _ in range(5):
+                await api.account(ACCOUNT)
+        assert sleeps.calls == [m.BASE_DELAY_S]
 
     @pytest.mark.asyncio
     async def test_a_wait_longer_than_allowed_gives_up_at_once(self):

@@ -606,9 +606,13 @@ class MetaAdsClient:
     async def _get(self, url: str, params: Mapping[str, str]) -> Dict[str, Any]:
         """One GET, retried as the module docstring says; the parsed body."""
         attempt = 0
+        waited = False
         while True:
             attempt += 1
-            await self._pace()
+            if not waited:
+                # A retry has just waited out the throttle; no second wait.
+                await self._pace()
+            waited = False
             query = dict(params)
             if self._proof:
                 query["appsecret_proof"] = self._proof
@@ -624,11 +628,13 @@ class MetaAdsClient:
                 if attempt >= TRANSIENT_ATTEMPTS:
                     raise failure from None
                 await self._wait(self._backoff(attempt), str(failure))
+                waited = True
                 continue
             self.requests += 1
+            # The latest answer's usage, or none: a throttled answer's 100 %
+            # must not keep pacing every request after the one that got in.
             usage = read_usage(response.headers)
-            if usage is not None:
-                self.usage = usage
+            self.usage = usage
             if response.status_code == 200:
                 try:
                     body = response.json()
@@ -645,9 +651,11 @@ class MetaAdsClient:
                                         http_status=refusal.http_status,
                                         fbtrace_id=refusal.fbtrace_id) from None
                 await self._wait(regain if regain else self._backoff(attempt), str(refusal))
+                waited = True
                 continue
             if isinstance(refusal, MetaUnavailable) and attempt < TRANSIENT_ATTEMPTS:
                 await self._wait(self._backoff(attempt), str(refusal))
+                waited = True
                 continue
             raise refusal from None
 
