@@ -3,17 +3,20 @@
 //! `decimal.Decimal()` through `core.models.optional_decimal`, `repr()` of a
 //! float, and `json.dumps` as `core.landing_rows.discount_data_json` calls
 //! it. Each answers what Python answers, or names what Python raises, or
-//! says that this port does not read the value (a [`Raise::Gap`]).
+//! says that this port does not read the value (a [`Raise::Gap`]). What
+//! `float(str)`, `repr()` and `Decimal(str)` read is the shared module's,
+//! [`crate::py`], which the buyers and the stock levels read through too.
 //!
 //! WHAT IS NOT PORTED
 //!
 //! Text with an underscore, or with a character outside ASCII, given to
-//! `int()`, `float()` or `Decimal()`. CPython reads grouping underscores,
-//! Unicode digits and Unicode whitespace there, each builtin by rules of its
-//! own; KeyCRM serves numbers as JSON numbers or plain ASCII text. And in
-//! `discount_data`: `-0`, an integral number of 2^63 or more, and two keys
-//! that become one once NUL is taken out of them. serde_json has read the
-//! first two as floats, where Python may hold an int, and keeps no key
+//! `int()`; text with a numeric character outside ASCII given to `float()`,
+//! and any text outside ASCII given to `Decimal()`. CPython reads Unicode
+//! digits there, and `int()`'s grouping underscores, each builtin by rules
+//! of its own; KeyCRM serves numbers as JSON numbers or plain ASCII text.
+//! And in `discount_data`: `-0`, an integral number of 2^63 or more, and two
+//! keys that become one once NUL is taken out of them. serde_json has read
+//! the first two as floats, where Python may hold an int, and keeps no key
 //! order to say which of the two Python keeps.
 
 use std::collections::BTreeMap;
@@ -21,6 +24,8 @@ use std::str::FromStr;
 
 use rust_decimal::Decimal;
 use serde_json::{Map, Number, Value};
+
+use crate::py::{self as shared, DecimalText, FloatText};
 
 /// Why a builtin gave no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,13 +38,8 @@ pub enum Raise {
     Gap(&'static str),
 }
 
-/// ASCII whitespace as `int()` and `float()` strip it (`Py_ISSPACE`).
+/// ASCII whitespace as `int()` strips it (`Py_ISSPACE`).
 const C_SPACE: &[char] = &[' ', '\t', '\n', '\x0b', '\x0c', '\r'];
-/// ASCII whitespace as `str.strip()` strips it: `Py_ISSPACE` and the four
-/// separators U+001C..U+001F.
-const STR_SPACE: &[char] = &[
-    ' ', '\t', '\n', '\x0b', '\x0c', '\r', '\x1c', '\x1d', '\x1e', '\x1f',
-];
 /// `sys.get_int_max_str_digits()`'s default.
 pub const INT_MAX_STR_DIGITS: usize = 4300;
 
@@ -149,49 +149,15 @@ pub fn float(value: &Value) -> Result<f64, Raise> {
         Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         // An int is rounded to the nearest float, ties to even, by both.
         Value::Number(number) => Ok(number.as_f64().unwrap_or(0.0)),
-        Value::String(text) => float_text(text),
+        Value::String(text) => match shared::float_of_text(text) {
+            FloatText::Value(f) => Ok(f),
+            FloatText::NotAFloat => Err(Raise::Caught),
+            FloatText::NotPorted => Err(Raise::Gap(
+                "float() of text with a numeric character outside ASCII",
+            )),
+        },
         Value::Null | Value::Array(_) | Value::Object(_) => Err(Raise::Caught),
     }
-}
-
-/// `[+-]?(inf|infinity|nan)` or `[+-]?(digits[.digits*]|.digits)([eE][+-]?digits)?`,
-/// the whole text: what `_Py_dg_strtod` and `_Py_parse_inf_or_nan` accept.
-fn float_grammar(text: &str) -> bool {
-    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let lower = unsigned.to_ascii_lowercase();
-    if matches!(lower.as_str(), "inf" | "infinity" | "nan") {
-        return true;
-    }
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
-        None => (unsigned, None),
-    };
-    let (whole, fraction) = match mantissa.split_once('.') {
-        Some((whole, fraction)) => (whole, fraction),
-        None => (mantissa, ""),
-    };
-    let digits = |part: &str| part.bytes().all(|c| c.is_ascii_digit());
-    let mantissa_ok =
-        digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty());
-    let exponent_ok = match exponent {
-        None => true,
-        Some(exponent) => {
-            let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-            !exponent.is_empty() && digits(exponent)
-        }
-    };
-    mantissa_ok && exponent_ok
-}
-
-/// `float(text)`: ASCII whitespace round the grammar above, correctly
-/// rounded by both.
-fn float_text(text: &str) -> Result<f64, Raise> {
-    readable(text, "float() of text with an underscore or outside ASCII")?;
-    let body = text.trim_matches(C_SPACE);
-    if !float_grammar(body) {
-        return Err(Raise::Caught);
-    }
-    f64::from_str(body).map_err(|_| Raise::Caught)
 }
 
 /// A decimal number as Python's `Decimal` holds it: a sign, the
@@ -218,11 +184,12 @@ impl Dec {
         }
     }
 
-    /// `Decimal(str(f))` for a finite float.
+    /// `Decimal(str(f))` for a finite float: `repr()`'s digits. A float
+    /// serde_json read is finite.
     pub fn of_float(f: f64) -> Dec {
-        let (negative, digits, exponent) = shortest(f);
-        let exponent = exponent - (digits.len() as i64 - 1);
-        Dec::new(negative, &digits, exponent)
+        let (digits, exponent) = shared::repr_digits(f).unwrap_or_else(|| ("0".to_owned(), 0));
+        let exponent = i64::from(exponent) - (digits.len() as i64 - 1);
+        Dec::new(f.is_sign_negative(), &digits, exponent)
     }
 
     /// `Decimal(str(n))` for an int.
@@ -336,49 +303,6 @@ fn increment(digits: &str) -> String {
     format!("1{}", String::from_utf8(bytes).unwrap_or_default())
 }
 
-/// The shortest digits that read back as `f`, and the exponent that puts
-/// the decimal point after the first of them: what `repr(f)` writes.
-/// Rust's `{:e}` writes the same shortest digits.
-fn shortest(f: f64) -> (bool, String, i64) {
-    let text = format!("{:e}", f.abs());
-    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    (f.is_sign_negative(), digits, exponent.parse().unwrap_or(0))
-}
-
-/// `repr(f)` for a finite float: the shortest digits, in plain notation
-/// from 1e-4 to under 1e16 with `.0` on a whole number, else `d.ddde±XX`.
-pub fn float_repr(f: f64) -> String {
-    let (negative, digits, exponent) = shortest(f);
-    let sign = if negative { "-" } else { "" };
-    if f == 0.0 {
-        return format!("{sign}0.0");
-    }
-    // `decpt`: the value is 0.digits × 10^decpt.
-    let decpt = exponent + 1;
-    let len = digits.len() as i64;
-    if decpt <= -4 || decpt > 16 {
-        let (first, rest) = digits.split_at(1);
-        let mantissa = if rest.is_empty() {
-            first.to_owned()
-        } else {
-            format!("{first}.{rest}")
-        };
-        let exp_sign = if exponent < 0 { '-' } else { '+' };
-        return format!("{sign}{mantissa}e{exp_sign}{:02}", exponent.abs());
-    }
-    if decpt <= 0 {
-        let zeros = usize::try_from(-decpt).unwrap_or(0);
-        return format!("{sign}0.{}{digits}", "0".repeat(zeros));
-    }
-    if decpt >= len {
-        let zeros = usize::try_from(decpt - len).unwrap_or(0);
-        return format!("{sign}{digits}{}.0", "0".repeat(zeros));
-    }
-    let (whole, fraction) = digits.split_at(usize::try_from(decpt).unwrap_or(0));
-    format!("{sign}{whole}.{fraction}")
-}
-
 /// `core.models.optional_decimal`: a number or text as a `Decimal`, or
 /// `None` for anything it cannot read and for an infinity or NaN.
 pub fn optional_decimal(value: &Value) -> Result<Option<Dec>, Raise> {
@@ -392,47 +316,33 @@ pub fn optional_decimal(value: &Value) -> Result<Option<Dec>, Raise> {
     }
 }
 
-/// `Decimal(text.strip())`, finite or `None`.
+/// `Decimal(text.strip())`, finite or `None`: the shared parse
+/// ([`shared::decimal_text`]), whose stripping is `str.strip()`'s.
 fn decimal_text(text: &str) -> Result<Option<Dec>, Raise> {
-    readable(
-        text,
-        "Decimal() of text with an underscore or outside ASCII",
-    )?;
-    let body = text.trim_matches(STR_SPACE);
-    let (negative, unsigned) = match body.as_bytes().first() {
-        Some(b'-') => (true, &body[1..]),
-        Some(b'+') => (false, &body[1..]),
-        _ => (false, body),
-    };
-    // The specials are not finite, and nothing else outside the grammar
-    // reads: `None` either way.
-    let lower = unsigned.to_ascii_lowercase();
-    if !float_grammar(unsigned)
-        || unsigned.starts_with(['+', '-'])
-        || lower.starts_with("inf")
-        || lower.starts_with("nan")
-    {
-        return Ok(None);
-    }
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(at) => (&unsigned[..at], &unsigned[at + 1..]),
-        None => (unsigned, "0"),
+    let number = match shared::decimal_text(text) {
+        DecimalText::Number(number) => number,
+        // The specials are not finite, and nothing else outside the grammar
+        // reads: `None` either way.
+        DecimalText::Infinity { .. } | DecimalText::NaN { .. } | DecimalText::Invalid => {
+            return Ok(None);
+        }
+        DecimalText::NotPorted => return Err(Raise::Gap("Decimal() of text outside ASCII")),
     };
     // Past a billion either way the exponent is no longer one Python reads
     // exactly: its context's limits apply.
-    let exponent = match i64::from_str(exponent) {
-        Ok(exponent) if exponent.abs() < 1_000_000_000 => exponent,
-        _ => {
+    let exponent = match number.exponent.as_deref().map(i64::from_str) {
+        None => 0,
+        Some(Ok(exponent)) if exponent.unsigned_abs() < 1_000_000_000 => exponent,
+        Some(_) => {
             return Err(Raise::Gap(
                 "Decimal() of text with an exponent of 10^9 or more",
             ));
         }
     };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     Ok(Some(Dec::new(
-        negative,
-        &format!("{whole}{fraction}"),
-        exponent - fraction.len() as i64,
+        number.negative,
+        &format!("{}{}", number.whole, number.fraction),
+        exponent - number.fraction.len() as i64,
     )))
 }
 
@@ -502,7 +412,7 @@ fn dump(value: &Value, out: &mut String) -> Result<(), Raise> {
                     "discount_data: an integral number of 2^63 or more",
                 ));
             }
-            out.push_str(&float_repr(f));
+            out.push_str(&shared::float_repr(f));
         }
         Value::String(text) => dump_text(text, out),
         Value::Array(items) => {
@@ -597,27 +507,12 @@ mod tests {
         assert_eq!(float(&json!("0x10")), Err(Raise::Caught));
         assert_eq!(float(&json!("infinit")), Err(Raise::Caught));
         assert_eq!(float(&json!(false)), Ok(0.0));
-    }
-
-    #[test]
-    fn repr_is_pythons() {
-        for (f, text) in [
-            (0.0, "0.0"),
-            (-0.0, "-0.0"),
-            (1.0, "1.0"),
-            (0.1, "0.1"),
-            (2.675, "2.675"),
-            (1e15, "1000000000000000.0"),
-            (1e16, "1e+16"),
-            (1.5e16, "1.5e+16"),
-            (0.0001, "0.0001"),
-            (0.00001, "1e-05"),
-            (1.2345e-7, "1.2345e-07"),
-            (1e100, "1e+100"),
-            (123456.789, "123456.789"),
-        ] {
-            assert_eq!(float_repr(f), text, "{f:e}");
-        }
+        // The shared `float(str)`: underscores between digits, and
+        // whitespace outside ASCII, as CPython reads them.
+        assert_eq!(float(&json!("1_000.5")), Ok(1000.5));
+        assert_eq!(float(&json!("1__0")), Err(Raise::Caught));
+        assert_eq!(float(&json!("\u{a0}12.5\u{3000}")), Ok(12.5));
+        assert!(matches!(float(&json!("١٢")), Err(Raise::Gap(_))));
     }
 
     #[test]
@@ -638,7 +533,19 @@ mod tests {
         assert_eq!(d(json!("abc"), 12, 2), None);
         assert_eq!(d(json!(true), 12, 2), None);
         assert_eq!(d(json!(10_000_000_000_i64), 12, 2), None);
-        assert!(matches!(discount(&json!("1_0"), 12, 2), Err(Raise::Gap(_))));
+        // `Decimal()` drops every underscore, wherever it stands.
+        assert_eq!(d(json!("1_0"), 12, 2), Some("10.00".to_owned()));
+        assert_eq!(d(json!(" _4_0.0_5_ "), 12, 2), Some("40.05".to_owned()));
+        assert_eq!(d(json!("N_a_N"), 12, 2), None);
+        assert!(matches!(
+            discount(&json!("１２"), 12, 2),
+            Err(Raise::Gap(_))
+        ));
+        // `str(f)` on a tie: …9062, the even digit, as Python writes it.
+        assert_eq!(
+            optional_decimal(&json!(2_113_587_819_602.906_2)).map(|d| d.map(|d| d.digits)),
+            Ok(Some("21135878196029062".to_owned()))
+        );
     }
 
     #[test]
@@ -659,5 +566,10 @@ mod tests {
         ));
         let minus_zero: Value = serde_json::from_str("{\"a\": -0}").unwrap();
         assert!(matches!(dumped(minus_zero), Err(Raise::Gap(_))));
+        assert_eq!(
+            dumped(json!({"a": 2_113_587_819_602.906_2})),
+            Ok(Some("{\"a\": 2113587819602.9062}".to_owned())),
+            "repr's even digit on a tie"
+        );
     }
 }

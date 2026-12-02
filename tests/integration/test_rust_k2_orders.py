@@ -20,10 +20,13 @@ The money is where this table parts from the products: an order's total and
 a line's price are sent as the float's shortest text, so 2.675 is stored as
 2.68, where a product's price is stored as 2.67.
 
-Five batches are expected to differ, and are named: a timestamp without an
-offset, `-0` as an id, a quantity with an underscore, `discount_data` past
-2^63 and a `NaN` in a field nothing reads. Python writes each, and the worker
-refuses it.
+Seven batches are expected to differ, and are named: a timestamp without an
+offset, `-0` as an id, a quantity with an underscore, a grand total in digits
+outside ASCII, a discount written outside ASCII, `discount_data` past 2^63
+and a `NaN` in a field nothing reads. Python writes each, and the worker
+refuses it. A total or a discount with underscores, or with whitespace
+outside ASCII around a total, is read as Python reads it, through the shared
+`ks_worker::py`, and so is a float on a tie in `discount_data`.
 
 The shadow tables and their grants are made here, by the statements the
 revision that brings them to production will run. Until that revision
@@ -216,6 +219,17 @@ BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
                    status={"id": 5, "status_group_id": "2"}),
             _order(47, status_id="", status_group_id=6.9, buyer={"name": "no id"},
                    manager={"name": "no id"}, products=[{}])]), PLAIN, WRITES),
+    ("underscores and spaces outside ASCII, as float() and Decimal() read them",
+     _text([_order(80, grand_total="1_000.5", products_total="_4_085_",
+                   total_discount="1__0", discount_amount="N_a_N",
+                   discount_percent=" 1_0.5_e-1 ",
+                   products=[_line(1, price_sold="1_2.5", price="_1_0.0_5")]),
+            _order(81, grand_total="\xa0250\u3000"),
+            _order(82, grand_total="1__0")]), PLAIN, WRITES),
+    ("floats on a tie in discount_data, as repr writes them",
+     _text([_order(83, discount_data={"a": 27595006953357.3125,
+                                      "b": [1767992716437333.25, -152485417165623.625]})]),
+     PLAIN, WRITES),
     ("an empty batch writes nothing, the clocks included", "[]", PLAIN, WRITES),
     ("a batch of refusals writes nothing", _text([_order(60, source_id=None)]), PLAIN, WRITES),
     ("gap: a timestamp without an offset",
@@ -224,6 +238,10 @@ BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
      '"ordered_at": "2026-02-01T10:00:00Z"}]', PLAIN, GAP),
     ("gap: a quantity with an underscore",
      _text([_order(72, products=[_line(1, quantity="1_0")])]), PLAIN, GAP),
+    ("gap: a grand total in digits outside ASCII",
+     _text([_order(75), _order(76, grand_total="١٢")]), PLAIN, GAP),
+    ("gap: a discount written outside ASCII",
+     _text([_order(77, products_total="\xa012")]), PLAIN, GAP),
     ("gap: discount_data past 2^63", _text([_order(73, discount_data={"a": 2 ** 64})]),
      PLAIN, GAP),
     ("gap: NaN where nothing reads it",

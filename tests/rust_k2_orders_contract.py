@@ -144,7 +144,9 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
     ("a grand total that rounds past the column", _with(grand_total=9999999999.995), True, False),
     ("the largest grand total", _with(grand_total=9999999999.99), True, False),
     ("a grand total with a half cent", _with(grand_total=2.675), True, False),
-    ("a grand total with underscores", _with(grand_total="1_000"), True, True),
+    ("a grand total with underscores", _with(grand_total="1_000"), True, False),
+    ("a grand total with spaces outside ASCII", _with(grand_total="\xa01_000.5\u3000"),
+     True, False),
     ("a grand total in other digits", _with(grand_total="١٢"), True, True),
     # The buyer and the manager.
     ("no buyer", _with(buyer=None), True, False),
@@ -181,7 +183,13 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
                                                  total_discount=True, discount_amount=[1]), True, False),
     ("discounts that are not finite are none", _with(products_total="Infinity",
                                                      total_discount="NaN"), True, False),
-    ("a discount with an underscore", _with(products_total="4_085"), True, True),
+    ("a discount with an underscore", _with(products_total="4_085"), True, False),
+    ("discounts with underscores anywhere",
+     _with(products_total="_4_085_", total_discount="1__0", discount_amount="N_a_N",
+           discount_percent=" 1_0.5_e-1 "), True, False),
+    ("a discount written outside ASCII", _with(products_total="\xa012"), True, True),
+    ("discount data with floats on a tie",
+     _with(discount_data={"a": 27595006953357.3125, "b": [1767992716437333.25]}), True, False),
     ("discount data that is empty", _with(discount_data=[]), True, False),
     ("discount data that is text", _with(discount_data="loyalty"), True, False),
     ("discount data with NUL", _with(discount_data={"a\x00": "b\x00c"}), True, False),
@@ -362,15 +370,22 @@ INT_GAPS: List[Any] = ["1_0", "٧", "\xa07"]
 FLOAT_CASES: List[Any] = ["1.", ".5", " 2.5e1 ", "-Infinity", "nAn", "+inf", "  -nan ", "1e",
                           ".", "0x10", "infinit", "1e400", "1e-400", "\x1c1.5", "1.5\x00", "4.35",
                           "0.1", "123456789012345678901234567890", "1e+5", "1E-5", "+.5e1",
-                          False, True, 7, 2 ** 64, None, [1], {}, "", "1 2"]
-FLOAT_GAPS: List[Any] = ["1_0", "١", "\xa01"]
+                          False, True, 7, 2 ** 64, None, [1], {}, "", "1 2",
+                          # The shared `float(str)`: underscores between digits,
+                          # whitespace outside ASCII.
+                          "1_0", "\xa01", "1__0", "_1", "1_", "1_000.5", "1e1_0", "1_e5",
+                          "\u3000 2.5 \x85", "\u200b1", "\x1c1.5\xa0"]
+FLOAT_GAPS: List[Any] = ["١", "١٢.5", "\xa0١"]
 DISCOUNT_CASES: List[Any] = [409.005, "409.005", 2.675, -0.001, "1e-50", "9999999999.995",
                              "0e20", " 12 ", "\x1c12\x1d", "12.5\x00", "Infinity", "-Inf", "NaN",
                              "sNaN", "abc", True, False, None, [1], {"a": 1}, 10000000000, "-0",
                              "+.5", "5.", "1e999999999", "1e-999999999", "1.23456789", 0.125,
                              1e-7, 123456789.125, 0, 7, -7.5, "-0.00005", "0.00005", "  ",
-                             "1e5", "1E-2"]
-DISCOUNT_GAPS: List[Any] = ["4_085", "１２", "1e1000000000"]
+                             "1e5", "1E-2",
+                             # The shared `Decimal(str)`: every underscore dropped.
+                             "4_085", "1__0", " _4_0.0_5_ ", "N_a_N", "in_f", "1e1_0", "_",
+                             "\x1c_1\x1f", "-_0.00_5", "1_e_2", "s_NaN", "nan_x"]
+DISCOUNT_GAPS: List[Any] = ["１２", "1e1000000000", "\xa012"]
 JSON_CASES: List[Any] = [
     [], {}, None, "x", 5, True, [0], {"loyalty": {"percent": 5, "amount": 12.5}},
     {"b": [1, 2.0, "щ\n\x01"], "a\x00": None, "c": True}, {"a\x00z": 1, "ab": 2},
@@ -378,6 +393,10 @@ JSON_CASES: List[Any] = [
     [1e16, 1e-5, 0.1, 100.0, -1.5, 1e15, 123456789.0, 1e-4, 5e-324, 9e18, -1.5e17],
     ["\"quoted\"", "back\\slash", "\b\f\n\r\t", "\x7f", " ", "тест"],
     [2 ** 63 - 1, -2 ** 63, 2 ** 64 - 1, 0, -1], {"": ""},
+    # Exactly between two shortest texts: `repr` takes the even digit. Each
+    # text is one serde_json reads as the double Python's `json` reads; it
+    # does not read every 17-digit text so (its best-effort float parse).
+    [27595006953357.3125, 1767992716437333.25, -152485417165623.625],
 ]
 # A float of 2^63 or more is whole, and serde_json reads an integer past u64
 # the same way: the two cannot be told apart, so every such number is a gap.

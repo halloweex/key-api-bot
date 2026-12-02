@@ -1,18 +1,25 @@
 //! Python's own answers for the values a KeyCRM payload carries, where
 //! Rust's would differ: what К2's landing ports need to read a payload as
-//! the Python app reads it. Each function is one CPython 3.14 behaviour,
+//! the Python app reads it, in one place for all of them (the buyers, the
+//! orders, the stock levels). Each function is one CPython 3.14 behaviour,
 //! held to the interpreter's own answers by the contracts under `contract/`
-//! (`contract/buyers.json` first).
+//! (`buyers.json`, `orders.json`, `stocks.json`).
 //!
 //! - [`fromisoformat`]: `datetime.fromisoformat`, as the C implementation
 //!   (`_datetime`) answers it. That is the one CPython runs; the
 //!   pure-Python `_pydatetime` beside it parts from it on strings KeyCRM
 //!   never serves, and the C one decides.
 //! - [`float_of_text`]: `float(str)`, the value or the error it raises.
-//! - [`float_repr`]: `repr(float)`, which `str()` of a float is.
+//! - [`float_repr`]: `repr(float)`, which `str()` of a float is, and
+//!   [`repr_digits`], its digits, which `Decimal(str(f))` reads.
+//! - [`decimal_text`]: what `decimal.Decimal(str)` reads, up to the number.
 //! - [`isspace`] and [`strip`]: `str.isspace()` and `str.strip()`.
+//!
+//! Each builtin reads whitespace and underscores by rules of its own, and
+//! they stay apart here: `float()` takes an underscore only between digits,
+//! `Decimal()` drops every one wherever it stands.
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeDelta, Utc};
 
 /// `str.isspace()`: CPython's `Py_UNICODE_ISSPACE`, which 3.14 answers true
 /// for these code points and no other: Unicode's White_Space, and the four
@@ -45,36 +52,20 @@ pub fn strip(text: &str) -> &str {
 /// between the 4th place after it and the 16th before it, otherwise as
 /// `d.ddde±XX` with at least two exponent digits; `.0` on a whole number.
 pub fn float_repr(x: f64) -> String {
-    if x.is_nan() {
-        return "nan".to_owned();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "inf" } else { "-inf" }.to_owned();
-    }
     let sign = if x.is_sign_negative() { "-" } else { "" };
     if x == 0.0 {
         return format!("{sign}0.0");
     }
-    // Rust's `{:e}` writes as few digits as Python's dtoa does: `1.2345e3`,
-    // `5e-324`. Where two strings of that length read back as `x` and `x`
-    // lies exactly between them, dtoa takes the even last digit and Rust may
-    // take the odd: the nearest string of that length, rounded half to even
-    // (`{:.N e}`), is Python's whenever it reads back as `x`.
-    let shortest = format!("{:e}", x.abs());
-    let significant = shortest.split_once('e').map_or(1, |(mantissa, _)| {
-        mantissa.chars().filter(char::is_ascii_digit).count()
-    });
-    let nearest = format!("{:.*e}", significant.saturating_sub(1), x.abs());
-    let chosen = if nearest.parse::<f64>() == Ok(x.abs()) {
-        nearest
-    } else {
-        shortest
+    let Some((digits, exponent)) = repr_digits(x) else {
+        return if x.is_nan() {
+            "nan"
+        } else if x > 0.0 {
+            "inf"
+        } else {
+            "-inf"
+        }
+        .to_owned();
     };
-    let (mantissa, exponent) = chosen
-        .split_once('e')
-        .expect("`{:e}` of a finite float has an exponent");
-    let exponent: i32 = exponent.parse().expect("an integer exponent");
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     // Python's `decpt`: the value is 0.DIGITS × 10^decpt.
     let decpt = exponent + 1;
     if decpt <= -4 || decpt > 16 {
@@ -98,6 +89,37 @@ pub fn float_repr(x: f64) -> String {
             format!("{sign}{}.{}", &digits[..decpt], &digits[decpt..])
         }
     }
+}
+
+/// The digits `repr(x)` writes, without the point, and the power of ten of
+/// the first of them, for a finite `x`: `1.5e-7` is `("15", -7)`,
+/// `380501234567.0` is `("380501234567", 11)`, zero `("0", 0)`. These are
+/// the digits `Decimal(str(x))` holds. `None` for an infinity or NaN.
+pub fn repr_digits(x: f64) -> Option<(String, i32)> {
+    if !x.is_finite() {
+        return None;
+    }
+    if x == 0.0 {
+        return Some(("0".to_owned(), 0));
+    }
+    // Rust's `{:e}` writes as few digits as Python's dtoa does: `1.2345e3`,
+    // `5e-324`. Where two strings of that length read back as `x` and `x`
+    // lies exactly between them, dtoa takes the even last digit and Rust may
+    // take the odd: the nearest string of that length, rounded half to even
+    // (`{:.N e}`), is Python's whenever it reads back as `x`.
+    let shortest = format!("{:e}", x.abs());
+    let significant = shortest.split_once('e').map_or(1, |(mantissa, _)| {
+        mantissa.chars().filter(char::is_ascii_digit).count()
+    });
+    let nearest = format!("{:.*e}", significant.saturating_sub(1), x.abs());
+    let chosen = if nearest.parse::<f64>() == Ok(x.abs()) {
+        nearest
+    } else {
+        shortest
+    };
+    let (mantissa, exponent) = chosen.split_once('e')?;
+    let exponent: i32 = exponent.parse().ok()?;
+    Some((mantissa.chars().filter(|c| *c != '.').collect(), exponent))
 }
 
 /// What `float(text)` answers.
@@ -255,6 +277,92 @@ fn infinity_or_nan(s: &[u8]) -> Option<f64> {
     Some(if negative { -value } else { value })
 }
 
+/// What `decimal.Decimal(text)` reads in a str, up to the number: CPython
+/// 3.14's C `_decimal`, measured on the interpreter, not read off PEP 515.
+/// The whitespace around the text is stripped, then every underscore is
+/// dropped wherever it stands, inside `NaN` and the exponent included
+/// (`1__0` is 10, `N_a_N` is NaN), then it is a sign and digits with a point
+/// and an exponent, or `Inf`, `Infinity`, `NaN` or `sNaN` in any case, NaN
+/// with digits after it. What a number then is (a context's precision, a
+/// column's, asyncpg's limits) is each caller's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecimalText {
+    /// A finite number, as written.
+    Number(DecimalNumber),
+    Infinity {
+        negative: bool,
+    },
+    /// `NaN`, or `sNaN` when signaling.
+    NaN {
+        signaling: bool,
+    },
+    /// Python raises `InvalidOperation`.
+    Invalid,
+    /// Text outside ASCII. Python reads its Unicode digits and whitespace,
+    /// and this port does not: it says so instead.
+    NotPorted,
+}
+
+/// A finite number as `Decimal` reads it from text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecimalNumber {
+    pub negative: bool,
+    /// The digits before the point, and after it: one of the two at least.
+    pub whole: String,
+    pub fraction: String,
+    /// What follows the `e`: a sign or none, then digits; `None` without
+    /// an `e`.
+    pub exponent: Option<String>,
+}
+
+/// `Decimal(text)` up to the number: [`DecimalText`].
+pub fn decimal_text(text: &str) -> DecimalText {
+    if !text.is_ascii() {
+        return DecimalText::NotPorted;
+    }
+    let body = strip(text)
+        .chars()
+        .filter(|c| *c != '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let negative = body.starts_with('-');
+    let unsigned = body.strip_prefix(['+', '-']).unwrap_or(&body);
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    for (nan, signaling) in [("snan", true), ("nan", false)] {
+        if let Some(payload) = unsigned.strip_prefix(nan) {
+            return if digits(payload) {
+                DecimalText::NaN { signaling }
+            } else {
+                DecimalText::Invalid
+            };
+        }
+    }
+    if unsigned == "inf" || unsigned == "infinity" {
+        return DecimalText::Infinity { negative };
+    }
+    let (mantissa, exponent) = match unsigned.split_once('e') {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let exponent_reads = exponent.is_none_or(|exponent| {
+        let magnitude = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        !magnitude.is_empty() && digits(magnitude)
+    });
+    if !digits(whole) || !digits(fraction) || (whole.is_empty() && fraction.is_empty()) {
+        return DecimalText::Invalid;
+    }
+    if !exponent_reads {
+        return DecimalText::Invalid;
+    }
+    DecimalText::Number(DecimalNumber {
+        negative,
+        whole: whole.to_owned(),
+        fraction: fraction.to_owned(),
+        exponent: exponent.map(str::to_owned),
+    })
+}
+
 /// A `datetime` as `fromisoformat` makes it: the fields, and the zone's
 /// offset from UTC in microseconds, `None` for a naive one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +389,16 @@ impl PyDateTime {
         )
     }
 
+    /// The instant of an aware datetime: the local time less the offset, as
+    /// `astimezone(utc)` computes it, a year outside 1..9999 included (what
+    /// asyncpg does with one is the caller's, [`PyDateTime::utc`]). `None`
+    /// for a naive datetime.
+    pub fn instant(&self) -> Option<NaiveDateTime> {
+        let offset = self.offset_us?;
+        self.local()?
+            .checked_sub_signed(TimeDelta::microseconds(offset))
+    }
+
     /// `self.astimezone(timezone.utc)` for an aware datetime, which is what
     /// asyncpg's timestamptz encoder sends: `None` when the instant falls
     /// outside Python's years 1..9999, where Python raises `OverflowError`
@@ -288,13 +406,40 @@ impl PyDateTime {
     /// meaning is the Python process's local zone, which this port does not
     /// know (`landing::buyers`' docs).
     pub fn utc(&self) -> Option<DateTime<Utc>> {
-        let offset = self.offset_us?;
-        let instant = self
-            .local()?
-            .checked_sub_signed(TimeDelta::microseconds(offset))?;
+        let instant = self.instant()?;
         (1..=9999)
             .contains(&instant.year())
             .then(|| instant.and_utc())
+    }
+
+    /// `datetime.isoformat()`: the microseconds when there are any, the
+    /// offset as `+HH:MM`, with its seconds and microseconds when they are
+    /// not zero.
+    pub fn isoformat(&self) -> String {
+        let mut text = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        );
+        if self.microsecond != 0 {
+            text.push_str(&format!(".{:06}", self.microsecond));
+        }
+        if let Some(offset) = self.offset_us {
+            let sign = if offset < 0 { '-' } else { '+' };
+            let offset = offset.unsigned_abs();
+            let (seconds, micros) = (offset / 1_000_000, offset % 1_000_000);
+            text.push_str(&format!(
+                "{sign}{:02}:{:02}",
+                seconds / 3600,
+                seconds / 60 % 60
+            ));
+            if seconds % 60 != 0 || micros != 0 {
+                text.push_str(&format!(":{:02}", seconds % 60));
+            }
+            if micros != 0 {
+                text.push_str(&format!(".{micros:06}"));
+            }
+        }
+        text
     }
 }
 
@@ -728,11 +873,181 @@ mod tests {
             (1e22, "1e+22"),
             (5e-324, "5e-324"),
             (0.1, "0.1"),
+            (2.675, "2.675"),
+            (1.5e16, "1.5e+16"),
+            (1.2345e-7, "1.2345e-07"),
+            (1e100, "1e+100"),
+            (123_456.789, "123456.789"),
             // Exactly between …333.2 and …333.3: dtoa's even digit.
             (1_767_992_716_437_333.2, "1767992716437333.2"),
+            (2_113_587_819_602.906_2, "2113587819602.9062"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "nan"),
         ] {
             assert_eq!(float_repr(x), repr);
         }
+    }
+
+    #[test]
+    fn repr_digits_are_the_digits_repr_writes() {
+        let digits = repr_digits;
+        assert_eq!(digits(1.5e-7), Some(("15".to_owned(), -7)));
+        assert_eq!(
+            digits(380_501_234_567.0),
+            Some(("380501234567".to_owned(), 11))
+        );
+        assert_eq!(digits(-2.675), Some(("2675".to_owned(), 0)));
+        assert_eq!(digits(0.0), Some(("0".to_owned(), 0)));
+        assert_eq!(
+            digits(2_113_587_819_602.906_2),
+            Some(("21135878196029062".to_owned(), 12))
+        );
+        assert_eq!(digits(f64::INFINITY), None);
+        assert_eq!(digits(f64::NAN), None);
+    }
+
+    #[test]
+    fn decimal_text_drops_every_underscore_and_reads_the_rest_as_written() {
+        let number = |text| match decimal_text(text) {
+            DecimalText::Number(n) => Some((n.negative, n.whole, n.fraction, n.exponent)),
+            _ => None,
+        };
+        let some = |negative, whole: &str, fraction: &str, exponent: Option<&str>| {
+            Some((
+                negative,
+                whole.to_owned(),
+                fraction.to_owned(),
+                exponent.map(str::to_owned),
+            ))
+        };
+        assert_eq!(number(" 409.00 "), some(false, "409", "00", None));
+        assert_eq!(number("1__0"), some(false, "10", "", None));
+        assert_eq!(number("_-1_.5_e+0_7"), some(true, "1", "5", Some("+07")));
+        assert_eq!(number("\u{1c}.5\u{1f}"), some(false, "", "5", None));
+        assert_eq!(number("5."), some(false, "5", "", None));
+        assert_eq!(number("1E-5"), some(false, "1", "", Some("-5")));
+        assert_eq!(decimal_text("N_a_N"), DecimalText::NaN { signaling: false });
+        assert_eq!(
+            decimal_text("-sNaN007"),
+            DecimalText::NaN { signaling: true }
+        );
+        assert_eq!(
+            decimal_text("in_f"),
+            DecimalText::Infinity { negative: false }
+        );
+        assert_eq!(
+            decimal_text("-Infinity"),
+            DecimalText::Infinity { negative: true }
+        );
+        for invalid in [
+            "", " ", "_", ".", "-", "1e", "e5", "1e+", "--1", "1 0", "_ 1", "nanx", "nan1.5",
+            "infinit", "1e5e5", "1\0", "0x10",
+        ] {
+            assert_eq!(decimal_text(invalid), DecimalText::Invalid, "{invalid:?}");
+        }
+        assert_eq!(decimal_text("\u{a0}1"), DecimalText::NotPorted);
+        assert_eq!(decimal_text("１２"), DecimalText::NotPorted);
+    }
+
+    #[test]
+    fn the_instant_and_isoformat_are_pythons() {
+        let at = |text| fromisoformat(text).unwrap();
+        assert_eq!(
+            at("2026-02-01T10:00:00+04:00")
+                .instant()
+                .map(|i| i.to_string()),
+            Some("2026-02-01 06:00:00".to_owned())
+        );
+        assert_eq!(
+            at("0001-01-01T00:00:00+04:00").instant().map(|i| i.year()),
+            Some(0),
+            "past year 1, which only `utc` refuses"
+        );
+        assert_eq!(at("2026-02-01T10:00:00").instant(), None);
+        assert_eq!(
+            at("2026-02-01T10:00:00.5-00:00:01.5").isoformat(),
+            "2026-02-01T10:00:00.500000-00:00:01.500000"
+        );
+        assert_eq!(
+            at("20260201T100000Z").isoformat(),
+            "2026-02-01T10:00:00+00:00"
+        );
+        assert_eq!(at("2026-02-01").isoformat(), "2026-02-01T00:00:00");
+    }
+
+    // The orders' own port of `fromisoformat` held these, as `isoformat()`
+    // shows them; they hold the shared one now.
+
+    fn iso(text: &str) -> Option<String> {
+        fromisoformat(text).map(|parsed| parsed.isoformat())
+    }
+
+    #[test]
+    fn keycrms_shapes_as_isoformat_writes_them() {
+        assert_eq!(
+            iso("2026-09-07T14:31:22+04:00").as_deref(),
+            Some("2026-09-07T14:31:22+04:00")
+        );
+        assert_eq!(
+            iso("2026-09-07 14:31:22+00:00").as_deref(),
+            Some("2026-09-07T14:31:22+00:00")
+        );
+        assert_eq!(
+            iso("2026-09-07T14:31:22.000000+00:00").as_deref(),
+            Some("2026-09-07T14:31:22+00:00")
+        );
+        assert_eq!(
+            iso("2026-09-07T14:31:22.5Z").as_deref(),
+            Some("2026-09-07T14:31:22.500000+00:00")
+        );
+        assert_eq!(iso("2026-09-07").as_deref(), Some("2026-09-07T00:00:00"));
+    }
+
+    #[test]
+    fn the_corners_of_the_c_parser() {
+        // Basic formats, week dates and a separator of any character.
+        assert_eq!(iso("20260907").as_deref(), Some("2026-09-07T00:00:00"));
+        assert_eq!(iso("2026-W01-1").as_deref(), Some("2025-12-29T00:00:00"));
+        assert_eq!(iso("2026W011").as_deref(), Some("2025-12-29T00:00:00"));
+        assert_eq!(
+            iso("2026-09-07é10:00").as_deref(),
+            Some("2026-09-07T10:00:00")
+        );
+        // More than six fraction digits are cut, not rounded.
+        assert_eq!(
+            iso("2026-09-07T10:00:00.1234569").as_deref(),
+            Some("2026-09-07T10:00:00.123456")
+        );
+        // Hour 24 is the next midnight, and only with nothing after it.
+        assert_eq!(
+            iso("2026-12-31T24:00").as_deref(),
+            Some("2027-01-01T00:00:00")
+        );
+        assert_eq!(iso("2026-12-31T24:00:01"), None);
+        // An offset is only bounded as a whole.
+        assert_eq!(
+            iso("2026-09-07T10:00+05:99").as_deref(),
+            Some("2026-09-07T10:00:00+06:39")
+        );
+        assert_eq!(iso("2026-09-07T10:00+24:00"), None);
+        assert_eq!(
+            iso("2026-09-07T10:00-00:00:01.5").as_deref(),
+            Some("2026-09-07T10:00:00-00:00:01.500000")
+        );
+        assert_eq!(iso("2026-02-30T10:00"), None);
+        assert_eq!(iso("2026-09-07T10:00x"), None);
+        assert_eq!(iso("short"), None);
+        assert_eq!(iso("0000-01-01"), None);
+    }
+
+    #[test]
+    fn the_instant_is_the_local_time_less_the_offset() {
+        let parsed = fromisoformat("2026-09-07T14:31:22+04:00").unwrap();
+        assert_eq!(parsed.instant().unwrap().to_string(), "2026-09-07 10:31:22");
+        assert_eq!(
+            fromisoformat("2026-09-07T14:31:22").unwrap().instant(),
+            None
+        );
     }
 
     #[test]

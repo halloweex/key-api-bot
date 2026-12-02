@@ -26,9 +26,11 @@
 //!   what the parse catches is that order refused, never the batch. An
 //!   order without `ordered_at` is dropped, its lines with it, and counted
 //!   nowhere. A missing id is 0, and an order 0 is written. The timestamps
-//!   are `datetime.fromisoformat` (CPython's C module, [`iso`]) of the text
-//!   with every `Z` made `+00:00`; one it cannot read is none. `int()`,
-//!   `float()`, `Decimal()` and `json.dumps` are [`py`]'s.
+//!   are `datetime.fromisoformat` (CPython's C module,
+//!   [`crate::py::fromisoformat`]) of the text with every `Z` made
+//!   `+00:00`; one it cannot read is none. `int()`, `float()`, `Decimal()`
+//!   and `json.dumps` are [`py`]'s, which reads `float()` and `Decimal()`
+//!   through the shared [`crate::py`].
 //! - **The batch.** A refused id is refused in every copy; of the rest, the
 //!   last copy of each id is the order, kept where its first copy stood.
 //!   Each order is judged with the lines of every copy of its id, and those
@@ -63,9 +65,10 @@
 //!   buyer, a manager, a product. To Python it is the integer 0, to
 //!   serde_json a float.
 //! - The values [`py`] does not read: text with an underscore or outside
-//!   ASCII given to `int()`, `float()` or `Decimal()`; in `discount_data`,
-//!   `-0`, an integral number of 2^63 or more and two keys that are one
-//!   without NUL.
+//!   ASCII given to `int()`, text with a numeric character outside ASCII
+//!   given to `float()`, text outside ASCII given to `Decimal()`; in
+//!   `discount_data`, `-0`, an integral number of 2^63 or more and two keys
+//!   that are one without NUL.
 //! - JSON that Python's `json` reads and serde_json does not: `NaN`,
 //!   `Infinity`, a number past f64, a lone surrogate, nesting deeper than
 //!   128. The file is refused before the parse.
@@ -82,7 +85,6 @@
 //! batch would write anything, so that an idle tick takes no latch. All of
 //! these belong to the live write; the contract test names each.
 
-pub mod iso;
 pub mod py;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -98,6 +100,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use super::{got, truthy};
+use crate::py::{PyDateTime, fromisoformat};
 use py::{Dec, Int, Raise};
 
 /// The live tables, Python's (chain 3). Named for the contract test alone.
@@ -217,9 +220,9 @@ pub struct Header {
     pub status_id: Value,
     pub status_group_id: Option<Int>,
     pub grand_total: f64,
-    pub ordered_at: Option<iso::Parsed>,
-    pub created_at: Option<iso::Parsed>,
-    pub updated_at: Option<iso::Parsed>,
+    pub ordered_at: Option<PyDateTime>,
+    pub created_at: Option<PyDateTime>,
+    pub updated_at: Option<PyDateTime>,
     pub buyer_id: Value,
     pub manager_id: Value,
     pub manager_comment: Value,
@@ -411,10 +414,10 @@ impl Reading {
 
 /// `data[key]` for a truthy timestamp: `.replace("Z", "+00:00")` on text,
 /// which raises on anything else, then `fromisoformat`.
-fn stamp(fields: &Map<String, Value>, key: &'static str) -> Result<Option<iso::Parsed>, Fail> {
+fn stamp(fields: &Map<String, Value>, key: &'static str) -> Result<Option<PyDateTime>, Fail> {
     match fields.get(key) {
         Some(Value::String(text)) if !text.is_empty() => {
-            Ok(iso::fromisoformat(&text.replace('Z', "+00:00")))
+            Ok(fromisoformat(&text.replace('Z', "+00:00")))
         }
         Some(value) if truthy(value) => Err(Fail::Caught(key)),
         _ => Ok(None),
@@ -754,7 +757,7 @@ pub fn judge(header: &Header) -> Result<OrderRow, Judged> {
     let manager_comment = text(&header.manager_comment, Field::ManagerComment)?;
     let promocode = text(&header.promocode, Field::Promocode)?;
     let grand_total = money(header.grand_total, Field::GrandTotal)?;
-    let instant = |stamp: &Option<iso::Parsed>| -> Result<Option<NaiveDateTime>, Judged> {
+    let instant = |stamp: &Option<PyDateTime>| -> Result<Option<NaiveDateTime>, Judged> {
         match stamp {
             None => Ok(None),
             Some(parsed) => parsed
@@ -1360,10 +1363,16 @@ mod tests {
                 "status": "new" })),
             Ok(Parse::Unparseable("status"))
         );
+        match parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z",
+            "grand_total": "1_0" }))
+        {
+            Ok(Parse::Landed(header, _)) => assert_eq!(header.grand_total, 10.0),
+            other => panic!("float('1_0') is 10.0 to Python: {other:?}"),
+        }
         assert_eq!(
             parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z",
-                "grand_total": "1_0" })),
-            Err("float() of text with an underscore or outside ASCII")
+                "grand_total": "١٠" })),
+            Err("float() of text with a numeric character outside ASCII")
         );
     }
 
@@ -1498,7 +1507,7 @@ mod tests {
 
     #[test]
     fn the_decision_is_pythons() {
-        let at = |text: &str| Some(iso::fromisoformat(text).unwrap().instant().unwrap());
+        let at = |text: &str| Some(fromisoformat(text).unwrap().instant().unwrap());
         let row = |id, updated: Option<NaiveDateTime>| OrderRow {
             id,
             source_id: 1,
