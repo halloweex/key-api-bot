@@ -1,0 +1,908 @@
+//! Chain 1's stock levels in Rust (the plan, revision 4, К2), and the one
+//! record nothing can rebuild: the movements they imply. KeyCRM serves
+//! current stock and keeps no history, so a movement not written when the
+//! level changes is gone. A batch is deduplicated as
+//! `core.pg_inventory_write._deduplicated` does it, judged as
+//! `stock_refusal` judges it, and written as `upsert_stocks` writes it:
+//! the previous levels read, `core.landing_rows.plan_stock_movements`
+//! applied, the levels upserted and the movements inserted, in one
+//! transaction. Into the shadows beside the live tables, [`SHADOW_TABLE`]
+//! and [`SHADOW_MOVEMENTS`], reading the previous levels from the shadow and
+//! the products from the offers' shadow, with an allocator of their own
+//! ([`MOVEMENT_SEQUENCE`]). The live tables stay Python's. Nothing here
+//! writes them, and only the contract test names them.
+//!
+//! PYTHON'S VALUES, NOT JSON'S
+//!
+//! Python plans the movements on the payload's raw values and asyncpg sends
+//! them afterwards, so both are reproduced here. A quantity of 3.0 equals a
+//! stored 3 and moves nothing; 2.5 against 1 is a `stock_in` of 1.5, sent
+//! as 1, because asyncpg's int4 encoder truncates; `true` is 1. An id is
+//! looked up as Python's dict looks it up: 5.0 finds offer 5, 5.5 finds
+//! nothing and is a new offer.
+//!
+//! THE BATCH
+//!
+//! - One row per id, the later payload's, in the order of the last
+//!   occurrence. Ids that cannot be a dict key (a list, an object) come after
+//!   them. Every row that is not an object, or has no id, falls under one
+//!   key.
+//! - A row Postgres would refuse is skipped and logged. That is a row that is
+//!   not an object, or an id, quantity or reserve asyncpg cannot send as int4.
+//!   A quantity or reserve that is absent is 0, but a null one is refused. So
+//!   is a SKU that is not text, or a price or cost that is not a number that
+//!   fits `NUMERIC(12,2)`. A batch with nothing left writes nothing.
+//! - Prices are `Decimal(value)`: a whole number as it is, a float by its
+//!   binary value, a boolean as 0 or 1, text as the number it spells (the
+//!   spaces around it stripped, every underscore dropped, an exponent read),
+//!   rounded half away from zero to the cent.
+//!
+//! WHERE RUST DOES OTHERWISE
+//!
+//! - JSON that Python's `json` reads and serde_json does not (`NaN`,
+//!   `Infinity`, a number past a double's range such as `1e400`, a lone
+//!   surrogate, nesting deeper than 128): Python skips the row and writes
+//!   the rest, and here the file is refused.
+//! - A price Python stores and rust_decimal cannot hold: text Python reads
+//!   as NaN, or a list of three, which `Decimal` reads as a (sign, digits,
+//!   exponent) tuple. Python writes it, and here the batch is refused. So is
+//!   a price written as text outside ASCII, whose digits and spaces only
+//!   Python reads.
+//! - What asyncpg refuses at the execute, after the refusals let it through:
+//!   a price written with more than 16 383 decimal places, or a quantity
+//!   whose change from the stored one does not fit int4. Python writes such
+//!   a batch row by row, each row in a transaction of its own, and skips the
+//!   one asyncpg refuses; here the batch is refused.
+//!
+//! All are loud, none writes a row Python does not, and the harness pins
+//! them. KeyCRM serves its numbers as JSON numbers.
+//!
+//! LEFT TO THE SWITCH
+//!
+//! The claim of the chain's owner rows, which the contract test names, and
+//! Python's row-by-row retry on a data error, reachable only from the batches
+//! named above.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use ks_core::pg::{PgError, within};
+use ks_core::watermark;
+use rust_decimal::{Decimal, RoundingStrategy};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row};
+
+use super::offers;
+
+/// The live tables, Python's (chain 1). Named for the contract test alone.
+pub const LIVE_TABLE: &str = "bronze.offer_stocks";
+pub const LIVE_MOVEMENTS: &str = "app.stock_movements";
+/// The live allocator of movement ids (revision 0030), for the contract test
+/// alone, like the live tables.
+pub const LIVE_SEQUENCE: &str = "app.stock_movements_id_seq";
+/// The batch's one instant, read from the database as Python reads it.
+pub const NOW_SQL: &str = "SELECT now()";
+/// The shadows: the live names with `_rust`, as the other К2 shadows are.
+pub const SHADOW_TABLE: &str = "bronze.offer_stocks_rust";
+pub const SHADOW_MOVEMENTS: &str = "app.stock_movements_rust";
+/// The shadow's own allocator of movement ids. The live sequence is never
+/// touched: a second writer on it would give one movement two names.
+pub const MOVEMENT_SEQUENCE: &str = "app.stock_movements_rust_id_seq";
+/// The shadows' row in `meta.mirror_state`.
+pub const SHADOW_STATE: &str = "rust_shadow.bronze.offer_stocks";
+/// `_write_stock_rows`' upsert columns, in order.
+pub const STOCK_COLUMNS: [&str; 7] = [
+    "id",
+    "sku",
+    "price",
+    "purchased_price",
+    "quantity",
+    "reserve",
+    "mirrored_at",
+];
+/// `core.landing_rows.STOCK_MOVEMENT_COLUMNS`, then `recorded_at` and
+/// `source`.
+pub const MOVEMENT_COLUMNS: [&str; 10] = [
+    "offer_id",
+    "product_id",
+    "movement_type",
+    "quantity_before",
+    "quantity_after",
+    "delta",
+    "reserve_before",
+    "reserve_after",
+    "recorded_at",
+    "source",
+];
+/// `core.pg_inventory_write.MOVEMENT_SOURCE`.
+pub const MOVEMENT_SOURCE: &str = "sync";
+/// The four verdicts (`core.landing_rows.MOVEMENT_*`).
+pub const MOVEMENT_INITIAL: &str = "initial";
+pub const MOVEMENT_IN: &str = "stock_in";
+pub const MOVEMENT_OUT: &str = "stock_out";
+pub const MOVEMENT_RESERVE: &str = "reserve_change";
+/// The money columns' `NUMERIC(12,2)`.
+pub const MONEY: (u32, u32) = (12, 2);
+/// asyncpg's `MAX_DSCALE`: a decimal with more places than this is a data
+/// error at the execute, not a refusal.
+pub const MAX_DSCALE: i64 = 16_383;
+/// The answer's keys: the stock step's count, and its failure.
+pub const ANSWER_KEY: &str = "stocks";
+pub const ERROR_KEY: &str = "stocks_error";
+
+/// Which part of a row a refusal is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Row,
+    Id,
+    Quantity,
+    Reserve,
+    Sku,
+    Price,
+    PurchasedPrice,
+}
+
+impl Field {
+    /// The column `stock_refusal` names, or `row`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Row => "row",
+            Field::Id => "id",
+            Field::Quantity => "quantity",
+            Field::Reserve => "reserve",
+            Field::Sku => "sku",
+            Field::Price => "price",
+            Field::PurchasedPrice => "purchased_price",
+        }
+    }
+}
+
+/// Why it is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    NotAnObject,
+    Null,
+    NotInteger,
+    OutOfRange,
+    NotText,
+    Nul,
+    NotANumber,
+    TooLarge,
+    /// A price Python stores and this port cannot: NaN written as text, or
+    /// text outside ASCII. The batch is refused, never the row skipped.
+    NotPorted,
+}
+
+/// A row this port does not write, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub index: usize,
+    pub id: Value,
+    pub field: Field,
+    pub reason: Reason,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "stock row {} (id {}): {} {:?}",
+            self.index,
+            self.id,
+            self.field.name(),
+            self.reason
+        )
+    }
+}
+
+/// A number as Python's `json` reads it: an int or a float. A boolean is
+/// an int.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Num {
+    Int(i128),
+    Float(f64),
+}
+
+impl Num {
+    /// The number a JSON value is to Python, if it is one.
+    pub fn of(value: &Value) -> Option<Num> {
+        match value {
+            Value::Bool(value) => Some(Num::Int(i128::from(*value))),
+            Value::Number(number) => Some(if let Some(integer) = number.as_i64() {
+                Num::Int(i128::from(integer))
+            } else if let Some(integer) = number.as_u64() {
+                Num::Int(i128::from(integer))
+            } else {
+                Num::Float(number.as_f64().unwrap_or(f64::NAN))
+            }),
+            _ => None,
+        }
+    }
+
+    /// Python's `==` between two numbers: exact, across int and float.
+    pub fn equals(self, other: Num) -> bool {
+        match (self, other) {
+            (Num::Int(a), Num::Int(b)) => a == b,
+            (Num::Float(a), Num::Float(b)) => a == b,
+            (Num::Int(i), Num::Float(f)) | (Num::Float(f), Num::Int(i)) => integral(f) == Some(i),
+        }
+    }
+
+    fn positive(self) -> bool {
+        match self {
+            Num::Int(i) => i > 0,
+            Num::Float(f) => f > 0.0,
+        }
+    }
+
+    fn negative(self) -> bool {
+        match self {
+            Num::Int(i) => i < 0,
+            Num::Float(f) => f < 0.0,
+        }
+    }
+
+    /// `self - stored`, as Python computes it.
+    fn minus(self, stored: i32) -> Num {
+        match self {
+            Num::Int(i) => Num::Int(i - i128::from(stored)),
+            Num::Float(f) => Num::Float(f - f64::from(stored)),
+        }
+    }
+
+    /// asyncpg's int4 encoder: an int as it is, a float truncated, then
+    /// int4's range.
+    pub fn int4(self) -> Result<i32, Reason> {
+        match self {
+            Num::Int(i) => i32::try_from(i).map_err(|_| Reason::OutOfRange),
+            Num::Float(f) => {
+                let truncated = f.trunc();
+                if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&truncated) {
+                    // In range and whole, so the cast is exact.
+                    Ok(truncated as i32)
+                } else {
+                    Err(Reason::OutOfRange)
+                }
+            }
+        }
+    }
+}
+
+/// The integer a float equals exactly, if it is whole and in i128's range.
+fn integral(f: f64) -> Option<i128> {
+    if f.is_finite() && f.fract() == 0.0 && f.abs() < 1.7e38 {
+        // Whole and in range, so the cast is exact.
+        Some(f as i128)
+    } else {
+        None
+    }
+}
+
+/// A dict key as Python hashes it: numbers equal across int and float.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    None,
+    Int(i128),
+    Float(u64),
+    Text(String),
+}
+
+/// `_stock_id`'s key, or `None` for an id no dict can hold.
+fn key_of(stock: &Value) -> Option<Key> {
+    let Value::Object(fields) = stock else {
+        return Some(Key::None);
+    };
+    match fields.get("id") {
+        None | Some(Value::Null) => Some(Key::None),
+        Some(Value::String(text)) => Some(Key::Text(text.clone())),
+        Some(Value::Array(_) | Value::Object(_)) => None,
+        Some(value) => Num::of(value).map(|num| match num {
+            Num::Int(i) => Key::Int(i),
+            Num::Float(f) => integral(f).map_or(Key::Float(f.to_bits()), Key::Int),
+        }),
+    }
+}
+
+/// `_deduplicated`: one row per key, the last one given, in the order of
+/// the last occurrence; the rows no dict can key after them, as given.
+pub fn deduplicated(stocks: &[Value]) -> Vec<(usize, Value)> {
+    let keys: Vec<Option<Key>> = stocks.iter().map(key_of).collect();
+    let mut last: HashMap<&Key, usize> = HashMap::new();
+    for (index, key) in keys.iter().enumerate() {
+        if let Some(key) = key {
+            last.insert(key, index);
+        }
+    }
+    let mut kept: Vec<(usize, Value)> = keys
+        .iter()
+        .enumerate()
+        .filter(|(index, key)| key.as_ref().is_some_and(|key| last[key] == *index))
+        .map(|(index, _)| (index, stocks[index].clone()))
+        .collect();
+    kept.extend(
+        keys.iter()
+            .enumerate()
+            .filter(|(_, key)| key.is_none())
+            .map(|(index, _)| (index, stocks[index].clone())),
+    );
+    kept
+}
+
+/// A row `stock_refusal` lets through: the values asyncpg sends, and the
+/// raw numbers the plan reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StockRow {
+    pub id: i32,
+    pub sku: Option<String>,
+    pub price: Option<Decimal>,
+    pub purchased_price: Option<Decimal>,
+    pub quantity: i32,
+    pub reserve: i32,
+    /// `stock.get("id")`, `stock.get("quantity", 0)` and
+    /// `stock.get("reserve", 0)` as Python's plan reads them.
+    pub raw_id: Num,
+    pub raw_quantity: Num,
+    pub raw_reserve: Num,
+}
+
+/// `stock_refusal`, for the row at `index`: the row, the id, the quantity,
+/// the reserve, the SKU, the price, the cost.
+pub fn bind(index: usize, stock: &Value) -> Result<StockRow, Refusal> {
+    let id_value = match stock {
+        Value::Object(fields) => fields.get("id").cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let refuse = |field, reason| Refusal {
+        index,
+        id: id_value.clone(),
+        field,
+        reason,
+    };
+    let Value::Object(fields) = stock else {
+        return Err(refuse(Field::Row, Reason::NotAnObject));
+    };
+    let integer = |key: &str, field: Field| -> Result<(i32, Num), Refusal> {
+        let num = match fields.get(key) {
+            // `stock.get(key, 0)`: only the id has no default.
+            None if field != Field::Id => Num::Int(0),
+            None | Some(Value::Null) => return Err(refuse(field, Reason::Null)),
+            Some(value) => Num::of(value).ok_or(refuse(field, Reason::NotInteger))?,
+        };
+        Ok((num.int4().map_err(|reason| refuse(field, reason))?, num))
+    };
+    let (id, raw_id) = integer("id", Field::Id)?;
+    let (quantity, raw_quantity) = integer("quantity", Field::Quantity)?;
+    let (reserve, raw_reserve) = integer("reserve", Field::Reserve)?;
+    let sku = match fields.get("sku") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(sku)) if sku.contains('\0') => {
+            return Err(refuse(Field::Sku, Reason::Nul));
+        }
+        Some(Value::String(sku)) => Some(sku.clone()),
+        Some(_) => return Err(refuse(Field::Sku, Reason::NotText)),
+    };
+    let price = money(fields.get("price")).map_err(|reason| refuse(Field::Price, reason))?;
+    let purchased_price = money(fields.get("purchased_price"))
+        .map_err(|reason| refuse(Field::PurchasedPrice, reason))?;
+    Ok(StockRow {
+        id,
+        sku,
+        price,
+        purchased_price,
+        quantity,
+        reserve,
+        raw_id,
+        raw_quantity,
+        raw_reserve,
+    })
+}
+
+/// `_money_refusal` for `NUMERIC(12,2)`, and the value Postgres stores: the
+/// exact number rounded half away from zero to the cent.
+pub fn money(value: Option<&Value>) -> Result<Option<Decimal>, Reason> {
+    let limit = Decimal::from(10_i64.pow(MONEY.0 - MONEY.1));
+    let exact = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => python_decimal(text)?,
+        // `Decimal((sign, digits, exponent))`: Python reads a list of three
+        // as that tuple, and this port does not. Any other list it refuses.
+        Some(Value::Array(items)) if items.len() == 3 => return Err(Reason::NotPorted),
+        Some(Value::Array(_) | Value::Object(_)) => return Err(Reason::NotANumber),
+        Some(value) => match Num::of(value).ok_or(Reason::NotANumber)? {
+            Num::Int(i) if i.unsigned_abs() >= 10_u128.pow(MONEY.0 - MONEY.1) => {
+                return Err(Reason::TooLarge);
+            }
+            Num::Int(i) => Decimal::from_i128_with_scale(i, 0),
+            Num::Float(f) if f.abs() >= 1e10 => return Err(Reason::TooLarge),
+            // The float's binary value. Below a hundredth of a cent the two
+            // agree on zero.
+            Num::Float(f) => Decimal::from_f64_retain(f).unwrap_or(Decimal::ZERO),
+        },
+    };
+    let cents = exact.round_dp_with_strategy(MONEY.1, RoundingStrategy::MidpointAwayFromZero);
+    if cents.abs() >= limit {
+        return Err(Reason::TooLarge);
+    }
+    Ok(Some(cents))
+}
+
+/// `Decimal(text)` as Python 3.14's C decimal reads it (measured, not read
+/// off the PEP): the spaces around stripped, then every underscore dropped
+/// wherever it stands, inside `NaN` and the exponent included, then a sign
+/// and digits with a point and an exponent, or `Inf`, `Infinity`, `NaN`,
+/// `sNaN` in any case. Then `_money_refusal`'s verdict, then asyncpg's
+/// limit on decimal places. NaN, a value past that limit, and text outside
+/// ASCII are not ported.
+fn python_decimal(text: &str) -> Result<Decimal, Reason> {
+    if !text.is_ascii() {
+        return Err(Reason::NotPorted);
+    }
+    // Python's whitespace within ASCII: the five controls, the four
+    // separators and the space.
+    let stripped = text.trim_matches(|c: char| {
+        c.is_ascii_whitespace() || matches!(c, '\u{b}' | '\u{1c}'..='\u{1f}')
+    });
+    let body: String = stripped
+        .chars()
+        .filter(|c| *c != '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let negative = body.starts_with('-');
+    let unsigned = body.strip_prefix(['+', '-']).unwrap_or(&body);
+    for nan in ["snan", "nan"] {
+        if let Some(payload) = unsigned.strip_prefix(nan) {
+            return Err(if payload.bytes().all(|b| b.is_ascii_digit()) {
+                Reason::NotPorted
+            } else {
+                Reason::NotANumber
+            });
+        }
+    }
+    if unsigned == "inf" || unsigned == "infinity" {
+        return Err(Reason::TooLarge);
+    }
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let (mantissa, exponent) = match unsigned.split_once('e') {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !digits(whole) || !digits(fraction) || (whole.is_empty() && fraction.is_empty()) {
+        return Err(Reason::NotANumber);
+    }
+    let exponent: i64 = match exponent {
+        None => 0,
+        Some(exponent) => {
+            let negative = exponent.starts_with('-');
+            let magnitude = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            if magnitude.is_empty() || !digits(magnitude) {
+                return Err(Reason::NotANumber);
+            }
+            // Past i64 is past anything Python's context holds, either way.
+            let magnitude: i64 = magnitude.parse().unwrap_or(i64::MAX / 4);
+            if negative { -magnitude } else { magnitude }
+        }
+    };
+    // Python's exponent: the one written, less the places after the point.
+    let places = i64::try_from(fraction.len()).unwrap_or(i64::MAX / 4);
+    let python_exponent = exponent.saturating_sub(places);
+    let all = format!("{whole}{fraction}");
+    let significant = all.trim_start_matches('0');
+    let length = i64::try_from(significant.len()).unwrap_or(i64::MAX / 4);
+    // `adjusted()`: the leading digit's power of ten; a zero's is its
+    // exponent, so `0e10` does not fit either.
+    let adjusted = if significant.is_empty() {
+        python_exponent
+    } else {
+        python_exponent.saturating_add(length - 1)
+    };
+    if adjusted >= i64::from(MONEY.0 - MONEY.1) {
+        return Err(Reason::TooLarge);
+    }
+    // asyncpg refuses to send it, and Python then writes the batch row by
+    // row, each in a transaction of its own.
+    if python_exponent < -MAX_DSCALE {
+        return Err(Reason::NotPorted);
+    }
+    // Under a ten-thousandth it rounds to no cents, whatever its sign.
+    if significant.is_empty() || adjusted < -4 {
+        return Ok(Decimal::ZERO);
+    }
+    // The leading digits down to 10^-28, at most 28 of them: what is dropped
+    // lies far below the half cent that decides the rounding, and dropping
+    // it toward zero cannot carry the value across it.
+    let keep = significant
+        .len()
+        .min(28)
+        .min(usize::try_from(adjusted + 29).unwrap_or(0));
+    let last = python_exponent + (length - i64::try_from(keep).unwrap_or(0));
+    let mut value = Decimal::from_str(&significant[..keep]).map_err(|_| Reason::NotANumber)?;
+    if last < 0 {
+        value
+            .set_scale(u32::try_from(-last).map_err(|_| Reason::NotANumber)?)
+            .map_err(|_| Reason::NotANumber)?;
+    } else {
+        for _ in 0..last {
+            value = value.checked_mul(Decimal::TEN).ok_or(Reason::TooLarge)?;
+        }
+    }
+    Ok(if negative { -value } else { value })
+}
+
+/// One movement, as `plan_stock_movements` plans it and asyncpg sends it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Movement {
+    pub offer_id: i32,
+    pub product_id: Option<i32>,
+    pub movement_type: &'static str,
+    pub quantity_before: i32,
+    pub quantity_after: i32,
+    pub delta: i32,
+    pub reserve_before: i32,
+    pub reserve_after: i32,
+}
+
+/// `core.landing_rows.plan_stock_movements`, on the raw values, against
+/// the stored levels and products, both keyed by id.
+pub fn plan(
+    rows: &[StockRow],
+    current: &HashMap<i32, (i32, i32)>,
+    products: &HashMap<i32, Option<i32>>,
+) -> Result<Vec<Movement>, Reason> {
+    let mut movements = Vec::new();
+    for row in rows {
+        // `current.get(offer_id)`: a dict of ints finds a float that equals
+        // one, and nothing else.
+        let found = match row.raw_id {
+            Num::Int(i) => i32::try_from(i).ok(),
+            Num::Float(f) => integral(f).and_then(|i| i32::try_from(i).ok()),
+        };
+        let old = found.and_then(|id| current.get(&id).copied());
+        let product_id = found.and_then(|id| products.get(&id).copied().flatten());
+        let (qty, rsv) = (row.raw_quantity, row.raw_reserve);
+        let planned = match old {
+            None if qty.positive() || rsv.positive() => Some((
+                MOVEMENT_INITIAL,
+                0,
+                qty.int4()?,
+                qty.int4()?,
+                0,
+                rsv.int4()?,
+            )),
+            None => None,
+            Some((old_qty, old_rsv))
+                if !qty.equals(Num::Int(i128::from(old_qty)))
+                    || !rsv.equals(Num::Int(i128::from(old_rsv))) =>
+            {
+                let delta = qty.minus(old_qty);
+                let kind = if delta.negative() {
+                    MOVEMENT_OUT
+                } else if !delta.equals(Num::Int(0)) {
+                    MOVEMENT_IN
+                } else {
+                    MOVEMENT_RESERVE
+                };
+                Some((
+                    kind,
+                    old_qty,
+                    qty.int4()?,
+                    delta.int4()?,
+                    old_rsv,
+                    rsv.int4()?,
+                ))
+            }
+            Some(_) => None,
+        };
+        if let Some((kind, before, after, delta, reserve_before, reserve_after)) = planned {
+            movements.push(Movement {
+                offer_id: row.id,
+                product_id,
+                movement_type: kind,
+                quantity_before: before,
+                quantity_after: after,
+                delta,
+                reserve_before,
+                reserve_after,
+            });
+        }
+    }
+    Ok(movements)
+}
+
+/// The batch as Python handles it: deduplicated, then every row judged; a
+/// row Python stores and this port cannot refuses the batch.
+pub fn rows(stocks: &[Value]) -> Result<(Vec<StockRow>, Vec<Refusal>), Refusal> {
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for (index, stock) in deduplicated(stocks) {
+        match bind(index, &stock) {
+            Ok(row) => kept.push(row),
+            Err(refusal) if refusal.reason == Reason::NotPorted => return Err(refusal),
+            Err(refusal) => skipped.push(refusal),
+        }
+    }
+    Ok((kept, skipped))
+}
+
+/// The upsert, for `table`: `_upsert` with the table named.
+pub fn upsert_sql(table: &str) -> String {
+    let placeholders: Vec<String> = (1..=STOCK_COLUMNS.len()).map(|i| format!("${i}")).collect();
+    let updates: Vec<String> = STOCK_COLUMNS
+        .iter()
+        .filter(|column| **column != "id")
+        .map(|column| format!("{column} = EXCLUDED.{column}"))
+        .collect();
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT (id) DO UPDATE SET {}",
+        STOCK_COLUMNS.join(", "),
+        placeholders.join(", "),
+        updates.join(", "),
+    )
+}
+
+/// The movements' insert, for `table`: `_insert` with the table named.
+pub fn movements_sql(table: &str) -> String {
+    let placeholders: Vec<String> = (1..=MOVEMENT_COLUMNS.len())
+        .map(|i| format!("${i}"))
+        .collect();
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        MOVEMENT_COLUMNS.join(", "),
+        placeholders.join(", ")
+    )
+}
+
+/// `_ensure_movement_id_floor`, for `table` and its `sequence`: Python's
+/// text with both named.
+pub fn floor_sql(table: &str, sequence: &str) -> String {
+    format!(
+        "SELECT setval('{sequence}', GREATEST(  (SELECT COALESCE(MAX(id), 0) FROM {table}),  \
+         (SELECT last_value FROM {sequence})), true)"
+    )
+}
+
+/// `_write_stock_rows`' read of the previous levels, from `table`.
+pub fn levels_sql(table: &str) -> String {
+    format!("SELECT id, quantity, reserve FROM {table}")
+}
+
+/// `_write_stock_rows`' read of the offer→product map, from `table`.
+pub fn products_sql(table: &str) -> String {
+    format!("SELECT id, product_id FROM {table}")
+}
+
+static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
+static SHADOW_INSERT: LazyLock<String> = LazyLock::new(|| movements_sql(SHADOW_MOVEMENTS));
+static SHADOW_FLOOR: LazyLock<String> =
+    LazyLock::new(|| floor_sql(SHADOW_MOVEMENTS, MOVEMENT_SEQUENCE));
+static SHADOW_LEVELS: LazyLock<String> = LazyLock::new(|| levels_sql(SHADOW_TABLE));
+static SHADOW_PRODUCTS: LazyLock<String> = LazyLock::new(|| products_sql(offers::SHADOW_TABLE));
+
+/// The batch into the shadows, then their state row: `{"stocks": n}` or
+/// `{"stocks_error": why}`.
+pub async fn ship_shadow(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Value {
+    match write(pool, timeout, stocks).await {
+        Ok(written) => json!({ ANSWER_KEY: written }),
+        Err(error) => refused(pool, timeout, &error).await,
+    }
+}
+
+/// A batch refused before it was written, counted on the state row.
+pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
+    watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
+    json!({ ERROR_KEY: error })
+}
+
+/// One transaction: the previous levels and the products read, the plan,
+/// the levels upserted with the transaction's `now()`, the allocator put
+/// above every id, the movements inserted, the state row. Rows skipped are
+/// logged; a batch with none kept writes the state row alone.
+async fn write(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Result<usize, String> {
+    let fail = |error: PgError| error.to_string();
+    let (rows, skipped) = rows(stocks).map_err(|refusal| refusal.to_string())?;
+    for refusal in &skipped {
+        tracing::error!("inventory: {refusal}; not written to the shadow");
+    }
+    let mut tx = within(timeout, pool.begin()).await.map_err(fail)?;
+    if !rows.is_empty() {
+        // The previous state inside the transaction that overwrites it: the
+        // whole correctness of the delta.
+        let current: HashMap<i32, (i32, i32)> = within(
+            timeout,
+            sqlx::query(SHADOW_LEVELS.as_str()).fetch_all(&mut *tx),
+        )
+        .await
+        .map_err(fail)?
+        .iter()
+        .map(|row| (row.get(0), (row.get(1), row.get(2))))
+        .collect();
+        let products: HashMap<i32, Option<i32>> = within(
+            timeout,
+            sqlx::query(SHADOW_PRODUCTS.as_str()).fetch_all(&mut *tx),
+        )
+        .await
+        .map_err(fail)?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+        let movements = plan(&rows, &current, &products)
+            .map_err(|reason| format!("a movement asyncpg cannot send: {reason:?}"))?;
+        let now: DateTime<Utc> = within(timeout, sqlx::query(NOW_SQL).fetch_one(&mut *tx))
+            .await
+            .map_err(fail)?
+            .get(0);
+        for row in &rows {
+            within(
+                timeout,
+                sqlx::query(SHADOW_UPSERT.as_str())
+                    .bind(row.id)
+                    .bind(&row.sku)
+                    .bind(row.price)
+                    .bind(row.purchased_price)
+                    .bind(row.quantity)
+                    .bind(row.reserve)
+                    .bind(now)
+                    .execute(&mut *tx),
+            )
+            .await
+            .map_err(fail)?;
+        }
+        if !movements.is_empty() {
+            within(
+                timeout,
+                sqlx::query(SHADOW_FLOOR.as_str()).execute(&mut *tx),
+            )
+            .await
+            .map_err(fail)?;
+            for movement in &movements {
+                within(
+                    timeout,
+                    sqlx::query(SHADOW_INSERT.as_str())
+                        .bind(movement.offer_id)
+                        .bind(movement.product_id)
+                        .bind(movement.movement_type)
+                        .bind(movement.quantity_before)
+                        .bind(movement.quantity_after)
+                        .bind(movement.delta)
+                        .bind(movement.reserve_before)
+                        .bind(movement.reserve_after)
+                        .bind(now)
+                        .bind(MOVEMENT_SOURCE)
+                        .execute(&mut *tx),
+                )
+                .await
+                .map_err(fail)?;
+            }
+        }
+    }
+    let written = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    within(
+        timeout,
+        sqlx::query(watermark::MARK_OK_SQL)
+            .bind(SHADOW_STATE)
+            .bind(written)
+            .execute(&mut *tx),
+    )
+    .await
+    .map_err(fail)?;
+    within(timeout, tx.commit()).await.map_err(fail)?;
+    Ok(rows.len())
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the contract cannot say: how serde_json reads numbers, the
+    //! plan on raw values, and the batch's rules; restated here so
+    //! `cargo test` fails first.
+
+    use super::*;
+
+    fn row(payload: Value) -> StockRow {
+        bind(0, &payload).unwrap()
+    }
+
+    #[test]
+    fn python_compares_ints_and_floats_exactly() {
+        assert!(Num::Int(3).equals(Num::Float(3.0)));
+        assert!(!Num::Int(3).equals(Num::Float(3.5)));
+        assert_eq!(Num::Float(2.5).minus(1), Num::Float(1.5));
+        assert_eq!(Num::Float(1.5).int4(), Ok(1));
+        assert_eq!(Num::Float(-1.5).int4(), Ok(-1));
+    }
+
+    #[test]
+    fn the_plan_reads_the_raw_values() {
+        let current = HashMap::from([(5, (3, 0)), (6, (2, 1))]);
+        let products = HashMap::from([(6, Some(60))]);
+        let rows = vec![
+            row(json!({ "id": 5.0, "quantity": 3.0 })),
+            row(json!({ "id": 6, "quantity": 4.5, "reserve": 1 })),
+            row(json!({ "id": 7, "quantity": 0, "reserve": 0 })),
+            row(json!({ "id": 8, "quantity": 2 })),
+        ];
+        let planned = plan(&rows, &current, &products).unwrap();
+        let summary: Vec<(i32, Option<i32>, &str, i32, i32)> = planned
+            .iter()
+            .map(|m| {
+                (
+                    m.offer_id,
+                    m.product_id,
+                    m.movement_type,
+                    m.delta,
+                    m.quantity_after,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (6, Some(60), MOVEMENT_IN, 2, 4),
+                (8, None, MOVEMENT_INITIAL, 2, 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_are_deduplicated_as_python_keys_them() {
+        let kept = deduplicated(&[
+            json!({ "id": 5, "quantity": 1 }),
+            json!({ "id": 6, "quantity": 1 }),
+            json!({ "id": 5.0, "quantity": 2 }),
+            json!({ "id": [7] }),
+            json!("text"),
+            json!({ "quantity": 1 }),
+        ]);
+        let order: Vec<usize> = kept.iter().map(|(index, _)| *index).collect();
+        assert_eq!(order, [1, 2, 5, 3]);
+    }
+
+    #[test]
+    fn money_is_decimal_of_the_value_rounded_to_the_cent() {
+        let d = |text: &str| Some(Decimal::from_str(text).unwrap());
+        assert_eq!(money(Some(&json!(2.675))), Ok(d("2.67")));
+        assert_eq!(money(Some(&json!("2.675"))), Ok(d("2.68")));
+        assert_eq!(money(Some(&json!(" 1_000.5 "))), Ok(d("1000.50")));
+        assert_eq!(money(Some(&json!("1e3"))), Ok(d("1000.00")));
+        assert_eq!(money(Some(&json!(".5"))), Ok(d("0.50")));
+        assert_eq!(money(Some(&json!("-0"))), Ok(d("0.00")));
+        assert_eq!(money(Some(&json!(true))), Ok(d("1.00")));
+        assert_eq!(money(Some(&json!("1e-30"))), Ok(d("0.00")));
+        assert_eq!(
+            money(Some(&json!("0.000123456789012345678901234567890"))),
+            Ok(d("0.00"))
+        );
+        assert_eq!(money(Some(&json!("abc"))), Err(Reason::NotANumber));
+        // Python 3.14 drops every underscore, wherever it stands (measured).
+        assert_eq!(money(Some(&json!("1__0"))), Ok(d("10.00")));
+        assert_eq!(money(Some(&json!("_1_"))), Ok(d("1.00")));
+        assert_eq!(money(Some(&json!("N_a_N"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("in_f"))), Err(Reason::TooLarge));
+        assert_eq!(money(Some(&json!("5."))), Ok(d("5.00")));
+        assert_eq!(money(Some(&json!("."))), Err(Reason::NotANumber));
+        assert_eq!(money(Some(&json!("1e"))), Err(Reason::NotANumber));
+        assert_eq!(money(Some(&json!("+-1"))), Err(Reason::NotANumber));
+        assert_eq!(money(Some(&json!("Infinity"))), Err(Reason::TooLarge));
+        assert_eq!(money(Some(&json!("NaN"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("nan12"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("nanx"))), Err(Reason::NotANumber));
+        // A zero's `adjusted()` is its exponent.
+        assert_eq!(money(Some(&json!("0e9"))), Ok(d("0.00")));
+        assert_eq!(money(Some(&json!("0e10"))), Err(Reason::TooLarge));
+        // asyncpg's limit on decimal places.
+        assert_eq!(money(Some(&json!("1e-16383"))), Ok(d("0.00")));
+        assert_eq!(money(Some(&json!("1e-16384"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("0e-20000"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("١٢"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("9999999999.995"))), Err(Reason::TooLarge));
+        assert_eq!(
+            money(Some(&json!(10_000_000_000_i64))),
+            Err(Reason::TooLarge)
+        );
+        assert_eq!(money(Some(&json!([1]))), Err(Reason::NotANumber));
+        assert_eq!(money(Some(&json!([0, [1, 2], -2]))), Err(Reason::NotPorted));
+    }
+}

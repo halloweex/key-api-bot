@@ -49,6 +49,7 @@ K2_HARNESSES = {
     "offers.rs": "tests.integration.test_rust_k2_offers",
     "orders.rs": "tests.integration.test_rust_k2_orders",
     "products.rs": "tests.integration.test_rust_k2_products",
+    "stocks.rs": "tests.integration.test_rust_k2_stocks",
 }
 
 
@@ -98,8 +99,14 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
         # down again, so the lines' shadow is the one К2 shadow deleted from.
         "GRANT SELECT, INSERT, UPDATE, DELETE ON bronze.order_products_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.products_rust TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.offer_stocks_rust TO ks_rust_worker",
         # The baseline is only ever inserted: ON CONFLICT DO NOTHING.
         "GRANT SELECT, INSERT ON app.manager_classifications_rust TO ks_rust_worker",
+        # The movements are only ever inserted, from the shadow's own
+        # allocator, which the floor reads and sets.
+        "GRANT SELECT, INSERT ON app.stock_movements_rust TO ks_rust_worker",
+        "GRANT USAGE, SELECT, UPDATE ON SEQUENCE app.stock_movements_rust_id_seq "
+        "TO ks_rust_worker",
     }
     assert "bronze" not in STATEMENTS
     for module in K2_HARNESSES:
@@ -111,10 +118,17 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
     for rendered in ("stored_sql(SHADOW_TABLE)", "lines_delete_sql(SHADOW_LINES)",
                      "lines_insert_sql(SHADOW_LINES)"):
         assert f"LazyLock::new(|| {rendered})" in orders, rendered
+    stocks = (LANDING / "stocks.rs").read_text()
+    for rendered in ("levels_sql(SHADOW_TABLE)", "products_sql(offers::SHADOW_TABLE)",
+                     "movements_sql(SHADOW_MOVEMENTS)",
+                     "floor_sql(SHADOW_MOVEMENTS, MOVEMENT_SEQUENCE)"):
+        assert f"LazyLock::new(|| {rendered})" in stocks, rendered
     for rendered_live in ("upsert_sql(LIVE_TABLE)", "baseline_sql(LIVE_TABLE",
                           "stored_sql(LIVE_TABLE)", "lines_delete_sql(LIVE_LINES)",
-                          "lines_insert_sql(LIVE_LINES)"):
-        assert rendered_live not in SOURCES
+                          "lines_insert_sql(LIVE_LINES)",
+                          "levels_sql(LIVE_", "products_sql(offers::LIVE_",
+                          "movements_sql(LIVE_", "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
+        assert rendered_live not in SOURCES, rendered_live
 
 
 def test_usage_on_exactly_their_schemas():
