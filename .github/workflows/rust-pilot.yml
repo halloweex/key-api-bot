@@ -501,10 +501,12 @@ jobs:
             tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py \
             tests/integration/test_rust_k2_products.py \
             tests/integration/test_rust_k2_offers.py \
+            tests/integration/test_rust_k2_stocks.py \
             tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py \
             tests/unit/test_rust_k2_categories_contract.py \
             tests/unit/test_rust_k2_products_contract.py \
-            tests/unit/test_rust_k2_offers_contract.py | tee k2.out
+            tests/unit/test_rust_k2_offers_contract.py \
+            tests/unit/test_rust_k2_stocks_contract.py | tee k2.out
           if grep -qE "[0-9]+ skipped" k2.out; then
             echo "::error::the K2 harness skipped instead of comparing"
             exit 1
