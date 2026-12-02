@@ -8,6 +8,7 @@
 //! ks-worker categories --payloads FILE
 //! ks-worker orders --payloads FILE [--force-update] [--skip-products]
 //! ks-worker products --payloads FILE
+//! ks-worker offers --payloads FILE
 //! ks-worker run
 //! ```
 //!
@@ -27,8 +28,10 @@
 //! `upsert_categories`, into the shadow beside chain 6's categories,
 //! `{"categories": n}` or `{"categories_error": …}`. `products` is the
 //! fourth (`ks_worker::landing::products`), the catalogue the hourly step
-//! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`.
-//! `orders` is the fifth (`ks_worker::landing::orders`): a page of orders as
+//! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`. `offers` opens chain 1
+//! (`ks_worker::landing::offers`): the offer→product map the inventory step
+//! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`.
+//! `orders` opens chain 3 (`ks_worker::landing::orders`): a page of orders as
 //! the sync hands it to `upsert_orders_with_expenses`, headers and lines into
 //! the shadows beside chain 3's two order tables, with that function's two
 //! flags; its answer carries `UpsertResult`'s counts, `{"orders": n, …}`, or
@@ -64,7 +67,7 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
-use ks_worker::landing::{categories, expense_types, managers, orders, products};
+use ks_worker::landing::{categories, expense_types, managers, offers, orders, products};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -75,6 +78,7 @@ const USAGE: &str = "usage:
   ks-worker categories --payloads FILE
   ks-worker orders --payloads FILE [--force-update] [--skip-products]
   ks-worker products --payloads FILE
+  ks-worker offers --payloads FILE
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -245,6 +249,7 @@ enum Landing {
     /// The orders, with `upsert_orders_with_expenses`' two flags.
     Orders(orders::Mode),
     Products,
+    Offers,
 }
 
 impl Landing {
@@ -255,6 +260,7 @@ impl Landing {
             Landing::Categories => "categories",
             Landing::Orders(_) => "orders",
             Landing::Products => "products",
+            Landing::Offers => "offers",
         }
     }
 
@@ -266,6 +272,7 @@ impl Landing {
             Landing::Categories => "category",
             Landing::Orders(_) => "order",
             Landing::Products => "product",
+            Landing::Offers => "offer",
         }
     }
 
@@ -276,6 +283,7 @@ impl Landing {
             Landing::Categories => categories::ERROR_KEY,
             Landing::Orders(_) => orders::ERROR_KEY,
             Landing::Products => products::ERROR_KEY,
+            Landing::Offers => offers::ERROR_KEY,
         }
     }
 
@@ -286,6 +294,7 @@ impl Landing {
             Landing::Categories => categories::ship_shadow(pool, timeout, payloads).await,
             Landing::Orders(mode) => orders::ship_shadow(pool, timeout, payloads, mode).await,
             Landing::Products => products::ship_shadow(pool, timeout, payloads).await,
+            Landing::Offers => offers::ship_shadow(pool, timeout, payloads).await,
         }
     }
 
@@ -296,6 +305,7 @@ impl Landing {
             Landing::Categories => categories::refused(pool, timeout, why).await,
             Landing::Orders(_) => orders::refused(pool, timeout, why).await,
             Landing::Products => products::refused(pool, timeout, why).await,
+            Landing::Offers => offers::refused(pool, timeout, why).await,
         }
     }
 }
@@ -475,6 +485,7 @@ async fn main() -> ExitCode {
         Some("categories") => landing_once(Landing::Categories, &args[1..]).await,
         Some("orders") => landing_once(Landing::Orders(orders::Mode::default()), &args[1..]).await,
         Some("products") => landing_once(Landing::Products, &args[1..]).await,
+        Some("offers") => landing_once(Landing::Offers, &args[1..]).await,
         Some("run") => run().await,
         _ => {
             eprintln!("{USAGE}");
