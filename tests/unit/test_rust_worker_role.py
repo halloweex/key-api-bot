@@ -10,13 +10,14 @@ grant nobody needs fails here.
 
 К2's shadow tables are the one named exception. They are not on production
 yet, so this file grants none of them: until the revision after Z3 creates
-them, the K2 harness creates and grants each one, and the worker writes it
-there as this login. A landing module renders its statement from its
-`SHADOW_TABLE`, so no statement's text names the table; the guard reads the
-name from that constant and holds it to the harness's grants.
+them, each K2 harness creates and grants its own, and the worker writes them
+there as this login. A landing module renders its statements from its
+`SHADOW_*` constants, so no statement's text names a table; the guard reads
+the names from those constants and holds them to the harnesses' grants.
 """
 from __future__ import annotations
 
+import importlib
 import re
 from pathlib import Path
 
@@ -31,13 +32,22 @@ SOURCES = "\n".join(
     p.read_text()
     for crate in ("ks-core", "ks-worker")
     for p in sorted((REPO / "rust/crates" / crate / "src").rglob("*.rs")))
-# К2's shadows, one per landing module, read from its `SHADOW_TABLE`.
+# К2's shadows, read from each landing module's `SHADOW_*` table constants
+# (its state row, `rust_shadow.<schema>.<table>`, is no table).
 LANDING = REPO / "rust/crates/ks-worker/src/landing"
 LANDING_SHADOWS = {
     name
     for p in sorted(LANDING.glob("*.rs"))
-    for name in re.findall(r'^pub const SHADOW_TABLE: &str = "([a-z_]+\.[a-z_]+)";',
+    for name in re.findall(r'^pub const SHADOW_[A-Z_]+: &str = "([a-z_]+\.[a-z_]+)";',
                            p.read_text(), re.M)}
+# Each landing module, and the harness that makes and grants its shadows
+# until their revision.
+K2_HARNESSES = {
+    "categories.rs": "tests.integration.test_rust_k2_categories",
+    "expense_types.rs": "tests.integration.test_rust_k2_expense_types",
+    "managers.rs": "tests.integration.test_rust_k2_managers",
+    "products.rs": "tests.integration.test_rust_k2_products",
+}
 
 
 def _granted(kind: str) -> set:
@@ -66,21 +76,32 @@ def test_insert_and_update_on_exactly_what_it_writes():
 def test_k2s_shadows_are_the_harnesss_until_their_revision():
     """Each К2 shadow is granted by its harness, with the statements the
     revision after Z3 will run, and by nothing in this file: production holds
-    no such table yet. The worker writes the shadow as this login there, so a
-    grant it lacks fails there. Its statement is rendered from the shadow's
-    name, never from the live table's."""
-    from tests.integration import test_rust_k2_expense_types as k2
-
-    assert LANDING_SHADOWS == {k2.SHADOW}
-    assert k2.SHADOW == k2.LIVE + "_rust"
-    assert set(k2.SHADOW_GRANTS) == {
+    no such table yet. The worker writes the shadows as this login there, so
+    a grant it lacks fails there. Every statement is rendered from the
+    shadows' names, never from the live tables'."""
+    assert {p.name for p in LANDING.glob("*.rs")} - {"mod.rs"} == set(K2_HARNESSES)
+    harnesses = [importlib.import_module(name) for name in K2_HARNESSES.values()]
+    shadows = {shadow: live for k2 in harnesses for shadow, live in k2.SHADOWS.items()}
+    assert LANDING_SHADOWS == set(shadows)
+    for shadow, live in shadows.items():
+        assert shadow == live + "_rust"
+    assert {grant for k2 in harnesses for grant in k2.SHADOW_GRANTS} == {
         "GRANT USAGE ON SCHEMA bronze TO ks_rust_worker",
-        f"GRANT SELECT, INSERT, UPDATE ON {k2.SHADOW} TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.categories_rust TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.expense_types_rust TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.managers_rust TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.products_rust TO ks_rust_worker",
+        # The baseline is only ever inserted: ON CONFLICT DO NOTHING.
+        "GRANT SELECT, INSERT ON app.manager_classifications_rust TO ks_rust_worker",
     }
     assert "bronze" not in STATEMENTS
-    module = (LANDING / "expense_types.rs").read_text()
-    assert "LazyLock::new(|| upsert_sql(SHADOW_TABLE))" in module
-    assert "upsert_sql(LIVE_TABLE)" not in SOURCES
+    for module in K2_HARNESSES:
+        source = (LANDING / module).read_text()
+        assert "LazyLock::new(|| upsert_sql(SHADOW_TABLE))" in source, module
+    managers = (LANDING / "managers.rs").read_text()
+    assert "LazyLock::new(|| baseline_sql(SHADOW_TABLE, SHADOW_CLASSIFICATIONS))" in managers
+    for rendered_live in ("upsert_sql(LIVE_TABLE)", "baseline_sql(LIVE_TABLE"):
+        assert rendered_live not in SOURCES
 
 
 def test_usage_on_exactly_their_schemas():

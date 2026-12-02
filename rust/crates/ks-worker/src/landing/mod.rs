@@ -3,9 +3,35 @@
 //! only the shadow beside each table; the live tables stay Python's until
 //! the owner says yes to a switch.
 //!
-//! Step 1 ports the first table, chain 6a's expense-type dictionary
-//! ([`expense_types`]), and proves it against Python on the same payloads:
-//! `contract/expense_types.json` for the parse, and
-//! `tests/integration/test_rust_k2_expense_types.py` for the write.
+//! Step 1 ported the first table, chain 6a's expense-type dictionary
+//! ([`expense_types`]). Chain 5's managers ([`managers`]) are the second:
+//! `bronze.managers` and the baseline classification every new manager
+//! gets. Chain 6's category tree ([`categories`]) is the third, and its
+//! products ([`products`]) the fourth. Each is
+//! proven against Python on the same payloads: a contract under `contract/`
+//! for the parse, and a harness under `tests/integration/test_rust_k2_*.py`
+//! for the write.
 
+use serde_json::{Map, Value};
+
+pub mod categories;
 pub mod expense_types;
+pub mod managers;
+pub mod products;
+
+/// Python's `payload.get(key, default)`: a key present and null is null.
+pub(crate) fn got(fields: &Map<String, Value>, key: &str, default: Value) -> Value {
+    fields.get(key).cloned().unwrap_or(default)
+}
+
+/// Python's truth of a value its `json` produced.
+pub(crate) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+    }
+}
