@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.381
+
+- Delete MeiliClient.get_stats, which nothing called and which could not work
+- feat(rust): K2's offers, the first half of the inventory chain
+- feat(rust): K2's products, written beside chain 6's products
+- feat(rust): K2's category tree, written beside chain 6's categories
+- feat(rust): K2's managers, written beside chain 5's two tables
+
+
 ## 3.0.380
 
 - docs: neutral wording in the returning/new toggle's section
