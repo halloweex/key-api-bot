@@ -41,6 +41,7 @@ from .me import router as me_router
 from .webhooks import router as webhooks_router
 from .tg_bot import router as tg_bot_router
 from .promotions import router as promotions_router
+from .ad_spend import router as ad_spend_router
 
 router = APIRouter(tags=["api"])
 
@@ -85,5 +86,10 @@ router.include_router(
 # differ — `view` to read, `edit` to save — so each endpoint carries its own
 # `marketing` gate rather than one at the include.
 router.include_router(promotions_router)
+# The ad spend imported from Meta and the cost of a new customer (revision
+# 0041), read on /marketing. One endpoint, one tab, one level.
+router.include_router(
+    ad_spend_router, dependencies=[Depends(require_permission("marketing"))],
+)
 # Inbound machine callers: no session, each endpoint authenticates itself.
 router.include_router(webhooks_router)
