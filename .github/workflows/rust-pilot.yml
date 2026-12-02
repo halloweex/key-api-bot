@@ -16,8 +16,9 @@
 # first component (the plan, revision 4): Python's ch_sync and the Rust
 # worker's on one Postgres and one ClickHouse, tolerance zero, and the nightly
 # judge of the worker's shadow on what they shipped. `k2` is the second's
-# first table: chain 6a's expense-type dictionary, written by Python and by
-# the worker from the same bytes on one Postgres, tolerance zero.
+# tables, one at a time: chain 6a's expense-type dictionary and chain 5's
+# managers, written by Python and by the worker from the same bytes on one
+# Postgres, tolerance zero.
 #
 # WHAT THIS DOES NOT DO
 #
@@ -422,15 +423,16 @@ jobs:
         if: always()
         run: docker rm -f -v k1-pg k1-ch || true
 
-  # К2, step 1 (the plan, revision 4): chain 6a's dictionary written by Python
-  # and by the Rust worker from the same bytes, on one Postgres, compared with
-  # tolerance zero. rust/harness/k2-expense-types.sh in CI's shape. The worker
-  # is the binary of Dockerfile.rust's `worker` stage and writes its shadow as
-  # its own login, made from deploy/rust/ks_rust_worker.sql; the harness makes
-  # the shadow table and its grants as the revision that brings the shadow to
-  # production will. A skip fails the job.
+  # К2 (the plan, revision 4): each ported landing table written by Python and
+  # by the Rust worker from the same bytes, on one Postgres, compared with
+  # tolerance zero: chain 6a's dictionary, and chain 5's managers with their
+  # baseline classifications. rust/harness/k2.sh in CI's shape. The worker is
+  # the binary of Dockerfile.rust's `worker` stage and writes its shadows as
+  # its own login, made from deploy/rust/ks_rust_worker.sql; each harness
+  # makes its shadow tables and their grants as the revision that brings the
+  # shadows to production will. A skip fails the job.
   k2:
-    name: K2, Python against Rust, the expense-type dictionary
+    name: K2, Python against Rust, the landing tables
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -494,7 +496,8 @@ jobs:
           set -o pipefail
           export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
           pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k2_expense_types.py \
-            tests/unit/test_rust_k2_contract.py | tee k2.out
+            tests/integration/test_rust_k2_managers.py tests/unit/test_rust_k2_contract.py \
+            tests/unit/test_rust_k2_managers_contract.py | tee k2.out
           if grep -qE "[0-9]+ skipped" k2.out; then
             echo "::error::the K2 harness skipped instead of comparing"
             exit 1

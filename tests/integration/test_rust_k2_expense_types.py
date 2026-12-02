@@ -21,7 +21,7 @@ The shadow table and its grants are made here, by the statements the
 revision that brings the shadow to production will run. Until that revision
 (after Z3) nothing in production holds them.
 
-Runs where `rust/harness/k2-expense-types.sh` or CI's `k2` job starts it: a
+Runs where `rust/harness/k2.sh` or CI's `k2` job starts it: a
 throwaway Postgres 17.2 (`postgres/initdb`, `alembic upgrade head`) and the
 worker built from `rust/`. It empties the tables it uses. Every name in it is
 synthetic: the repository is public.
@@ -46,13 +46,14 @@ pytestmark = [
     pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL (KS_PG_DSN)"),
     pytest.mark.skipif(
         not os.getenv("KS_RUST_WORKER_BIN"),
-        reason="needs the Rust worker (KS_RUST_WORKER_BIN): "
-               "rust/harness/k2-expense-types.sh runs it",
+        reason="needs the Rust worker (KS_RUST_WORKER_BIN): rust/harness/k2.sh runs it",
     ),
 ]
 
 LIVE = "bronze.expense_types"
 SHADOW = "bronze.expense_types_rust"
+# Each shadow, and the live table it stands beside.
+SHADOWS = {SHADOW: LIVE}
 STATE = "rust_shadow.bronze.expense_types"
 OWNER = "owner:bronze.expense_types"
 WORKER = "ks_rust_worker"
