@@ -8,6 +8,7 @@
 //! ks-worker categories --payloads FILE
 //! ks-worker products --payloads FILE
 //! ks-worker offers --payloads FILE
+//! ks-worker stocks --payloads FILE
 //! ks-worker run
 //! ```
 //!
@@ -29,7 +30,10 @@
 //! fourth (`ks_worker::landing::products`), the catalogue the hourly step
 //! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`. `offers` opens chain 1
 //! (`ks_worker::landing::offers`): the offer→product map the inventory step
-//! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`.
+//! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`. `stocks`
+//! follows (`ks_worker::landing::stocks`): the levels the same step hands to
+//! `upsert_stocks` and the movements they imply, `{"stocks": n}` or
+//! `{"stocks_error": …}`.
 //!
 //! `ch-sync` is one run, its answer on stdout: Python's keys
 //! (`_run_ch_sync`'s result) when it ran, exit 1 when either half failed; or
@@ -61,7 +65,7 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
-use ks_worker::landing::{categories, expense_types, managers, offers, products};
+use ks_worker::landing::{categories, expense_types, managers, offers, products, stocks};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -72,6 +76,7 @@ const USAGE: &str = "usage:
   ks-worker categories --payloads FILE
   ks-worker products --payloads FILE
   ks-worker offers --payloads FILE
+  ks-worker stocks --payloads FILE
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -241,6 +246,7 @@ enum Landing {
     Categories,
     Products,
     Offers,
+    Stocks,
 }
 
 impl Landing {
@@ -251,6 +257,7 @@ impl Landing {
             Landing::Categories => "categories",
             Landing::Products => "products",
             Landing::Offers => "offers",
+            Landing::Stocks => "stocks",
         }
     }
 
@@ -262,6 +269,7 @@ impl Landing {
             Landing::Categories => "category",
             Landing::Products => "product",
             Landing::Offers => "offer",
+            Landing::Stocks => "stock",
         }
     }
 
@@ -272,6 +280,7 @@ impl Landing {
             Landing::Categories => categories::ERROR_KEY,
             Landing::Products => products::ERROR_KEY,
             Landing::Offers => offers::ERROR_KEY,
+            Landing::Stocks => stocks::ERROR_KEY,
         }
     }
 
@@ -282,6 +291,7 @@ impl Landing {
             Landing::Categories => categories::ship_shadow(pool, timeout, payloads).await,
             Landing::Products => products::ship_shadow(pool, timeout, payloads).await,
             Landing::Offers => offers::ship_shadow(pool, timeout, payloads).await,
+            Landing::Stocks => stocks::ship_shadow(pool, timeout, payloads).await,
         }
     }
 
@@ -292,6 +302,7 @@ impl Landing {
             Landing::Categories => categories::refused(pool, timeout, why).await,
             Landing::Products => products::refused(pool, timeout, why).await,
             Landing::Offers => offers::refused(pool, timeout, why).await,
+            Landing::Stocks => stocks::refused(pool, timeout, why).await,
         }
     }
 }
@@ -458,6 +469,7 @@ async fn main() -> ExitCode {
         Some("categories") => landing_once(Landing::Categories, &args[1..]).await,
         Some("products") => landing_once(Landing::Products, &args[1..]).await,
         Some("offers") => landing_once(Landing::Offers, &args[1..]).await,
+        Some("stocks") => landing_once(Landing::Stocks, &args[1..]).await,
         Some("run") => run().await,
         _ => {
             eprintln!("{USAGE}");
