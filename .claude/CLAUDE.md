@@ -721,8 +721,9 @@ The other 1 117 are the baseline. Most of them are:
 - values the code knows are set and the checker cannot see;
 - third-party stubs.
 
-One is a latent defect in code nothing calls (`MeiliClient.get_stats` calls
-`.get` on a pydantic model).
+Two of those were a latent defect in code nothing called:
+`MeiliClient.get_stats` called `.get` on a pydantic model. The method was
+deleted on 2026-12-02.
 
 Run it the way CI does. The findings depend on the installed packages' own
 annotations, and the laptop's fastapi and pandas are not production's:
