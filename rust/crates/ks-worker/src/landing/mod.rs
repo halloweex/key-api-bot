@@ -7,7 +7,8 @@
 //! ([`expense_types`]). Chain 5's managers ([`managers`]) are the second:
 //! `bronze.managers` and the baseline classification every new manager
 //! gets. Chain 6's category tree ([`categories`]) is the third, and its
-//! products ([`products`]) the fourth. Each is
+//! products ([`products`]) the fourth. Chain 3's order headers and their
+//! line items ([`orders`]) are the fifth. Each is
 //! proven against Python on the same payloads: a contract under `contract/`
 //! for the parse, and a harness under `tests/integration/test_rust_k2_*.py`
 //! for the write.
@@ -17,6 +18,7 @@ use serde_json::{Map, Value};
 pub mod categories;
 pub mod expense_types;
 pub mod managers;
+pub mod orders;
 pub mod products;
 
 /// Python's `payload.get(key, default)`: a key present and null is null.

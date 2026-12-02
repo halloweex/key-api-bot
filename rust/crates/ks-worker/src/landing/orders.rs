@@ -1,0 +1,1566 @@
+//! Chain 3's orders in Rust (the plan, revision 4, К2): the order headers
+//! KeyCRM serves, `bronze.orders`, and their line items,
+//! `bronze.order_products`. A batch is parsed as
+//! `core.landing_rows.landed_orders` parses it, judged as
+//! `core.pg_orders_write` judges it, decided as `decide` decides it, and
+//! written as `pg_landing._write_order_rows` writes it: into the shadows
+//! beside the live tables, [`SHADOW_TABLE`] and [`SHADOW_LINES`]. The live
+//! tables stay Python's. Nothing here writes them, and only the contract
+//! test names them.
+//!
+//! THE HEADERS AND THEIR LINES ARE ONE UNIT
+//!
+//! As in Python (DN-22a): a line Postgres would refuse refuses its order,
+//! and an order's lines are replaced in the transaction that writes its
+//! header. A line's id is `order_id * 1000 + position`, so the lines are
+//! deleted and laid down again, never upserted, and the shadow of the lines
+//! is the first К2 shadow this worker deletes from. The order-level
+//! expenses, `bronze.expenses`, are the next step: their write is a rule
+//! set of its own. What this port takes from them is the one rule that
+//! refuses an order: an `expenses` that is true and not a list of objects
+//! raises in the parse.
+//!
+//! WHAT PYTHON DOES, AND THIS DOES
+//!
+//! - **The parse.** `Order.from_api` reads every payload; one that raises
+//!   what the parse catches is that order refused, never the batch. An
+//!   order without `ordered_at` is dropped, its lines with it, and counted
+//!   nowhere. A missing id is 0, and an order 0 is written. The timestamps
+//!   are `datetime.fromisoformat` (CPython's C module, [`iso`]) of the text
+//!   with every `Z` made `+00:00`; one it cannot read is none. `int()`,
+//!   `float()`, `Decimal()` and `json.dumps` are [`py`]'s.
+//! - **The batch.** A refused id is refused in every copy; of the rest, the
+//!   last copy of each id is the order, kept where its first copy stood.
+//!   Each order is judged with the lines of every copy of its id, and those
+//!   are the lines written, one per line id, the later one's.
+//! - **The decision.** Read under lock in the writing transaction, in id
+//!   order. A header-only refresh never creates an order (deferred); an
+//!   order whose `updated_at` has not moved past the stored one is skipped
+//!   (`force_update`: one older than the stored is); a payload without one
+//!   never rewrites a stored order that has one.
+//! - **The write.** The header upsert keeps a stored `manager_comment`
+//!   where the payload has none. Money is the float's shortest text, as
+//!   `pg_landing._numeric` sends it, rounded half away from zero to the
+//!   cent here rather than by Postgres: 2.675 is stored as 2.68. The two
+//!   state rows are stamped as Python stamps its two watermarks: the
+//!   headers' with the orders written, the lines' only when lines are
+//!   replaced, with the lines handed over before one per id is kept.
+//! - **What Postgres refuses.** Python retries a batch Postgres refuses
+//!   with a value error order by order, each in a transaction of its own,
+//!   and refuses the orders that fail alone. So does this. Every row it
+//!   writes has passed Python's judgement, which leaves one such value: a
+//!   timestamp whose instant falls outside years 1..9999, which asyncpg's
+//!   encoder refuses. It is found before it is sent.
+//!
+//! WHAT IS NOT PORTED
+//!
+//! Each refuses the batch loudly, with nothing written and a failure
+//! counted on [`SHADOW_STATE`]: never a different row.
+//!
+//! - A timestamp with no offset. Python sends it to Postgres in the web
+//!   container's own zone (`TZ=Europe/Kyiv`) and compares it as UTC.
+//! - `-0` where Python's judgement asks for an integer: an id, a source, a
+//!   buyer, a manager, a product. To Python it is the integer 0, to
+//!   serde_json a float.
+//! - The values [`py`] does not read: text with an underscore or outside
+//!   ASCII given to `int()`, `float()` or `Decimal()`; in `discount_data`,
+//!   `-0`, an integral number of 2^63 or more and two keys that are one
+//!   without NUL.
+//! - JSON that Python's `json` reads and serde_json does not: `NaN`,
+//!   `Infinity`, a number past f64, a lone surrogate, nesting deeper than
+//!   128. The file is refused before the parse.
+//!
+//! An integer past u64 is a float to serde_json and an int to Python; as an
+//! id either is refused, though where two such ids collide in a float and
+//! not in Python, the count of refused orders differs.
+//!
+//! LEFT TO THE SWITCH
+//!
+//! Python's transaction also claims the chain's owner rows, archives a
+//! version of every header that moved (`app.order_versions`) and raises the
+//! derivation signal, which Silver needs; before it, it reads whether the
+//! batch would write anything, so that an idle tick takes no latch. All of
+//! these belong to the live write; the contract test names each.
+
+pub mod iso;
+pub mod py;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fmt;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use chrono::{DateTime, Datelike, NaiveDateTime, Utc};
+use ks_core::pg::{PgError, within};
+use ks_core::watermark;
+use rust_decimal::Decimal;
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+
+use super::{got, truthy};
+use py::{Dec, Int, Raise};
+
+/// The live tables, Python's (chain 3). Named for the contract test alone.
+pub const LIVE_TABLE: &str = "bronze.orders";
+pub const LIVE_LINES: &str = "bronze.order_products";
+/// The shadows: the live names with `_rust`, as the other К2 shadows are.
+pub const SHADOW_TABLE: &str = "bronze.orders_rust";
+pub const SHADOW_LINES: &str = "bronze.order_products_rust";
+/// The shadows' rows in `meta.mirror_state`: the headers', where a failure
+/// is counted too, and the lines'.
+pub const SHADOW_STATE: &str = "rust_shadow.bronze.orders";
+pub const SHADOW_LINES_STATE: &str = "rust_shadow.bronze.order_products";
+/// `core.landing_rows.ORDER_COLUMNS` and `ORDER_PRODUCT_COLUMNS`.
+pub const COLUMNS: [&str; 17] = [
+    "id",
+    "source_id",
+    "status_id",
+    "status_group_id",
+    "grand_total",
+    "ordered_at",
+    "created_at",
+    "updated_at",
+    "buyer_id",
+    "manager_id",
+    "manager_comment",
+    "promocode",
+    "products_total",
+    "total_discount",
+    "discount_amount",
+    "discount_percent",
+    "discount_data",
+];
+pub const LINE_COLUMNS: [&str; 12] = [
+    "id",
+    "order_id",
+    "product_id",
+    "name",
+    "quantity",
+    "price_sold",
+    "price",
+    "total_discount",
+    "discount_percent",
+    "discount_amount",
+    "loyalty_discount",
+    "individual_discount",
+];
+/// `core.landing_rows.LINE_ITEM_ID_STRIDE`.
+pub const LINE_ITEM_ID_STRIDE: i128 = 1000;
+/// `OrderProduct.from_api`'s name for a line without one.
+pub const UNKNOWN_NAME: &str = "Unknown";
+/// `ORDER_DISCOUNT_NUMERICS` and `LINE_DISCOUNT_NUMERICS`, in column order.
+pub const ORDER_DISCOUNTS: [(&str, (u32, u32)); 4] = [
+    ("products_total", (12, 2)),
+    ("total_discount", (12, 2)),
+    ("discount_amount", (12, 2)),
+    ("discount_percent", (12, 4)),
+];
+pub const LINE_DISCOUNTS: [(&str, (u32, u32)); 6] = [
+    ("price", (12, 2)),
+    ("total_discount", (12, 4)),
+    ("discount_percent", (12, 4)),
+    ("discount_amount", (12, 4)),
+    ("loyalty_discount", (12, 4)),
+    ("individual_discount", (12, 4)),
+];
+/// `pg_orders_write._MONEY`: `grand_total` and `price_sold`.
+pub const MONEY: (u32, u32) = (12, 2);
+/// The answer's keys: the sync's `stats["orders"]`, and the failure its
+/// order step records.
+pub const ANSWER_KEY: &str = "orders";
+pub const ERROR_KEY: &str = "orders_error";
+/// What a refusal by Postgres is called, as Python names it.
+pub const POSTGRES_REFUSED: &str = "Postgres refused: DataError";
+
+/// How the batch is written: `upsert_orders_with_expenses`' two flags. The
+/// minute sync passes neither; the 05:15 refresh both; the repairs force.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mode {
+    pub force_update: bool,
+    pub skip_products: bool,
+}
+
+/// A batch this port does not read: the file is refused whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gap {
+    pub index: usize,
+    pub why: &'static str,
+}
+
+impl fmt::Display for Gap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "order payload {}: {}, which this port does not read (the batch is refused)",
+            self.index, self.why
+        )
+    }
+}
+
+/// How a payload's reading ends.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parse {
+    /// `Order.from_api` or the shaping after it raised what the parse
+    /// catches, on the field named: the order is refused.
+    Unparseable(&'static str),
+    /// No `ordered_at`: dropped, header and lines.
+    Dropped,
+    Landed(Box<Header>, Vec<Line>),
+}
+
+/// `order_row`'s answer before it is judged: the values as Python holds
+/// them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    pub id: Value,
+    pub source_id: Value,
+    pub status_id: Value,
+    pub status_group_id: Option<Int>,
+    pub grand_total: f64,
+    pub ordered_at: Option<iso::Parsed>,
+    pub created_at: Option<iso::Parsed>,
+    pub updated_at: Option<iso::Parsed>,
+    pub buyer_id: Value,
+    pub manager_id: Value,
+    pub manager_comment: Value,
+    pub promocode: Value,
+    pub discounts: [Option<Dec>; 4],
+    pub discount_data: Option<String>,
+}
+
+/// A line's id: `order.id * 1000 + position`, an int or a float as the
+/// order's id is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineId {
+    Int(i128),
+    Float(f64),
+}
+
+/// `order_product_rows`' answer before it is judged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub id: LineId,
+    pub order_id: Value,
+    pub product_id: Value,
+    pub name: Value,
+    pub quantity: Int,
+    pub price_sold: f64,
+    pub discounts: [Option<Dec>; 6],
+}
+
+/// The column a judgement refuses on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Id,
+    SourceId,
+    StatusId,
+    StatusGroupId,
+    GrandTotal,
+    BuyerId,
+    ManagerId,
+    ManagerComment,
+    Promocode,
+    OrderId,
+    ProductId,
+    Name,
+    Quantity,
+    PriceSold,
+}
+
+impl Field {
+    /// The column `_row_refusal` names.
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Id => "id",
+            Field::SourceId => "source_id",
+            Field::StatusId => "status_id",
+            Field::StatusGroupId => "status_group_id",
+            Field::GrandTotal => "grand_total",
+            Field::BuyerId => "buyer_id",
+            Field::ManagerId => "manager_id",
+            Field::ManagerComment => "manager_comment",
+            Field::Promocode => "promocode",
+            Field::OrderId => "order_id",
+            Field::ProductId => "product_id",
+            Field::Name => "name",
+            Field::Quantity => "quantity",
+            Field::PriceSold => "price_sold",
+        }
+    }
+}
+
+/// Why it is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Null,
+    /// Not an integer: a float, a boolean or text included.
+    NotInteger,
+    OutOfRange,
+    NotText,
+    Nul,
+    NotFinite,
+    TooLarge,
+}
+
+/// What a judgement says: the column and why, or a gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judged {
+    Refused(Field, Reason),
+    Gap(&'static str),
+}
+
+impl Judged {
+    fn text(self) -> String {
+        match self {
+            Judged::Refused(field, reason) => {
+                let reason = match reason {
+                    Reason::Null => "is NULL",
+                    Reason::NotInteger => "is not an integer",
+                    Reason::OutOfRange => "is outside its integer range",
+                    Reason::NotText => "is not text",
+                    Reason::Nul => "carries a NUL byte",
+                    Reason::NotFinite => "is not a finite number",
+                    Reason::TooLarge => "does not fit NUMERIC(12,2)",
+                };
+                format!("{} {reason}", field.name())
+            }
+            Judged::Gap(why) => why.to_owned(),
+        }
+    }
+}
+
+/// A header Python's judgement lets through, typed as asyncpg sends it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderRow {
+    pub id: i32,
+    pub source_id: i32,
+    pub status_id: i32,
+    pub status_group_id: Option<i32>,
+    pub grand_total: Decimal,
+    /// Instants, in UTC; a year outside 1..9999 is refused at the write.
+    pub ordered_at: Option<NaiveDateTime>,
+    pub created_at: Option<NaiveDateTime>,
+    pub updated_at: Option<NaiveDateTime>,
+    pub buyer_id: Option<i32>,
+    pub manager_id: Option<i32>,
+    pub manager_comment: Option<String>,
+    pub promocode: Option<String>,
+    pub discounts: [Option<Decimal>; 4],
+    pub discount_data: Option<String>,
+}
+
+/// A line the judgement lets through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineRow {
+    pub id: i64,
+    pub order_id: i32,
+    pub product_id: Option<i32>,
+    pub name: String,
+    pub quantity: i32,
+    pub price_sold: Decimal,
+    pub discounts: [Option<Decimal>; 6],
+}
+
+/// What stopped a field's reading.
+enum Fail {
+    Caught(&'static str),
+    Gap(&'static str),
+}
+
+impl Fail {
+    fn of(field: &'static str) -> impl Fn(Raise) -> Fail {
+        move |raise| match raise {
+            Raise::Caught => Fail::Caught(field),
+            Raise::Gap(why) => Fail::Gap(why),
+        }
+    }
+}
+
+/// The reading of one payload, Python's order of evaluation aside: what
+/// raises decides, wherever it is, and a gap counts only where nothing
+/// raises.
+#[derive(Default)]
+struct Reading {
+    caught: Option<&'static str>,
+    gap: Option<&'static str>,
+}
+
+impl Reading {
+    fn take<T>(&mut self, result: Result<T, Fail>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(Fail::Caught(field)) => {
+                self.caught.get_or_insert(field);
+                None
+            }
+            Err(Fail::Gap(why)) => {
+                self.gap.get_or_insert(why);
+                None
+            }
+        }
+    }
+
+    fn end(&self) -> Option<Result<Parse, &'static str>> {
+        if let Some(field) = self.caught {
+            Some(Ok(Parse::Unparseable(field)))
+        } else {
+            self.gap.map(Err)
+        }
+    }
+}
+
+/// `data[key]` for a truthy timestamp: `.replace("Z", "+00:00")` on text,
+/// which raises on anything else, then `fromisoformat`.
+fn stamp(fields: &Map<String, Value>, key: &'static str) -> Result<Option<iso::Parsed>, Fail> {
+    match fields.get(key) {
+        Some(Value::String(text)) if !text.is_empty() => {
+            Ok(iso::fromisoformat(&text.replace('Z', "+00:00")))
+        }
+        Some(value) if truthy(value) => Err(Fail::Caught(key)),
+        _ => Ok(None),
+    }
+}
+
+/// `Buyer.from_api`, for the one thing the order keeps, the buyer's id
+/// (`data.get("id", 0)`); every other field is read only for what raises.
+fn buyer_id(value: Option<&Value>) -> Result<Value, Fail> {
+    let Some(data) = value.filter(|value| truthy(value)) else {
+        return Ok(Value::Null);
+    };
+    let Value::Object(data) = data else {
+        return Err(Fail::Caught("buyer"));
+    };
+    for key in ["created_at", "updated_at"] {
+        if data.get(key).is_some_and(|v| truthy(v) && !v.is_string()) {
+            return Err(Fail::Caught("buyer"));
+        }
+    }
+    // `phones[0] if phones else None`, text being made a list first.
+    for key in ["phone", "email"] {
+        match data.get(key) {
+            Some(Value::String(_) | Value::Array(_)) | None => {}
+            Some(value) if !truthy(value) => {}
+            Some(_) => return Err(Fail::Caught("buyer")),
+        }
+    }
+    if let Some(Value::Array(addresses)) = data.get("shipping")
+        && addresses.first().is_some_and(|first| !first.is_object())
+    {
+        return Err(Fail::Caught("buyer"));
+    }
+    if let Some(Value::Array(programmes)) = data.get("loyalty")
+        && let Some(first) = programmes.first()
+    {
+        let Value::Object(first) = first else {
+            return Err(Fail::Caught("buyer"));
+        };
+        // `float(first.get(key) or 0)`.
+        for key in ["discount", "amount"] {
+            if let Some(value) = first.get(key).filter(|value| truthy(value)) {
+                py::float(value).map_err(Fail::of("buyer"))?;
+            }
+        }
+    }
+    Ok(got(data, "id", json!(0)))
+}
+
+/// `OrderProduct.from_api`'s reading of a line, before its id.
+struct Item {
+    name: Value,
+    quantity: Int,
+    price_sold: f64,
+    product_id: Value,
+}
+
+fn item(product: &Map<String, Value>, reading: &mut Reading) -> Option<Item> {
+    let name = got(product, "name", Value::String(UNKNOWN_NAME.to_owned()));
+    let quantity =
+        reading.take(py::int(&got(product, "quantity", json!(1))).map_err(Fail::of("quantity")));
+    let price_sold = reading
+        .take(py::float(&got(product, "price_sold", json!(0))).map_err(Fail::of("price_sold")));
+    let product_id = reading.take(match product.get("offer") {
+        Some(offer) if truthy(offer) => match offer {
+            Value::Object(offer) => Ok(got(offer, "product_id", json!(0))),
+            _ => Err(Fail::Caught("offer")),
+        },
+        _ => Ok(Value::Null),
+    });
+    Some(Item {
+        name,
+        quantity: quantity?,
+        price_sold: price_sold?,
+        product_id: product_id?,
+    })
+}
+
+/// `data.get("products", [])`, iterated: a list of objects, or anything
+/// Python can iterate to nothing.
+fn products(fields: &Map<String, Value>) -> Result<Vec<&Map<String, Value>>, Fail> {
+    match fields.get("products") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::Object(item) => Ok(item),
+                _ => Err(Fail::Caught("products")),
+            })
+            .collect(),
+        Some(Value::Object(items)) if items.is_empty() => Ok(Vec::new()),
+        Some(Value::String(text)) if text.is_empty() => Ok(Vec::new()),
+        Some(_) => Err(Fail::Caught("products")),
+    }
+}
+
+/// `order.id * 1000 + position`.
+fn line_id(id: &Value, position: usize) -> Result<LineId, Fail> {
+    let position = position as i128;
+    match id {
+        Value::Bool(b) => Ok(LineId::Int(i128::from(*b) * LINE_ITEM_ID_STRIDE + position)),
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(n), _) => Ok(LineId::Int(i128::from(n) * LINE_ITEM_ID_STRIDE + position)),
+            (None, Some(n)) => Ok(LineId::Int(i128::from(n) * LINE_ITEM_ID_STRIDE + position)),
+            (None, None) => Ok(LineId::Float(
+                n.as_f64().unwrap_or(0.0) * 1000.0 + position as f64,
+            )),
+        },
+        _ => Err(Fail::Caught("id")),
+    }
+}
+
+fn discounts<const N: usize>(
+    fields: &Map<String, Value>,
+    columns: &[(&str, (u32, u32)); N],
+) -> Result<[Option<Dec>; N], Fail> {
+    let mut out: [Option<Dec>; N] = std::array::from_fn(|_| None);
+    for (slot, (column, (precision, scale))) in out.iter_mut().zip(columns) {
+        *slot = py::discount(&got(fields, column, Value::Null), *precision, *scale)
+            .map_err(Fail::of("discount"))?;
+    }
+    Ok(out)
+}
+
+/// `landed_orders` for one payload: `Order.from_api`, the drop of an order
+/// without `ordered_at`, then `order_row` and, with lines,
+/// `order_product_rows`. `Err` is a gap.
+pub fn parse(payload: &Value, with_products: bool) -> Result<Parse, &'static str> {
+    let Value::Object(fields) = payload else {
+        return Ok(Parse::Unparseable("payload"));
+    };
+    let mut reading = Reading::default();
+    let ordered_at = reading.take(stamp(fields, "ordered_at"));
+    let created_at = reading.take(stamp(fields, "created_at"));
+    let updated_at = reading.take(stamp(fields, "updated_at"));
+    // `status_id`, else the status object's `id`; the same for the group.
+    let status = fields.get("status").filter(|status| truthy(status));
+    let from_status = |key: &str| match status {
+        Some(Value::Object(status)) => Ok(got(status, key, Value::Null)),
+        _ => Err(Fail::Caught("status")),
+    };
+    let mut status_id = got(fields, "status_id", Value::Null);
+    if status_id.is_null() && status.is_some() {
+        status_id = reading.take(from_status("id")).unwrap_or(Value::Null);
+    }
+    let mut group = got(fields, "status_group_id", Value::Null);
+    if group.is_null() && status.is_some() {
+        group = reading
+            .take(from_status("status_group_id"))
+            .unwrap_or(Value::Null);
+    }
+    let status_group_id = if group.is_null() {
+        None
+    } else {
+        reading.take(py::int(&group).map_err(Fail::of("status_group_id")))
+    };
+    let listed = reading.take(products(fields)).unwrap_or_default();
+    let items: Vec<Option<Item>> = listed
+        .iter()
+        .map(|product| item(product, &mut reading))
+        .collect();
+    let grand_total = reading
+        .take(py::float(&got(fields, "grand_total", json!(0))).map_err(Fail::of("grand_total")));
+    let buyer_id = reading.take(buyer_id(fields.get("buyer")));
+    let manager_id = reading.take(match fields.get("manager") {
+        Some(manager) if truthy(manager) => match manager {
+            Value::Object(manager) => Ok(got(manager, "id", json!(0))),
+            _ => Err(Fail::Caught("manager")),
+        },
+        _ => Ok(Value::Null),
+    });
+    if let Some(end) = reading.end() {
+        return end;
+    }
+    let Some(ordered_at) = ordered_at.flatten() else {
+        return Ok(Parse::Dropped);
+    };
+    // `order_row` and `order_product_rows`, inside the same `try`.
+    let id = got(fields, "id", json!(0));
+    let header_discounts = reading.take(discounts(fields, &ORDER_DISCOUNTS));
+    let discount_data = reading.take(
+        py::discount_data_json(&got(fields, "discount_data", Value::Null))
+            .map_err(Fail::of("discount_data")),
+    );
+    let mut lines = Vec::new();
+    if with_products {
+        for (position, (product, item)) in listed.iter().zip(&items).enumerate() {
+            let line = reading.take(line_id(&id, position));
+            let product_discounts = reading.take(discounts(product, &LINE_DISCOUNTS));
+            if let (Some(line), Some(product_discounts), Some(item)) =
+                (line, product_discounts, item)
+            {
+                lines.push(Line {
+                    id: line,
+                    order_id: id.clone(),
+                    product_id: item.product_id.clone(),
+                    name: item.name.clone(),
+                    quantity: item.quantity.clone(),
+                    price_sold: item.price_sold,
+                    discounts: product_discounts,
+                });
+            }
+        }
+    }
+    if let Some(end) = reading.end() {
+        return end;
+    }
+    let (Some(grand_total), Some(header_discounts), Some(discount_data)) =
+        (grand_total, header_discounts, discount_data)
+    else {
+        return Ok(Parse::Unparseable("payload"));
+    };
+    let header = Header {
+        id,
+        source_id: got(fields, "source_id", json!(0)),
+        status_id: if truthy(&status_id) {
+            status_id
+        } else {
+            json!(0)
+        },
+        status_group_id,
+        grand_total,
+        ordered_at: Some(ordered_at),
+        created_at: created_at.flatten(),
+        updated_at: updated_at.flatten(),
+        buyer_id: buyer_id.unwrap_or(Value::Null),
+        manager_id: manager_id.unwrap_or(Value::Null),
+        manager_comment: got(fields, "manager_comment", Value::Null),
+        promocode: fields
+            .get("promocode")
+            .filter(|promocode| truthy(promocode))
+            .cloned()
+            .unwrap_or(Value::Null),
+        discounts: header_discounts,
+        discount_data,
+    };
+    Ok(Parse::Landed(Box::new(header), lines))
+}
+
+/// Whether `expense_rows([payload])` raises: an `expenses` that is true and
+/// not a list of objects.
+pub fn expenses_raise(payload: &Value) -> bool {
+    let Value::Object(fields) = payload else {
+        return false;
+    };
+    match fields.get("expenses") {
+        Some(Value::Array(items)) => items.iter().any(|item| !item.is_object()),
+        Some(value) => truthy(value),
+        None => false,
+    }
+}
+
+/// `_int_refusal` for a value as Python holds it: none, or an int inside
+/// int4.
+fn int4(value: &Value, field: Field) -> Result<Option<i32>, Judged> {
+    let refuse = |reason| Judged::Refused(field, reason);
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+            (Some(n), _) => i32::try_from(n)
+                .map(Some)
+                .map_err(|_| refuse(Reason::OutOfRange)),
+            (None, Some(_)) => Err(refuse(Reason::OutOfRange)),
+            (None, None) if number.as_f64() == Some(0.0) => {
+                Err(Judged::Gap("-0 where an integer is judged"))
+            }
+            (None, None) => Err(refuse(Reason::NotInteger)),
+        },
+        Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            Err(refuse(Reason::NotInteger))
+        }
+    }
+}
+
+fn int4_of(value: &Int, field: Field) -> Result<i32, Judged> {
+    value
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or(Judged::Refused(field, Reason::OutOfRange))
+}
+
+/// `_text_refusal`.
+fn text(value: &Value, field: Field) -> Result<Option<String>, Judged> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if text.contains('\0') => Err(Judged::Refused(field, Reason::Nul)),
+        Value::String(text) => Ok(Some(text.clone())),
+        _ => Err(Judged::Refused(field, Reason::NotText)),
+    }
+}
+
+/// `_money_refusal` for a float, and the number sent: the float's shortest
+/// text, rounded to the cent.
+fn money(value: f64, field: Field) -> Result<Decimal, Judged> {
+    if !value.is_finite() {
+        return Err(Judged::Refused(field, Reason::NotFinite));
+    }
+    let (precision, scale) = MONEY;
+    let number = Dec::of_float(value);
+    if !number.fits(precision, scale) {
+        return Err(Judged::Refused(field, Reason::TooLarge));
+    }
+    number
+        .quantize(scale)
+        .to_decimal()
+        .ok_or(Judged::Refused(field, Reason::TooLarge))
+}
+
+fn sent<const N: usize>(discounts: &[Option<Dec>; N]) -> [Option<Decimal>; N] {
+    std::array::from_fn(|i| discounts[i].as_ref().and_then(Dec::to_decimal))
+}
+
+/// `order_refusal`: the NOT NULL columns, then the integers, the text and
+/// the money, in `_row_refusal`'s order; then whether this port reads the
+/// timestamps.
+pub fn judge(header: &Header) -> Result<OrderRow, Judged> {
+    for (field, value) in [
+        (Field::Id, &header.id),
+        (Field::SourceId, &header.source_id),
+    ] {
+        if value.is_null() {
+            return Err(Judged::Refused(field, Reason::Null));
+        }
+    }
+    let id = int4(&header.id, Field::Id)?.ok_or(Judged::Refused(Field::Id, Reason::Null))?;
+    let source_id = int4(&header.source_id, Field::SourceId)?
+        .ok_or(Judged::Refused(Field::SourceId, Reason::Null))?;
+    let status_id = int4(&header.status_id, Field::StatusId)?
+        .ok_or(Judged::Refused(Field::StatusId, Reason::Null))?;
+    let status_group_id = header
+        .status_group_id
+        .as_ref()
+        .map(|group| int4_of(group, Field::StatusGroupId))
+        .transpose()?;
+    let buyer_id = int4(&header.buyer_id, Field::BuyerId)?;
+    let manager_id = int4(&header.manager_id, Field::ManagerId)?;
+    let manager_comment = text(&header.manager_comment, Field::ManagerComment)?;
+    let promocode = text(&header.promocode, Field::Promocode)?;
+    let grand_total = money(header.grand_total, Field::GrandTotal)?;
+    let instant = |stamp: &Option<iso::Parsed>| -> Result<Option<NaiveDateTime>, Judged> {
+        match stamp {
+            None => Ok(None),
+            Some(parsed) => parsed
+                .instant()
+                .map(Some)
+                .ok_or(Judged::Gap("a timestamp with no offset")),
+        }
+    };
+    Ok(OrderRow {
+        id,
+        source_id,
+        status_id,
+        status_group_id,
+        grand_total,
+        ordered_at: instant(&header.ordered_at)?,
+        created_at: instant(&header.created_at)?,
+        updated_at: instant(&header.updated_at)?,
+        buyer_id,
+        manager_id,
+        manager_comment,
+        promocode,
+        discounts: sent(&header.discounts),
+        discount_data: header.discount_data.clone(),
+    })
+}
+
+/// `product_refusal`: the NOT NULL columns, then the id within int8, the
+/// order, the product and the quantity within int4, the name, the price.
+pub fn judge_line(line: &Line) -> Result<LineRow, Judged> {
+    if line.order_id.is_null() {
+        return Err(Judged::Refused(Field::OrderId, Reason::Null));
+    }
+    if line.name.is_null() {
+        return Err(Judged::Refused(Field::Name, Reason::Null));
+    }
+    let id = match line.id {
+        LineId::Int(id) => {
+            i64::try_from(id).map_err(|_| Judged::Refused(Field::Id, Reason::OutOfRange))?
+        }
+        LineId::Float(_) => return Err(Judged::Refused(Field::Id, Reason::NotInteger)),
+    };
+    let order_id = int4(&line.order_id, Field::OrderId)?
+        .ok_or(Judged::Refused(Field::OrderId, Reason::Null))?;
+    let product_id = int4(&line.product_id, Field::ProductId)?;
+    let quantity = int4_of(&line.quantity, Field::Quantity)?;
+    let name = text(&line.name, Field::Name)?.ok_or(Judged::Refused(Field::Name, Reason::Null))?;
+    let price_sold = money(line.price_sold, Field::PriceSold)?;
+    Ok(LineRow {
+        id,
+        order_id,
+        product_id,
+        name,
+        quantity,
+        price_sold,
+        discounts: sent(&line.discounts),
+    })
+}
+
+/// What a batch decides before its transaction: Python's
+/// `upsert_orders_with_expenses` up to the acquire.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// The orders to decide on, each with its lines, where Python keeps them.
+    pub orders: Vec<(OrderRow, Vec<LineRow>)>,
+    /// Every refused id, and why.
+    pub refusals: BTreeMap<Int, String>,
+    /// The ids the parse refused.
+    pub unparsed: BTreeSet<Int>,
+    /// Payloads refused with no id an integer can be made of.
+    pub unidentified: usize,
+}
+
+fn gap_at(index: usize, why: &'static str) -> Gap {
+    Gap { index, why }
+}
+
+/// `_int_or_none`, its gaps placed at the payload.
+fn key_of(value: &Value, index: usize) -> Result<Option<Int>, Gap> {
+    py::int_or_none(value).map_err(|raise| match raise {
+        Raise::Gap(why) => gap_at(index, why),
+        Raise::Caught => gap_at(index, "an id"),
+    })
+}
+
+/// The batch as Python handles it, up to its transaction. `Err` is a gap.
+pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Gap> {
+    let mut plan = Plan::default();
+    // `landed_orders`: every payload on its own.
+    let mut landed: Vec<(usize, Header)> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    for (index, payload) in payloads.iter().enumerate() {
+        match parse(payload, !mode.skip_products).map_err(|why| gap_at(index, why))? {
+            Parse::Landed(header, mine) => {
+                landed.push((index, *header));
+                lines.extend(mine);
+            }
+            Parse::Dropped => {}
+            Parse::Unparseable(field) => {
+                let id = match payload {
+                    Value::Object(fields) => got(fields, "id", Value::Null),
+                    _ => Value::Null,
+                };
+                match key_of(&id, index)? {
+                    Some(key) => {
+                        plan.refusals
+                            .insert(key.clone(), format!("unparseable: {field}"));
+                        plan.unparsed.insert(key);
+                    }
+                    None => plan.unidentified += 1,
+                }
+            }
+        }
+    }
+    // One header per id, the last copy, where the first stood.
+    let mut order: Vec<Int> = Vec::new();
+    let mut latest: HashMap<Int, (usize, Header)> = HashMap::new();
+    for (index, header) in landed {
+        match key_of(&header.id, index)? {
+            None => {
+                if !header.id.is_null() {
+                    plan.unidentified += 1;
+                }
+            }
+            Some(key) if !plan.refusals.contains_key(&key) => {
+                if latest.insert(key.clone(), (index, header)).is_none() {
+                    order.push(key);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    // An expense list the parse cannot read refuses its order.
+    for (index, payload) in payloads.iter().enumerate() {
+        let Value::Object(fields) = payload else {
+            continue;
+        };
+        let key = key_of(&got(fields, "id", Value::Null), index)?;
+        if key
+            .as_ref()
+            .is_some_and(|key| plan.refusals.contains_key(key))
+        {
+            continue;
+        }
+        if expenses_raise(payload) {
+            match key {
+                Some(key) => {
+                    plan.refusals
+                        .insert(key.clone(), "unparseable: expenses".to_owned());
+                    plan.unparsed.insert(key.clone());
+                    latest.remove(&key);
+                }
+                None => plan.unidentified += 1,
+            }
+        }
+    }
+    // Every copy's lines, by the order's id as an int.
+    let mut by_order: HashMap<Int, Vec<&Line>> = HashMap::new();
+    for line in &lines {
+        if let Ok(Some(key)) = py::int_or_none(&line.order_id) {
+            by_order.entry(key).or_default().push(line);
+        }
+    }
+    for key in order {
+        let Some((index, header)) = latest.remove(&key) else {
+            continue;
+        };
+        let mine: &[&Line] = by_order.get(&key).map(Vec::as_slice).unwrap_or_default();
+        let judged = judge(&header).and_then(|row| {
+            let typed = mine
+                .iter()
+                .map(|line| judge_line(line))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((row, typed))
+        });
+        match judged {
+            Ok(order) => plan.orders.push(order),
+            Err(Judged::Gap(why)) => return Err(gap_at(index, why)),
+            Err(refused) => {
+                tracing::error!(
+                    "orders: order {} not written to the shadow: {}",
+                    key.text(),
+                    refused.text()
+                );
+                plan.refusals.insert(key, refused.text());
+            }
+        }
+    }
+    Ok(plan)
+}
+
+/// `decide`: `(to_write, skipped_ids, deferred)` over the stored
+/// `updated_at` of the ids Postgres holds.
+pub fn decide(
+    orders: &[&OrderRow],
+    stored: &HashMap<i32, Option<NaiveDateTime>>,
+    mode: Mode,
+) -> (Vec<usize>, Vec<i32>, usize) {
+    let (mut write, mut skipped, mut deferred) = (Vec::new(), Vec::new(), 0);
+    for (i, row) in orders.iter().enumerate() {
+        match stored.get(&row.id) {
+            None if mode.skip_products => deferred += 1,
+            None => write.push(i),
+            Some(held) => {
+                let newer = match (held, row.updated_at) {
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                    (Some(held), Some(incoming)) => {
+                        if mode.force_update {
+                            incoming >= *held
+                        } else {
+                            incoming > *held
+                        }
+                    }
+                };
+                if newer {
+                    write.push(i);
+                } else {
+                    skipped.push(row.id);
+                }
+            }
+        }
+    }
+    (write, skipped, deferred)
+}
+
+/// `pg_landing._ORDER_UPSERT`, for `table`: Python's text with the table
+/// named.
+pub fn upsert_sql(table: &str) -> String {
+    format!(
+        "
+INSERT INTO {table}
+       (id, source_id, status_id, status_group_id, grand_total,
+        ordered_at, created_at, updated_at, buyer_id, manager_id,
+        manager_comment, promocode,
+        products_total, total_discount, discount_amount, discount_percent,
+        discount_data)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+        $13, $14, $15, $16, $17::jsonb)
+ON CONFLICT (id) DO UPDATE SET
+    source_id       = EXCLUDED.source_id,
+    status_id       = EXCLUDED.status_id,
+    status_group_id = EXCLUDED.status_group_id,
+    grand_total     = EXCLUDED.grand_total,
+    ordered_at      = EXCLUDED.ordered_at,
+    created_at      = EXCLUDED.created_at,
+    updated_at      = EXCLUDED.updated_at,
+    buyer_id        = EXCLUDED.buyer_id,
+    manager_id      = EXCLUDED.manager_id,
+    manager_comment = COALESCE(EXCLUDED.manager_comment, {table}.manager_comment),
+    promocode       = EXCLUDED.promocode,
+    products_total  = EXCLUDED.products_total,
+    total_discount  = EXCLUDED.total_discount,
+    discount_amount = EXCLUDED.discount_amount,
+    discount_percent = EXCLUDED.discount_percent,
+    discount_data   = EXCLUDED.discount_data,
+    mirrored_at     = now()
+"
+    )
+}
+
+/// `pg_landing._ORDER_PRODUCT_INSERT`, for `table`.
+pub fn lines_insert_sql(table: &str) -> String {
+    format!(
+        "
+INSERT INTO {table}
+       (id, order_id, product_id, name, quantity, price_sold,
+        price, total_discount, discount_percent, discount_amount,
+        loyalty_discount, individual_discount)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+ON CONFLICT (id) DO UPDATE SET
+    order_id    = EXCLUDED.order_id,
+    product_id  = EXCLUDED.product_id,
+    name        = EXCLUDED.name,
+    quantity    = EXCLUDED.quantity,
+    price_sold  = EXCLUDED.price_sold,
+    price               = EXCLUDED.price,
+    total_discount      = EXCLUDED.total_discount,
+    discount_percent    = EXCLUDED.discount_percent,
+    discount_amount     = EXCLUDED.discount_amount,
+    loyalty_discount    = EXCLUDED.loyalty_discount,
+    individual_discount = EXCLUDED.individual_discount,
+    mirrored_at = now()
+"
+    )
+}
+
+/// `_write_order_rows`' delete of the lines it replaces, for `table`.
+pub fn lines_delete_sql(table: &str) -> String {
+    format!("DELETE FROM {table} WHERE order_id = ANY($1::int[])")
+}
+
+/// `_stored_stamps`' read, locked, for `table`.
+pub fn stored_sql(table: &str) -> String {
+    format!("SELECT id, updated_at FROM {table} WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE")
+}
+
+/// The shadows' statements, made once. sqlx takes only `&'static str` for a
+/// query, so that a text built from data cannot reach one: these are built
+/// from the constants above and nothing else.
+static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
+static SHADOW_STORED: LazyLock<String> = LazyLock::new(|| stored_sql(SHADOW_TABLE));
+static SHADOW_LINES_DELETE: LazyLock<String> = LazyLock::new(|| lines_delete_sql(SHADOW_LINES));
+static SHADOW_LINES_INSERT: LazyLock<String> = LazyLock::new(|| lines_insert_sql(SHADOW_LINES));
+
+/// The batch into the shadows. The answer carries `UpsertResult`'s counts:
+/// `{"orders": n, …}`, or `{"orders_error": why}` with the failure counted.
+pub async fn ship_shadow(
+    pool: &PgPool,
+    timeout: Duration,
+    payloads: &[Value],
+    mode: Mode,
+) -> Value {
+    match write(pool, timeout, payloads, mode).await {
+        Ok(answer) => answer,
+        Err(error) => refused(pool, timeout, &error).await,
+    }
+}
+
+/// A batch that never reached the parse, a file that is not JSON this port
+/// reads or not a list, counted on the headers' state row like any other
+/// failure, as the sync's order step records its own.
+pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
+    watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
+    json!({ ERROR_KEY: error })
+}
+
+/// A transaction's failure: a value Postgres refuses, or anything else.
+enum Failure {
+    Data(String),
+    Other(String),
+}
+
+fn failure(error: PgError) -> Failure {
+    match &error {
+        PgError::Sql(sqlx::Error::Database(database))
+            if database.code().is_some_and(|code| code.starts_with("22")) =>
+        {
+            Failure::Data(error.to_string())
+        }
+        _ => Failure::Other(error.to_string()),
+    }
+}
+
+fn utc(instant: Option<NaiveDateTime>) -> Option<DateTime<Utc>> {
+    instant.map(|instant| instant.and_utc())
+}
+
+/// Whether asyncpg's encoder takes the header's instants: years 1..9999.
+fn in_range(row: &OrderRow) -> bool {
+    [row.ordered_at, row.created_at, row.updated_at]
+        .into_iter()
+        .flatten()
+        .all(|instant| (1..=9999).contains(&instant.year()))
+}
+
+/// One transaction of the batch: the decision under lock, then the rows
+/// and the stamps. `(written, skipped, deferred)`.
+async fn write_group(
+    pool: &PgPool,
+    timeout: Duration,
+    orders: &[&(OrderRow, Vec<LineRow>)],
+    mode: Mode,
+) -> Result<(Vec<i32>, Vec<i32>, usize), Failure> {
+    let mut tx = within(timeout, pool.begin()).await.map_err(failure)?;
+    let mut ids: Vec<i32> = orders.iter().map(|(row, _)| row.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let held: Vec<(i32, Option<DateTime<Utc>>)> = within(
+        timeout,
+        sqlx::query_as(SHADOW_STORED.as_str())
+            .bind(&ids)
+            .fetch_all(&mut *tx),
+    )
+    .await
+    .map_err(failure)?;
+    let stored: HashMap<i32, Option<NaiveDateTime>> = held
+        .into_iter()
+        .map(|(id, at)| (id, at.map(|at| at.naive_utc())))
+        .collect();
+    let rows: Vec<&OrderRow> = orders.iter().map(|(row, _)| row).collect();
+    let (write, skipped, deferred) = decide(&rows, &stored, mode);
+    if write.is_empty() {
+        within(timeout, tx.commit()).await.map_err(failure)?;
+        return Ok((Vec::new(), skipped, deferred));
+    }
+    if let Some(&bad) = write.iter().find(|&&i| !in_range(&orders[i].0)) {
+        return Err(Failure::Data(format!(
+            "order {}: a timestamp whose instant is outside years 1..9999",
+            orders[bad].0.id
+        )));
+    }
+    for &i in &write {
+        let row = &orders[i].0;
+        within(
+            timeout,
+            sqlx::query(SHADOW_UPSERT.as_str())
+                .bind(row.id)
+                .bind(row.source_id)
+                .bind(row.status_id)
+                .bind(row.status_group_id)
+                .bind(row.grand_total)
+                .bind(utc(row.ordered_at))
+                .bind(utc(row.created_at))
+                .bind(utc(row.updated_at))
+                .bind(row.buyer_id)
+                .bind(row.manager_id)
+                .bind(&row.manager_comment)
+                .bind(&row.promocode)
+                .bind(row.discounts[0])
+                .bind(row.discounts[1])
+                .bind(row.discounts[2])
+                .bind(row.discounts[3])
+                .bind(&row.discount_data)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failure)?;
+    }
+    let written: Vec<i32> = write.iter().map(|&i| orders[i].0.id).collect();
+    let mut handed = 0usize;
+    if !mode.skip_products {
+        within(
+            timeout,
+            sqlx::query(SHADOW_LINES_DELETE.as_str())
+                .bind(&written)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failure)?;
+        // One row per line id, the later one's, where the first stood.
+        let mut kept: Vec<&LineRow> = Vec::new();
+        let mut at: HashMap<i64, usize> = HashMap::new();
+        for line in write.iter().flat_map(|&i| &orders[i].1) {
+            handed += 1;
+            match at.get(&line.id) {
+                Some(&slot) => kept[slot] = line,
+                None => {
+                    at.insert(line.id, kept.len());
+                    kept.push(line);
+                }
+            }
+        }
+        for line in kept {
+            within(
+                timeout,
+                sqlx::query(SHADOW_LINES_INSERT.as_str())
+                    .bind(line.id)
+                    .bind(line.order_id)
+                    .bind(line.product_id)
+                    .bind(&line.name)
+                    .bind(line.quantity)
+                    .bind(line.price_sold)
+                    .bind(line.discounts[0])
+                    .bind(line.discounts[1])
+                    .bind(line.discounts[2])
+                    .bind(line.discounts[3])
+                    .bind(line.discounts[4])
+                    .bind(line.discounts[5])
+                    .execute(&mut *tx),
+            )
+            .await
+            .map_err(failure)?;
+        }
+    }
+    let mut stamps = vec![(SHADOW_STATE, written.len())];
+    if !mode.skip_products {
+        stamps.push((SHADOW_LINES_STATE, handed));
+    }
+    for (state, rows) in stamps {
+        within(
+            timeout,
+            sqlx::query(watermark::MARK_OK_SQL)
+                .bind(state)
+                .bind(i64::try_from(rows).unwrap_or(i64::MAX))
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failure)?;
+    }
+    within(timeout, tx.commit()).await.map_err(failure)?;
+    Ok((written, skipped, deferred))
+}
+
+/// A Python int for the answer: a number when it fits, else its text.
+fn int_json(key: &Int) -> Value {
+    key.as_i64()
+        .map_or_else(|| Value::String(key.text().to_owned()), Value::from)
+}
+
+/// The whole batch: the plan, then one transaction, or, after a value
+/// Postgres refuses, one transaction per order.
+async fn write(
+    pool: &PgPool,
+    timeout: Duration,
+    payloads: &[Value],
+    mode: Mode,
+) -> Result<Value, String> {
+    let mut plan = plan(payloads, mode).map_err(|gap| gap.to_string())?;
+    let (mut written, mut skipped, mut deferred) = (Vec::new(), Vec::new(), 0);
+    let all: Vec<usize> = (0..plan.orders.len()).collect();
+    let mut groups: VecDeque<Vec<usize>> = VecDeque::new();
+    if !all.is_empty() {
+        groups.push_back(all.clone());
+    }
+    let mut one_by_one = false;
+    while let Some(group) = groups.pop_front() {
+        let orders: Vec<&(OrderRow, Vec<LineRow>)> =
+            group.iter().map(|&i| &plan.orders[i]).collect();
+        match write_group(pool, timeout, &orders, mode).await {
+            Ok((w, s, d)) => {
+                written.extend(w);
+                skipped.extend(s);
+                deferred += d;
+            }
+            Err(Failure::Data(why)) if !one_by_one => {
+                tracing::warn!(
+                    "orders: a batch of {} order(s) was refused ({why}); writing it order by order",
+                    all.len()
+                );
+                one_by_one = true;
+                groups = all.iter().map(|&i| vec![i]).collect();
+            }
+            Err(Failure::Data(why)) => {
+                let id = plan.orders[group[0]].0.id;
+                tracing::error!("orders: order {id} refused by Postgres: {why}");
+                plan.refusals
+                    .insert(Int::of_i128(i128::from(id)), POSTGRES_REFUSED.to_owned());
+            }
+            Err(Failure::Other(error)) => return Err(error),
+        }
+    }
+    let failed = plan.refusals.len() + plan.unidentified;
+    Ok(json!({
+        ANSWER_KEY: written.len() + skipped.len(),
+        "written": written,
+        "skipped_unchanged": skipped.len(),
+        "deferred_to_full_sync": deferred,
+        "failed": failed,
+        "unparseable": plan.unparsed.len() + plan.unidentified,
+        "refused": plan.refusals.keys().map(int_json).collect::<Vec<_>>(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the contract cannot say: the batch's rules, which only the
+    //! harness holds to Python's writer; restated here so `cargo test`
+    //! fails first.
+
+    use super::*;
+
+    fn order(id: Value) -> Value {
+        json!({
+            "id": id, "source_id": 4, "status_id": 1, "grand_total": 100.5,
+            "ordered_at": "2026-01-02T03:04:05+04:00",
+            "updated_at": "2026-01-02T03:04:05+04:00",
+            "products": [{ "name": "x", "quantity": 1, "price_sold": 100.5 }],
+        })
+    }
+
+    fn landed(payload: Value) -> (Header, Vec<Line>) {
+        match parse(&payload, true) {
+            Ok(Parse::Landed(header, lines)) => (*header, lines),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn what_raises_refuses_the_order_and_what_is_missing_drops_it() {
+        let parse_of = |payload: Value| parse(&payload, true);
+        assert_eq!(parse_of(json!("text")), Ok(Parse::Unparseable("payload")));
+        assert_eq!(parse_of(json!({ "id": 1 })), Ok(Parse::Dropped));
+        assert_eq!(
+            parse_of(json!({ "id": 1, "ordered_at": 20260101 })),
+            Ok(Parse::Unparseable("ordered_at"))
+        );
+        assert_eq!(
+            parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z", "products": null })),
+            Ok(Parse::Unparseable("products"))
+        );
+        assert_eq!(
+            parse_of(json!({ "id": 1, "products": [{ "price_sold": null }] })),
+            Ok(Parse::Unparseable("price_sold")),
+            "a raise refuses the order even without ordered_at"
+        );
+        assert_eq!(
+            parse_of(json!({ "id": "7", "ordered_at": "2026-01-01T00:00:00Z",
+                "products": [{ "name": "x" }] })),
+            Ok(Parse::Unparseable("id")),
+            "a text id times 1000 plus a position raises"
+        );
+        assert_eq!(
+            parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z", "buyer": 5 })),
+            Ok(Parse::Unparseable("buyer"))
+        );
+        assert_eq!(
+            parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z",
+                "buyer": { "phone": 380 } })),
+            Ok(Parse::Unparseable("buyer"))
+        );
+        assert_eq!(
+            parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z",
+                "status": "new" })),
+            Ok(Parse::Unparseable("status"))
+        );
+        assert_eq!(
+            parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z",
+                "grand_total": "1_0" })),
+            Err("float() of text with an underscore or outside ASCII")
+        );
+    }
+
+    #[test]
+    fn the_defaults_are_pythons() {
+        let (header, lines) = landed(json!({
+            "ordered_at": "2026-01-02T03:04:05Z",
+            "status": { "id": 5, "status_group_id": "2" },
+            "buyer": { "name": "no id" },
+            "manager": { "id": 3 },
+            "promocode": "",
+            "products": [{ "offer": { "sku": "A" } }],
+        }));
+        assert_eq!(header.id, json!(0));
+        assert_eq!(header.status_id, json!(5));
+        assert_eq!(
+            header.status_group_id.map(|g| g.text().to_owned()),
+            Some("2".to_owned())
+        );
+        assert_eq!(header.buyer_id, json!(0));
+        assert_eq!(header.manager_id, json!(3));
+        assert_eq!(header.promocode, Value::Null);
+        assert_eq!(header.grand_total, 0.0);
+        assert_eq!(lines[0].name, json!(UNKNOWN_NAME));
+        assert_eq!(lines[0].quantity.text(), "1");
+        assert_eq!(lines[0].product_id, json!(0));
+        assert_eq!(lines[0].id, LineId::Int(0));
+    }
+
+    #[test]
+    fn the_judgement_is_pythons() {
+        let refused = |payload: Value| judge(&landed(payload).0).unwrap_err();
+        let base = |extra: Value| {
+            let mut payload = order(json!(1));
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            payload
+        };
+        assert_eq!(
+            refused(base(json!({ "source_id": null }))),
+            Judged::Refused(Field::SourceId, Reason::Null)
+        );
+        assert_eq!(
+            refused(base(json!({ "id": 1.0 }))),
+            Judged::Refused(Field::Id, Reason::NotInteger)
+        );
+        assert_eq!(
+            refused(base(json!({ "buyer": { "id": true } }))),
+            Judged::Refused(Field::BuyerId, Reason::NotInteger)
+        );
+        assert_eq!(
+            refused(base(json!({ "grand_total": 1e10 }))),
+            Judged::Refused(Field::GrandTotal, Reason::TooLarge)
+        );
+        assert_eq!(
+            refused(base(json!({ "grand_total": "nan" }))),
+            Judged::Refused(Field::GrandTotal, Reason::NotFinite)
+        );
+        assert_eq!(
+            refused(base(json!({ "promocode": "a\u{0}" }))),
+            Judged::Refused(Field::Promocode, Reason::Nul)
+        );
+        assert_eq!(
+            refused(base(json!({ "updated_at": "2026-01-02T03:04:05" }))),
+            Judged::Gap("a timestamp with no offset")
+        );
+        let minus_zero: Value = serde_json::from_str("-0").unwrap();
+        assert_eq!(
+            refused(base(json!({ "source_id": minus_zero }))),
+            Judged::Gap("-0 where an integer is judged")
+        );
+        let row = judge(&landed(base(json!({ "grand_total": 2.675 }))).0).unwrap();
+        assert_eq!(
+            row.grand_total.to_string(),
+            "2.68",
+            "the shortest text, to the cent"
+        );
+    }
+
+    #[test]
+    fn a_batch_keeps_the_last_copy_where_the_first_stood_with_every_copys_lines() {
+        let mut first = order(json!(7));
+        first["products"] = json!([
+            { "name": "a", "quantity": 1, "price_sold": 1 },
+            { "name": "b", "quantity": 1, "price_sold": 1 },
+        ]);
+        let mut second = order(json!(7));
+        second["grand_total"] = json!(5);
+        second["products"] = json!([{ "name": "c", "quantity": 2, "price_sold": 2 }]);
+        let plan = plan(&[first, order(json!(3)), second], Mode::default()).unwrap();
+        let ids: Vec<i32> = plan.orders.iter().map(|(row, _)| row.id).collect();
+        assert_eq!(ids, [7, 3]);
+        assert_eq!(plan.orders[0].0.grand_total.to_string(), "5.00");
+        let names: Vec<&str> = plan.orders[0].1.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"], "the writer keeps one per id later");
+    }
+
+    #[test]
+    fn a_refused_id_is_refused_in_every_copy_and_a_bad_line_refuses_its_order() {
+        let mut bad = order(json!(7));
+        bad["products"] = json!(null);
+        let mut nameless = order(json!(8));
+        nameless["products"] = json!([{ "name": null, "quantity": 1, "price_sold": 1 }]);
+        let mut float_copy = order(json!(9.0));
+        float_copy["products"] = json!([{ "name": "x", "quantity": 1, "price_sold": 1 }]);
+        let plan = plan(
+            &[order(json!(7)), bad, nameless, order(json!(9)), float_copy],
+            Mode::default(),
+        )
+        .unwrap();
+        assert!(plan.orders.is_empty(), "{:?}", plan.orders);
+        let refused: Vec<&str> = plan.refusals.keys().map(Int::text).collect();
+        assert_eq!(refused, ["7", "8", "9"]);
+        assert_eq!(plan.unparsed.len(), 1);
+    }
+
+    #[test]
+    fn expenses_python_cannot_walk_refuse_the_order() {
+        let mut listed = order(json!(5));
+        listed["expenses"] = json!([{ "id": 1 }, "x"]);
+        let mut empty = order(json!(6));
+        empty["expenses"] = json!({});
+        let mut text = order(json!(7));
+        text["expenses"] = json!("x");
+        let plan = plan(&[listed, empty, text], Mode::default()).unwrap();
+        let ids: Vec<i32> = plan.orders.iter().map(|(row, _)| row.id).collect();
+        assert_eq!(ids, [6]);
+        assert_eq!(plan.unparsed.len(), 2);
+    }
+
+    #[test]
+    fn the_decision_is_pythons() {
+        let at = |text: &str| Some(iso::fromisoformat(text).unwrap().instant().unwrap());
+        let row = |id, updated: Option<NaiveDateTime>| OrderRow {
+            id,
+            source_id: 1,
+            status_id: 1,
+            status_group_id: None,
+            grand_total: Decimal::ZERO,
+            ordered_at: updated,
+            created_at: None,
+            updated_at: updated,
+            buyer_id: None,
+            manager_id: None,
+            manager_comment: None,
+            promocode: None,
+            discounts: [None; 4],
+            discount_data: None,
+        };
+        let noon = at("2026-01-01T12:00:00+00:00");
+        let later = at("2026-01-01T13:00:00+00:00");
+        let rows = [
+            row(1, noon),
+            row(2, later),
+            row(3, None),
+            row(4, noon),
+            row(5, noon),
+        ];
+        let refs: Vec<&OrderRow> = rows.iter().collect();
+        let stored: HashMap<i32, Option<NaiveDateTime>> =
+            [(1, noon), (2, noon), (3, noon), (4, None)]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            decide(&refs, &stored, Mode::default()),
+            (vec![1, 3, 4], vec![1, 3], 0)
+        );
+        let forced = Mode {
+            force_update: true,
+            skip_products: false,
+        };
+        assert_eq!(
+            decide(&refs, &stored, forced),
+            (vec![0, 1, 3, 4], vec![3], 0)
+        );
+        let refresh = Mode {
+            force_update: true,
+            skip_products: true,
+        };
+        assert_eq!(decide(&refs, &stored, refresh), (vec![0, 1, 3], vec![3], 1));
+    }
+
+    #[test]
+    fn the_statements_name_the_tables_they_are_given() {
+        let upsert = upsert_sql(SHADOW_TABLE);
+        assert!(upsert.starts_with("\nINSERT INTO bronze.orders_rust\n"));
+        assert!(
+            upsert
+                .contains("COALESCE(EXCLUDED.manager_comment, bronze.orders_rust.manager_comment)")
+        );
+        assert!(
+            lines_insert_sql(SHADOW_LINES)
+                .starts_with("\nINSERT INTO bronze.order_products_rust\n")
+        );
+        assert!(lines_delete_sql(SHADOW_LINES).contains(SHADOW_LINES));
+        assert!(stored_sql(SHADOW_TABLE).contains(SHADOW_TABLE));
+    }
+}
