@@ -46,6 +46,7 @@ K2_HARNESSES = {
     "categories.rs": "tests.integration.test_rust_k2_categories",
     "expense_types.rs": "tests.integration.test_rust_k2_expense_types",
     "managers.rs": "tests.integration.test_rust_k2_managers",
+    "offers.rs": "tests.integration.test_rust_k2_offers",
     "products.rs": "tests.integration.test_rust_k2_products",
 }
 
@@ -90,6 +91,7 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
         "GRANT SELECT, INSERT, UPDATE ON bronze.categories_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.expense_types_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.managers_rust TO ks_rust_worker",
+        "GRANT SELECT, INSERT, UPDATE ON bronze.offers_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.products_rust TO ks_rust_worker",
         # The baseline is only ever inserted: ON CONFLICT DO NOTHING.
         "GRANT SELECT, INSERT ON app.manager_classifications_rust TO ks_rust_worker",
