@@ -7,7 +7,7 @@ search performance.
 """
 import asyncio
 import math
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Any
 from datetime import datetime, date
 
 import meilisearch
@@ -411,32 +411,6 @@ class MeiliClient:
         except Exception as e:
             logger.error(f"Failed to index products: {e}")
             return 0
-
-    async def get_stats(self) -> Dict[str, Any]:
-        """Get index statistics."""
-        try:
-            loop = asyncio.get_event_loop()
-            stats = {}
-
-            for index_name in ["buyers", "orders", "products"]:
-                try:
-                    index = self.client.index(index_name)
-                    index_stats = await loop.run_in_executor(
-                        None,
-                        lambda i=index: i.get_stats()
-                    )
-                    stats[index_name] = {
-                        "documents": index_stats.get("numberOfDocuments", 0),
-                        "is_indexing": index_stats.get("isIndexing", False)
-                    }
-                except Exception:
-                    stats[index_name] = {"documents": 0, "is_indexing": False}
-
-            return stats
-
-        except Exception as e:
-            logger.warning(f"Failed to get Meilisearch stats: {e}")
-            return {}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
