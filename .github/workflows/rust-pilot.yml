@@ -17,7 +17,7 @@
 # worker's on one Postgres and one ClickHouse, tolerance zero, and the nightly
 # judge of the worker's shadow on what they shipped. `k2` is the second's
 # tables, one at a time: chain 6a's expense-type dictionary, chain 5's
-# managers and chain 6's category tree, written by Python and by the worker
+# managers, chain 6's category tree and its products, written by Python and by the worker
 # from the same bytes on one Postgres, tolerance zero.
 #
 # WHAT THIS DOES NOT DO
@@ -426,7 +426,7 @@ jobs:
   # К2 (the plan, revision 4): each ported landing table written by Python and
   # by the Rust worker from the same bytes, on one Postgres, compared with
   # tolerance zero: chain 6a's dictionary, chain 5's managers with their
-  # baseline classifications, and chain 6's category tree.
+  # baseline classifications, and chain 6's category tree and products.
   # rust/harness/k2.sh in CI's shape. The worker is
   # the binary of Dockerfile.rust's `worker` stage and writes its shadows as
   # its own login, made from deploy/rust/ks_rust_worker.sql; each harness
@@ -498,8 +498,10 @@ jobs:
           export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
           pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k2_expense_types.py \
             tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py \
+            tests/integration/test_rust_k2_products.py \
             tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py \
-            tests/unit/test_rust_k2_categories_contract.py | tee k2.out
+            tests/unit/test_rust_k2_categories_contract.py \
+            tests/unit/test_rust_k2_products_contract.py | tee k2.out
           if grep -qE "[0-9]+ skipped" k2.out; then
             echo "::error::the K2 harness skipped instead of comparing"
             exit 1

@@ -6,6 +6,7 @@
 //! ks-worker expense-types --payloads FILE
 //! ks-worker managers --payloads FILE
 //! ks-worker categories --payloads FILE
+//! ks-worker products --payloads FILE
 //! ks-worker run
 //! ```
 //!
@@ -23,7 +24,9 @@
 //! `{"managers": n}` or `{"managers_error": …}`. `categories` is the third
 //! (`ks_worker::landing::categories`): the tree the full sync hands to
 //! `upsert_categories`, into the shadow beside chain 6's categories,
-//! `{"categories": n}` or `{"categories_error": …}`.
+//! `{"categories": n}` or `{"categories_error": …}`. `products` is the
+//! fourth (`ks_worker::landing::products`), the catalogue the hourly step
+//! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`.
 //!
 //! `ch-sync` is one run, its answer on stdout: Python's keys
 //! (`_run_ch_sync`'s result) when it ran, exit 1 when either half failed; or
@@ -55,7 +58,7 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
-use ks_worker::landing::{categories, expense_types, managers};
+use ks_worker::landing::{categories, expense_types, managers, products};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -64,6 +67,7 @@ const USAGE: &str = "usage:
   ks-worker expense-types --payloads FILE
   ks-worker managers --payloads FILE
   ks-worker categories --payloads FILE
+  ks-worker products --payloads FILE
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -231,6 +235,7 @@ enum Landing {
     ExpenseTypes,
     Managers,
     Categories,
+    Products,
 }
 
 impl Landing {
@@ -239,6 +244,7 @@ impl Landing {
             Landing::ExpenseTypes => "expense-types",
             Landing::Managers => "managers",
             Landing::Categories => "categories",
+            Landing::Products => "products",
         }
     }
 
@@ -248,6 +254,7 @@ impl Landing {
             Landing::ExpenseTypes => "expense-type",
             Landing::Managers => "manager",
             Landing::Categories => "category",
+            Landing::Products => "product",
         }
     }
 
@@ -256,6 +263,7 @@ impl Landing {
             Landing::ExpenseTypes => expense_types::ERROR_KEY,
             Landing::Managers => managers::ERROR_KEY,
             Landing::Categories => categories::ERROR_KEY,
+            Landing::Products => products::ERROR_KEY,
         }
     }
 
@@ -264,6 +272,7 @@ impl Landing {
             Landing::ExpenseTypes => expense_types::ship_shadow(pool, timeout, payloads).await,
             Landing::Managers => managers::ship_shadow(pool, timeout, payloads).await,
             Landing::Categories => categories::ship_shadow(pool, timeout, payloads).await,
+            Landing::Products => products::ship_shadow(pool, timeout, payloads).await,
         }
     }
 
@@ -272,6 +281,7 @@ impl Landing {
             Landing::ExpenseTypes => expense_types::refused(pool, timeout, why).await,
             Landing::Managers => managers::refused(pool, timeout, why).await,
             Landing::Categories => categories::refused(pool, timeout, why).await,
+            Landing::Products => products::refused(pool, timeout, why).await,
         }
     }
 }
@@ -436,6 +446,7 @@ async fn main() -> ExitCode {
         Some("expense-types") => landing_once(Landing::ExpenseTypes, &args[1..]).await,
         Some("managers") => landing_once(Landing::Managers, &args[1..]).await,
         Some("categories") => landing_once(Landing::Categories, &args[1..]).await,
+        Some("products") => landing_once(Landing::Products, &args[1..]).await,
         Some("run") => run().await,
         _ => {
             eprintln!("{USAGE}");

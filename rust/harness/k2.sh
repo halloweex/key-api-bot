@@ -4,7 +4,7 @@
 # throwaway Postgres 17.2, compared with tolerance zero by its
 # tests/integration/test_rust_k2_*.py: chain 6a's expense-type dictionary,
 # chain 5's managers with their baseline classifications, and chain 6's
-# category tree. The contracts' Python halves run beside them.
+# category tree and products. The contracts' Python halves run beside them.
 #
 #   rust/harness/k2.sh                          build, run, tear down
 #   KEEP=1 rust/harness/k2.sh                   leave the store running
@@ -79,4 +79,4 @@ docker run --rm --init --network "$net" -e TZ=UTC \
     -e KS_K2_WORKER_PG_DSN="postgresql://ks_rust_worker:$secret@$pg:5432/ks" \
     -e KS_RUST_WORKER_BIN=/rust/ks-worker \
     -v "$root:/app" -v "$out/bin:/rust:ro" -w /app "$PY_IMAGE" \
-    sh -c "python -m pytest -v -p no:cacheprovider ${K2_TESTS:-tests/integration/test_rust_k2_expense_types.py tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py tests/unit/test_rust_k2_categories_contract.py}"
+    sh -c "python -m pytest -v -p no:cacheprovider ${K2_TESTS:-tests/integration/test_rust_k2_expense_types.py tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py tests/integration/test_rust_k2_products.py tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py tests/unit/test_rust_k2_categories_contract.py tests/unit/test_rust_k2_products_contract.py}"
