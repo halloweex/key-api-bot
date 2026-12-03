@@ -4,9 +4,10 @@ The dashboard's access layer in Rust — the session cookie, roles, tabs and
 the rate limit in front of every route — and one endpoint behind it,
 `GET /api/revenue/trend` on its Gold branch, each answering exactly as the
 Python app does over the same Postgres. It exists to measure what a port
-costs and what it buys. **It answers no one.** `docker-compose.yml` can run it
-(service `rust-api`, profile `rust`), and nginx sends it nothing until
-`nginx/rust/routes.conf` names a route — see "Switching a route" below. It
+costs and what it buys. **It answers one route.** `docker-compose.yml` runs it
+(service `rust-api`, profile `rust`), and nginx sends it what
+`nginx/rust/routes.conf` names: `GET /api/revenue/trend` alone, since the
+owner's yes of 2026-12-02 — see "Switching a route" below. It
 checks sessions as the app does, and it is still a pilot nobody has reviewed
 for exposure; it listens on `127.0.0.1:8090` unless `KS_PILOT_LISTEN` says
 otherwise.
@@ -184,7 +185,8 @@ Everything a route needs to move is already in place and routes nothing:
   `ks_rust_api` (below), publishes no port, and its healthcheck (`ks-api healthcheck`)
   asks `/readyz`: Postgres answers that role and the schema is at the
   contract's revision. An image older than the schema shows up unhealthy.
-- **The switch.** `nginx/rust/routes.conf`, mounted as a directory and empty.
+- **The switch.** `nginx/rust/routes.conf`, mounted as a directory; it names the
+  trend alone (the owner's yes, 2026-12-02).
   One line per route switches it —
   `location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }` —
   and deleting the line takes it back.

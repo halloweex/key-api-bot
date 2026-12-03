@@ -4,7 +4,8 @@ What these hold is the promise that makes merging the switch safe: until
 nginx/rust/routes.conf names a location, nothing anybody is answered changes.
 The service starts in a profile the Python deploy never names, nginx reaches it
 by a name resolved per request, so nginx starts with or without it, and the
-include that would route to it is empty. When a route is listed, the pilot
+include that routes to it names the trend alone, switched on the owner's yes
+(the Rust plan, revision 3, step 5). When a route is listed, the pilot
 reads as `ks_rust_api`, answers from an image built without the test clock,
 and is handed back to web on exactly two codes.
 
@@ -68,11 +69,14 @@ def _python_deploy_script() -> str:
     return step["with"]["script"]
 
 
-class TestNothingIsSwitchedByDefault:
-    def test_routes_conf_names_no_route(self):
+class TestOnlyTheTrendIsSwitched:
+    def test_routes_conf_names_the_trend_alone(self):
         """The one promise the rest depends on: as merged, this file routes
-        nothing, so every request still goes to web through nginx.conf."""
-        assert _directives(ROUTES) == "", _directives(ROUTES)
+        the trend's exact location and nothing else, so every other request
+        still goes to web through nginx.conf. A second route is a second yes."""
+        assert _directives(ROUTES) == (
+            "location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }"
+        ), _directives(ROUTES)
 
     def test_the_line_it_documents_is_the_one_proxy_conf_serves(self):
         """The commented example is what an operator copies when switching."""
