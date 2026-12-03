@@ -416,6 +416,28 @@ instead of the error page. Recreated by hand with `--no-deps`, nginx takes up
 to Docker's 10 s stop timeout while the old one waits out its connections (12
 s that afternoon).
 
+### Other sites on this host
+
+nginx holds 80 and 443 for the whole host. Another app on the host that needs
+those ports brings its own server blocks in a folder of its own, under
+`/opt/nginx-sites/<app>/` on the host. That folder is mounted read-only at
+`/etc/nginx/sites` and included by `include /etc/nginx/sites/*/*.conf;` at the
+end of `http`.
+
+- **Not in this repository.** Those files are not this project's. Each app's
+  own installer writes its folder, certificates included, and reloads nginx.
+  No deploy here writes there, and nothing here depends on what is there.
+- **Separate by name.** nginx routes by name, so nothing addressed to
+  ksanalytics.duckdns.org reaches those servers.
+- **Never a subdomain of ksanalytics.duckdns.org.** A subdomain would be the
+  same site as the dashboard, whose session cookie is Lax.
+- **Checked by every `nginx -t`.** A broken file there fails a deploy at
+  `-t`, and nginx goes on serving what it has. It also turns the healthcheck
+  unhealthy until its app fixes it.
+
+`tests/unit/test_nginx_config_reaches_nginx.py` pins the mount and the include.
+Adding the mount recreated nginx once, in its own deploy.
+
 ### Before any rollback to an image from before step 14
 
 Every image built before S14-00 routes by the latch, the flags and the

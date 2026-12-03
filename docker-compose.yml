@@ -497,6 +497,11 @@ services:
       # The /api request log (nginx.conf, `ks_api`), on the host so it outlives
       # this container. Its bound is the `api-log` service below.
       - /var/log/ks-api:/var/log/ks-api
+      # The host's other sites (.claude/CLAUDE.md, "Other sites on this
+      # host"): every other app on this host that needs 80 or 443 keeps its own
+      # folder under /opt/nginx-sites, written by that app's own installer and
+      # never by a deploy of this project. Read-only: nginx only reads them.
+      - /opt/nginx-sites:/etc/nginx/sites:ro
     depends_on:
       web:
         condition: service_healthy

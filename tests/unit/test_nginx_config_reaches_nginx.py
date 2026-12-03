@@ -41,6 +41,13 @@ ENTRY_SOURCE = "./nginx/entry.conf"
 NGINX_MAIN = "/etc/nginx/nginx.conf"
 # Where the directory mount puts nginx/.
 CONFIG_DIR = "/etc/nginx/ks"
+# The host's other sites: one folder per app under /opt/nginx-sites on the host,
+# written by that app's own installer and never by a deploy of this project.
+# nginx reads them by this one glob. The include graph stops there: none of
+# those files is in the checkout, and none of them is this project's to check.
+SITES_SOURCE = "/opt/nginx-sites"
+SITES_DIR = "/etc/nginx/sites"
+SITES_INCLUDE = f"{SITES_DIR}/*/*.conf"
 # nginx's own proxy_read_timeout and proxy_send_timeout where none is set.
 NGINX_DEFAULT_TIMEOUT_S = 60
 
@@ -190,6 +197,8 @@ def _read_by_nginx() -> Dict[str, Path]:
             if d.name == "include":
                 (arg,) = d.args
                 arg = _unquote(arg)
+                if arg == SITES_INCLUDE:
+                    continue  # the host's other sites: not this checkout's (SITES_DIR)
                 assert not set(arg) & set("*?["), (
                     f"{host.name} includes {arg}, a glob; teach this test to follow it")
                 todo.append(arg)
@@ -247,6 +256,25 @@ def test_every_file_nginx_reads_comes_through_a_directory():
         "nginx/rust/server.conf",
         "nginx/rust/routes.conf",
     } <= reached, sorted(reached)
+
+
+def test_the_hosts_other_sites_come_from_their_own_folders():
+    """Another app on this host that needs 80 or 443 brings its own folder
+    under /opt/nginx-sites. nginx may only read it. It is included beside the
+    dashboard's server, never inside it. And that one glob is the only place
+    nginx reads a file that no deploy of this project writes."""
+    volumes = NGINX_SERVICE["volumes"]
+    assert f"{SITES_SOURCE}:{SITES_DIR}:ro" in volumes, volumes
+    main = _conf(_resolve(f"{CONFIG_DIR}/nginx.conf")[1])
+    (http,) = [d for d in main if d.name == "http"]
+    beside = [d.args for d in http.block or [] if d.name == "include"]
+    assert [SITES_INCLUDE] in beside, beside
+    servers = [d for d in http.block or [] if d.name == "server"]
+    inside = [d.args for s in servers for d in _walk(s.block or []) if d.name == "include"]
+    assert [SITES_INCLUDE] not in inside, inside
+    host_mounts = [m.target for m in _bind_mounts("nginx", NGINX_SERVICE)
+                   if not m.from_checkout and m.target.startswith("/etc/nginx")]
+    assert host_mounts == [SITES_DIR], host_mounts
 
 
 def test_the_error_page_comes_through_the_directory_and_nothing_else_does():
