@@ -416,6 +416,27 @@ instead of the error page. Recreated by hand with `--no-deps`, nginx takes up
 to Docker's 10 s stop timeout while the old one waits out its connections (12
 s that afternoon).
 
+### The other site this nginx serves: the owner's Garmin connector
+
+`nginx/garmin.conf` gives this nginx one more name, for a service that is not
+part of this project: garmin-mcp.service, a Python process on the host outside
+Docker (`/opt/garmin-mcp`), which serves the owner's own Garmin data read-only
+to claude.ai as a custom connector. claude.ai reaches connectors only on 443,
+and 443 is this nginx's. nginx routes by name, so nothing addressed to
+ksanalytics.duckdns.org reaches that file's servers, and nothing in it touches
+the dashboard's.
+
+Three rules hold it (`tests/unit/test_garmin_connector_vhost.py`):
+
+- Its name is never a subdomain of ksanalytics.duckdns.org. A subdomain would
+  be the same site as the dashboard, whose session cookie is Lax.
+- It proxies to an address, `172.17.0.1:9443` (the host on Docker's default
+  bridge), never a name that could fail the load.
+- It does not serve the connector's own dashboard, whose link carries a key.
+
+Its certificate is this site's lineage, expanded to name it. The standalone
+renewal therefore still stops nginx once.
+
 ### Before any rollback to an image from before step 14
 
 Every image built before S14-00 routes by the latch, the flags and the
