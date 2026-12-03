@@ -2051,7 +2051,7 @@ whole reason the group is read from the source now.
 | `dq_mirror_landing` | 07:30 | Postgres alone and ClickHouse against it, tolerance zero: the UTM verdicts' completeness, Gold's two grains, the order-version archive's liveness, the buyers' completeness, ClickHouse's Silver round trip and Gold, its archive. Reconciliation A against DuckDB went in step 14's S14-12 |
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
 | `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
-| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's shadow of `ch_sync` (`*_rust` tables) against Postgres and against Python's copy, tolerance zero; the first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has. Stands down unless `KS_WORKER_SHADOW` lists `ch_sync`; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
+| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
 | `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
@@ -2111,6 +2111,15 @@ to a Rust worker on its own, and no job runs in two processes at once.
   off — no switch read, no lease — and must never be used while a job is
   switched to Rust. So must a rollback of web to an image from before K0:
   switch every job back to `python` first.
+- **`ch_sync` is the Rust worker's since 2026-12-02 21:34 UTC**
+  (`executor:ch_sync` = `rust`; the way back is `… set ch_sync python`,
+  and Python's next hourly tick ships). The worker ships `silver.orders`,
+  `gold.daily_revenue` and `history.order_versions` at :47 past every hour.
+  `dq_mirror_landing`'s ClickHouse comparison still ships a copy of its own
+  at 07:30 before it compares, so it judges Python's derivation and never
+  the worker's. The worker's copy is judged at night by
+  `rust_shadow_check`, which reads the live copy against Postgres whenever
+  the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest

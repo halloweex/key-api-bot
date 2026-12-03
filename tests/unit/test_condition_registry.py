@@ -86,6 +86,12 @@ def collect_static_check_names() -> set:
     from core import rust_trend_shadow
 
     names |= set(rust_trend_shadow.CONDITIONS)
+    # The night's judge of the Rust worker's ClickHouse copy, the same way:
+    # each copy's findings carry the names its `Side` holds
+    # (tests/unit/test_rust_shadow_check.py holds that).
+    from core import ch_rust_shadow
+
+    names |= set(ch_rust_shadow.CONDITIONS)
     return names
 
 
