@@ -22,9 +22,11 @@
 --
 -- WHAT IT HOLDS, AND WHY THAT AND NOTHING ELSE
 --
--- * SELECT on the six tables the pilot reads, by name: the trend's Gold and
---   stored forecast, the three tables the session check reads, and the schema
---   stamp every read asks first. `ks_readonly` reads every table in four
+-- * SELECT on the nine tables the pilot reads, by name: the trend's Gold and
+--   stored forecast; under a header filter Silver's orders, its order lines
+--   (a view, read with its owner's rights) and the category tree; the three
+--   tables the session check reads, and the schema stamp every read asks
+--   first. `ks_readonly` reads every table in four
 --   schemas, the customers' phone numbers among them; a pilot nobody has
 --   reviewed for exposure has no reason to. A table the pilot starts reading
 --   is a line here, or its harness fails on a missing grant;
@@ -36,8 +38,10 @@
 --   hands that request to the Python app (`handover::stopped_by_own_limit`):
 --   its own pool waits 2.5 s for a connection (`KS_PILOT_POOL_WAIT`), so one
 --   slow minute of Postgres costs the pilot its answers and nobody theirs.
---   The trend's statements take milliseconds; three seconds is two orders of
---   magnitude above the slowest.
+--   The trend's Gold statements take milliseconds. A header filter's Silver
+--   statement scans the order lines of its window, and one that ran past
+--   three seconds would be handed over too, never answered wrong; the
+--   shadow (core/rust_trend_shadow.py) would name it, branch `timeout`.
 -- * Read-only by default, no temp tables, five connections: the pool holds
 --   three (`KS_PG_POOL_MAX` in docker-compose.yml), and two spare cover a
 --   reconnect while an old connection is still closing.
@@ -73,13 +77,16 @@ ALTER ROLE ks_rust_api SET default_transaction_read_only = on;
 
 GRANT CONNECT ON DATABASE ks TO ks_rust_api;
 
-GRANT USAGE ON SCHEMA app, gold, meta TO ks_rust_api;
+GRANT USAGE ON SCHEMA app, bronze, gold, meta, silver TO ks_rust_api;
 
 GRANT SELECT ON
     app.authorized_users,
     app.dashboard_users,
     app.revenue_predictions,
     app.role_permissions,
+    bronze.categories,
     gold.daily_revenue,
-    meta.alembic_version
+    meta.alembic_version,
+    silver.order_lines,
+    silver.orders
 TO ks_rust_api;

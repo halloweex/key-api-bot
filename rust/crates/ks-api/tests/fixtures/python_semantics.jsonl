@@ -1,4 +1,4 @@
-{"kind": "made_by", "python": "3.14.7", "unicode": "16.0.0"}
+{"kind": "made_by", "python": "3.14.10", "unicode": "16.0.0"}
 {"kind": "round", "x": "41c7885a3e1ae148", "r2": "41c7885a3e1ae148", "r1": "41c7885a3e19999a"}
 {"kind": "round", "x": "41bfb21fc0c28f5c", "r2": "41bfb21fc0c28f5c", "r1": "41bfb21fc0cccccd"}
 {"kind": "round", "x": "41ca008875c66666", "r2": "41ca008875c66666", "r1": "41ca008875c00000"}
@@ -2923,3 +2923,1554 @@
 {"kind": "bool", "s": "YES", "ok": true}
 {"kind": "bool", "s": "Off", "ok": false}
 {"kind": "bool", "s": "fAlSe", "ok": false}
+{"kind": "brand", "s": "BrandA", "ok": "BrandA", "error": null, "unknown": false}
+{"kind": "brand", "s": "brand a", "ok": "brand a", "error": null, "unknown": false}
+{"kind": "brand", "s": "  BrandA  ", "ok": "BrandA", "error": null, "unknown": false}
+{"kind": "brand", "s": "O'Brand & Co.", "ok": "O'Brand & Co.", "error": null, "unknown": false}
+{"kind": "brand", "s": "Dr.Jart+", "ok": null, "error": "brand: Contains invalid characters (got: 'Dr.Jart+')", "unknown": null}
+{"kind": "brand", "s": "A-B,C(D)", "ok": "A-B,C(D)", "error": null, "unknown": false}
+{"kind": "brand", "s": "Unknown", "ok": "Unknown", "error": null, "unknown": true}
+{"kind": "brand", "s": "unknown", "ok": "unknown", "error": null, "unknown": true}
+{"kind": "brand", "s": " UNKNOWN ", "ok": "UNKNOWN", "error": null, "unknown": true}
+{"kind": "brand", "s": "UnKnown", "ok": "UnKnown", "error": null, "unknown": true}
+{"kind": "brand", "s": "unKnown ", "ok": "unKnown", "error": null, "unknown": true}
+{"kind": "brand", "s": "Unknown.", "ok": "Unknown.", "error": null, "unknown": false}
+{"kind": "brand", "s": "UnknownX", "ok": "UnknownX", "error": null, "unknown": false}
+{"kind": "brand", "s": "Бренд", "ok": "Бренд", "error": null, "unknown": false}
+{"kind": "brand", "s": "한국", "ok": "한국", "error": null, "unknown": false}
+{"kind": "brand", "s": "株式", "ok": "株式", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⓐbc", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐbc')", "unknown": null}
+{"kind": "brand", "s": "á", "ok": null, "error": "brand: Contains invalid characters (got: 'á')", "unknown": null}
+{"kind": "brand", "s": "क्", "ok": null, "error": "brand: Contains invalid characters (got: 'क्')", "unknown": null}
+{"kind": "brand", "s": "สิ", "ok": null, "error": "brand: Contains invalid characters (got: 'สิ')", "unknown": null}
+{"kind": "brand", "s": "x y", "ok": "x y", "error": null, "unknown": false}
+{"kind": "brand", "s": "\u001cBrand\u001c", "ok": "Brand", "error": null, "unknown": false}
+{"kind": "brand", "s": "　Brand　", "ok": "Brand", "error": null, "unknown": false}
+{"kind": "brand", "s": "_", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "__init__", "ok": "__init__", "error": null, "unknown": false}
+{"kind": "brand", "s": "1st", "ok": "1st", "error": null, "unknown": false}
+{"kind": "brand", "s": "²", "ok": "²", "error": null, "unknown": false}
+{"kind": "brand", "s": "½", "ok": "½", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻ", "ok": "Ⅻ", "error": null, "unknown": false}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "Brand™", "ok": null, "error": "brand: Contains invalid characters (got: 'Brand™')", "unknown": null}
+{"kind": "brand", "s": "emoji 🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'emoji 🙂')", "unknown": null}
+{"kind": "brand", "s": "a\tb", "ok": "a\tb", "error": null, "unknown": false}
+{"kind": "brand", "s": "a\nb", "ok": "a\nb", "error": null, "unknown": false}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "ok": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "error": null, "unknown": false}
+{"kind": "brand", "s": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "ok": null, "error": "brand: Cannot exceed 255 characters (got: '256 characters')", "unknown": null}
+{"kind": "brand", "s": " xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ", "ok": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "error": null, "unknown": false}
+{"kind": "brand", "s": "", "ok": null, "error": null, "unknown": null}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "ǅ", "ok": "ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß", "ok": "ß", "error": null, "unknown": false}
+{"kind": "brand", "s": "ﬁ", "ok": "ﬁ", "error": null, "unknown": false}
+{"kind": "brand", "s": "İ", "ok": "İ", "error": null, "unknown": false}
+{"kind": "brand", "s": "אְ", "ok": null, "error": "brand: Contains invalid characters (got: 'אְ')", "unknown": null}
+{"kind": "brand", "s": "مً", "ok": null, "error": "brand: Contains invalid characters (got: 'مً')", "unknown": null}
+{"kind": "brand", "s": "ѣ", "ok": "ѣ", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀", "ok": "𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰", "ok": null, "error": "brand: Contains invalid characters (got: '🄰')", "unknown": null}
+{"kind": "brand", "s": "ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ')", "unknown": null}
+{"kind": "brand", "s": "Unknowń", "ok": null, "error": "brand: Contains invalid characters (got: 'Unknowń')", "unknown": null}
+{"kind": "brand", "s": "N( 𐐀  ®ि", "ok": null, "error": "brand: Contains invalid characters (got: 'N(\\u2028𐐀  ®ि')", "unknown": null}
+{"kind": "brand", "s": "nЁ((", "ok": "nЁ((", "error": null, "unknown": false}
+{"kind": "brand", "s": "k(_N", "ok": "k(_N", "error": null, "unknown": false}
+{"kind": "brand", "s": "½ͅ,", "ok": null, "error": "brand: Contains invalid characters (got: '½ͅ,')", "unknown": null}
+{"kind": "brand", "s": "O🙂Z", "ok": null, "error": "brand: Contains invalid characters (got: 'O🙂Z')", "unknown": null}
+{"kind": "brand", "s": "k한Д株ж국WZ", "ok": "k한Д株ж국WZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "株®W", "ok": null, "error": "brand: Contains invalid characters (got: '株®W')", "unknown": null}
+{"kind": "brand", "s": "ְǅДǅO", "ok": null, "error": "brand: Contains invalid characters (got: 'ְǅДǅO')", "unknown": null}
+{"kind": "brand", "s": "'WwZ'..국½", "ok": "'WwZ'..국½", "error": null, "unknown": false}
+{"kind": "brand", "s": "(UUU.ͅ국", "ok": null, "error": "brand: Contains invalid characters (got: '(UUU.ͅ국')", "unknown": null}
+{"kind": "brand", "s": " ('  Ё", "ok": "('  Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "O®Kिًǅ0K", "ok": null, "error": "brand: Contains invalid characters (got: 'O®Kिًǅ0K')", "unknown": null}
+{"kind": "brand", "s": "O　-N", "ok": "O　-N", "error": null, "unknown": false}
+{"kind": "brand", "s": "9-®.ͅ\u001c국Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: '9-®.ͅ\\x1c국Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ®", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻ®')", "unknown": null}
+{"kind": "brand", "s": ")жДK ً", "ok": null, "error": "brand: Contains invalid characters (got: ')жДK\\u2028ً')", "unknown": null}
+{"kind": "brand", "s": "K", "ok": "K", "error": null, "unknown": false}
+{"kind": "brand", "s": "½'ß.́a,U", "ok": null, "error": "brand: Contains invalid characters (got: \"½'ß.́a,U\")", "unknown": null}
+{"kind": "brand", "s": "9жͅKU)", "ok": null, "error": "brand: Contains invalid characters (got: '9жͅKU)')", "unknown": null}
+{"kind": "brand", "s": "한,　", "ok": "한,", "error": null, "unknown": false}
+{"kind": "brand", "s": "Z", "ok": "Z", "error": null, "unknown": false}
+{"kind": "brand", "s": "'ß", "ok": "'ß", "error": null, "unknown": false}
+{"kind": "brand", "s": "'.0 &́n", "ok": null, "error": "brand: Contains invalid characters (got: \"'.0 &́n\")", "unknown": null}
+{"kind": "brand", "s": "9a.(½ً", "ok": null, "error": "brand: Contains invalid characters (got: '9a.(½ً')", "unknown": null}
+{"kind": "brand", "s": "жZİß.Z", "ok": "жZİß.Z", "error": null, "unknown": false}
+{"kind": "brand", "s": " Zً_", "ok": null, "error": "brand: Contains invalid characters (got: 'Zً_')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ0", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ0')", "unknown": null}
+{"kind": "brand", "s": "국ǅ) ", "ok": "국ǅ)", "error": null, "unknown": false}
+{"kind": "brand", "s": "Nิ국™株ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Nิ국™株ͅ')", "unknown": null}
+{"kind": "brand", "s": "&kKͅZk&(", "ok": null, "error": "brand: Contains invalid characters (got: '&kKͅZk&(')", "unknown": null}
+{"kind": "brand", "s": "국\t", "ok": "국", "error": null, "unknown": false}
+{"kind": "brand", "s": "a", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "a", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "½ -™\t& -", "ok": null, "error": "brand: Contains invalid characters (got: '½\\u2028-™\\t& -')", "unknown": null}
+{"kind": "brand", "s": "ि½)n²wk𐐀株", "ok": null, "error": "brand: Contains invalid characters (got: 'ि½)n²wk𐐀株')", "unknown": null}
+{"kind": "brand", "s": "Uิ 9(", "ok": null, "error": "brand: Contains invalid characters (got: 'Uิ\\xa09(')", "unknown": null}
+{"kind": "brand", "s": "OД-W®ͅw🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'OД-W®ͅw🄰')", "unknown": null}
+{"kind": "brand", "s": "ि𐐀²िً국(", "ok": null, "error": "brand: Contains invalid characters (got: 'ि𐐀²िً국(')", "unknown": null}
+{"kind": "brand", "s": "ww_,株Ⅻ", "ok": "ww_,株Ⅻ", "error": null, "unknown": false}
+{"kind": "brand", "s": " uW®Ḱu", "ok": null, "error": "brand: Contains invalid characters (got: 'uW®Ḱu')", "unknown": null}
+{"kind": "brand", "s": "ß)𐐀)_", "ok": "ß)𐐀)_", "error": null, "unknown": false}
+{"kind": "brand", "s": " ..ิ&", "ok": null, "error": "brand: Contains invalid characters (got: '..ิ&')", "unknown": null}
+{"kind": "brand", "s": "U🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'U🙂')", "unknown": null}
+{"kind": "brand", "s": "　ZNo株", "ok": "ZNo株", "error": null, "unknown": false}
+{"kind": "brand", "s": "ͅİ_))ิ\u001cZ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅİ_))ิ\\x1cZ')", "unknown": null}
+{"kind": "brand", "s": "OßU", "ok": "OßU", "error": null, "unknown": false}
+{"kind": "brand", "s": "0²\u001c", "ok": "0²", "error": null, "unknown": false}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "ְًk", "ok": null, "error": "brand: Contains invalid characters (got: 'ְًk')", "unknown": null}
+{"kind": "brand", "s": "🙂U,9🙂ka株K", "ok": null, "error": "brand: Contains invalid characters (got: '🙂U,9🙂ka株K')", "unknown": null}
+{"kind": "brand", "s": "Ⓐж한ßЁЁ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐж한ßЁЁ')", "unknown": null}
+{"kind": "brand", "s": "🙂 ", "ok": null, "error": "brand: Contains invalid characters (got: '🙂')", "unknown": null}
+{"kind": "brand", "s": "u ,0 İ", "ok": "u ,0 İ", "error": null, "unknown": false}
+{"kind": "brand", "s": " \t_WwW", "ok": "_WwW", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß,,🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ß,,🙂')", "unknown": null}
+{"kind": "brand", "s": "ⒶⒶิ)", "ok": null, "error": "brand: Contains invalid characters (got: 'ⒶⒶิ)')", "unknown": null}
+{"kind": "brand", "s": ".™KЁ\t&", "ok": null, "error": "brand: Contains invalid characters (got: '.™KЁ\\t&')", "unknown": null}
+{"kind": "brand", "s": "0🙂한._ǅ\t9,", "ok": null, "error": "brand: Contains invalid characters (got: '0🙂한._ǅ\\t9,')", "unknown": null}
+{"kind": "brand", "s": " 0UЁ", "ok": "0UЁ", "error": null, "unknown": false}
+{"kind": "brand", "s": "🙂0-,́\tßß", "ok": null, "error": "brand: Contains invalid characters (got: '🙂0-,́\\tßß')", "unknown": null}
+{"kind": "brand", "s": "　K0wK(", "ok": "K0wK(", "error": null, "unknown": false}
+{"kind": "brand", "s": "NⅫİ,o-'Д", "ok": "NⅫİ,o-'Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "½½-𐐀", "ok": "½½-𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "국 ́ͅn)", "ok": null, "error": "brand: Contains invalid characters (got: '국\\u2028́ͅn)')", "unknown": null}
+{"kind": "brand", "s": "ͅßЁń.жw", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅßЁń.жw')", "unknown": null}
+{"kind": "brand", "s": "ß( ß_®🙂İ'", "ok": null, "error": "brand: Contains invalid characters (got: \"ß(\\u2028ß_®🙂İ'\")", "unknown": null}
+{"kind": "brand", "s": ")🙂", "ok": null, "error": "brand: Contains invalid characters (got: ')🙂')", "unknown": null}
+{"kind": "brand", "s": "🄰9U국,ि株", "ok": null, "error": "brand: Contains invalid characters (got: '🄰9U국,ि株')", "unknown": null}
+{"kind": "brand", "s": "ͅİ🄰®국Nk", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅİ🄰®국Nk')", "unknown": null}
+{"kind": "brand", "s": "한'한ְ&aЁ", "ok": null, "error": "brand: Contains invalid characters (got: \"한'한ְ&aЁ\")", "unknown": null}
+{"kind": "brand", "s": "िжwNnK株²", "ok": null, "error": "brand: Contains invalid characters (got: 'िжwNnK株²')", "unknown": null}
+{"kind": "brand", "s": ".жwwжN국u", "ok": ".жwwжN국u", "error": null, "unknown": false}
+{"kind": "brand", "s": "9", "ok": "9", "error": null, "unknown": false}
+{"kind": "brand", "s": "½\t한O\u001c0𐐀9", "ok": "½\t한O\u001c0𐐀9", "error": null, "unknown": false}
+{"kind": "brand", "s": "ͅKKЁ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅKKЁ')", "unknown": null}
+{"kind": "brand", "s": "한 a", "ok": "한 a", "error": null, "unknown": false}
+{"kind": "brand", "s": " 🙂한W ͅWu", "ok": null, "error": "brand: Contains invalid characters (got: '🙂한W ͅWu')", "unknown": null}
+{"kind": "brand", "s": "Дж🄰株²", "ok": null, "error": "brand: Contains invalid characters (got: 'Дж🄰株²')", "unknown": null}
+{"kind": "brand", "s": "株Nิ\t🙂िWⅫ", "ok": null, "error": "brand: Contains invalid characters (got: '株Nิ\\t🙂िWⅫ')", "unknown": null}
+{"kind": "brand", "s": "wЁK", "ok": "wЁK", "error": null, "unknown": false}
+{"kind": "brand", "s": "  á½.®)", "ok": null, "error": "brand: Contains invalid characters (got: 'á½.®)')", "unknown": null}
+{"kind": "brand", "s": "-&", "ok": "-&", "error": null, "unknown": false}
+{"kind": "brand", "s": "ж", "ok": "ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "O®w (ิ́.", "ok": null, "error": "brand: Contains invalid characters (got: 'O®w\\u2028(ิ́.')", "unknown": null}
+{"kind": "brand", "s": "ְि", "ok": null, "error": "brand: Contains invalid characters (got: 'ְि')", "unknown": null}
+{"kind": "brand", "s": "0🙂Ё🄰", "ok": null, "error": "brand: Contains invalid characters (got: '0🙂Ё🄰')", "unknown": null}
+{"kind": "brand", "s": "ิou½.\tZ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิou½.\\tZ')", "unknown": null}
+{"kind": "brand", "s": "국wж", "ok": "국wж", "error": null, "unknown": false}
+{"kind": "brand", "s": "िḰͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'िḰͅ')", "unknown": null}
+{"kind": "brand", "s": ",ßK", "ok": ",ßK", "error": null, "unknown": false}
+{"kind": "brand", "s": "),K '株", "ok": "),K '株", "error": null, "unknown": false}
+{"kind": "brand", "s": "W한&", "ok": "W한&", "error": null, "unknown": false}
+{"kind": "brand", "s": "ͅ)", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ)')", "unknown": null}
+{"kind": "brand", "s": "Kًǅw\u001cД0株국", "ok": null, "error": "brand: Contains invalid characters (got: 'Kًǅw\\x1cД0株국')", "unknown": null}
+{"kind": "brand", "s": "oo®Nิ\u001c\t", "ok": null, "error": "brand: Contains invalid characters (got: 'oo®Nิ')", "unknown": null}
+{"kind": "brand", "s": "KNि.wNUिN", "ok": null, "error": "brand: Contains invalid characters (got: 'KNि.wNUिN')", "unknown": null}
+{"kind": "brand", "s": "½Oİ ", "ok": "½Oİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "oNKN ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'oNKN\\xa0ͅ')", "unknown": null}
+{"kind": "brand", "s": "WЁ𐐀\t\u001c \tk", "ok": "WЁ𐐀\t\u001c \tk", "error": null, "unknown": false}
+{"kind": "brand", "s": "ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ')", "unknown": null}
+{"kind": "brand", "s": "\t N®Z株", "ok": null, "error": "brand: Contains invalid characters (got: 'N®Z株')", "unknown": null}
+{"kind": "brand", "s": "한uिİU'ͅ a", "ok": null, "error": "brand: Contains invalid characters (got: \"한uिİU'ͅ a\")", "unknown": null}
+{"kind": "brand", "s": "Ukoß株 ", "ok": "Ukoß株", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ9🙂-)　O Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ9🙂-)\\u3000O\\u2028Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "Дwİ½🙂🙂株한", "ok": null, "error": "brand: Contains invalid characters (got: 'Дwİ½🙂🙂株한')", "unknown": null}
+{"kind": "brand", "s": "　\u001c한™®kǅًW", "ok": null, "error": "brand: Contains invalid characters (got: '한™®kǅًW')", "unknown": null}
+{"kind": "brand", "s": "K한", "ok": "K한", "error": null, "unknown": false}
+{"kind": "brand", "s": "K U", "ok": "K U", "error": null, "unknown": false}
+{"kind": "brand", "s": "ͅ½k　a", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ½k\\u3000a')", "unknown": null}
+{"kind": "brand", "s": "ิn\tu", "ok": null, "error": "brand: Contains invalid characters (got: 'ิn\\tu')", "unknown": null}
+{"kind": "brand", "s": "w,　 Ⓐ\u001c", "ok": null, "error": "brand: Contains invalid characters (got: 'w,\\u3000\\xa0Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "한", "ok": "한", "error": null, "unknown": false}
+{"kind": "brand", "s": "'Ⓐิ½&(Wİ", "ok": null, "error": "brand: Contains invalid characters (got: \"'Ⓐิ½&(Wİ\")", "unknown": null}
+{"kind": "brand", "s": "ְ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ')", "unknown": null}
+{"kind": "brand", "s": "िNǅa.", "ok": null, "error": "brand: Contains invalid characters (got: 'िNǅa.')", "unknown": null}
+{"kind": "brand", "s": "n½,&)한(™", "ok": null, "error": "brand: Contains invalid characters (got: 'n½,&)한(™')", "unknown": null}
+{"kind": "brand", "s": "™.½", "ok": null, "error": "brand: Contains invalid characters (got: '™.½')", "unknown": null}
+{"kind": "brand", "s": ")", "ok": ")", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀🙂株9Uิ", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀🙂株9Uิ')", "unknown": null}
+{"kind": "brand", "s": "&\u001ck", "ok": "&\u001ck", "error": null, "unknown": false}
+{"kind": "brand", "s": "™uًWo ", "ok": null, "error": "brand: Contains invalid characters (got: '™uًWo')", "unknown": null}
+{"kind": "brand", "s": "o&　-\u001c\t0", "ok": "o&　-\u001c\t0", "error": null, "unknown": false}
+{"kind": "brand", "s": "한Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: '한Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "_&́kZⅫ", "ok": null, "error": "brand: Contains invalid characters (got: '_&́kZⅫ')", "unknown": null}
+{"kind": "brand", "s": "  ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "'", "ok": "'", "error": null, "unknown": false}
+{"kind": "brand", "s": "W한ßUً½wжw", "ok": null, "error": "brand: Contains invalid characters (got: 'W한ßUً½wжw')", "unknown": null}
+{"kind": "brand", "s": "ß™", "ok": null, "error": "brand: Contains invalid characters (got: 'ß™')", "unknown": null}
+{"kind": "brand", "s": "O𐐀ж&\tⒶ,O", "ok": null, "error": "brand: Contains invalid characters (got: 'O𐐀ж&\\tⒶ,O')", "unknown": null}
+{"kind": "brand", "s": "ิ0ǅN)𐐀™k🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ0ǅN)𐐀™k🙂')", "unknown": null}
+{"kind": "brand", "s": "ͅ_", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ_')", "unknown": null}
+{"kind": "brand", "s": "®'", "ok": null, "error": "brand: Contains invalid characters (got: \"®'\")", "unknown": null}
+{"kind": "brand", "s": "ko'", "ok": "ko'", "error": null, "unknown": false}
+{"kind": "brand", "s": "K-an,Дİ", "ok": "K-an,Дİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ж n𐐀9)Na", "ok": "ж n𐐀9)Na", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ9жǅo", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ9жǅo')", "unknown": null}
+{"kind": "brand", "s": "🙂株", "ok": null, "error": "brand: Contains invalid characters (got: '🙂株')", "unknown": null}
+{"kind": "brand", "s": "\u001c한", "ok": "한", "error": null, "unknown": false}
+{"kind": "brand", "s": "0", "ok": "0", "error": null, "unknown": false}
+{"kind": "brand", "s": "®Za&\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '®Za&')", "unknown": null}
+{"kind": "brand", "s": "N\ta", "ok": "N\ta", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ　🙂국株ǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ\\u3000🙂국株ǅ')", "unknown": null}
+{"kind": "brand", "s": " _株ً ", "ok": null, "error": "brand: Contains invalid characters (got: '_株ً')", "unknown": null}
+{"kind": "brand", "s": "W", "ok": "W", "error": null, "unknown": false}
+{"kind": "brand", "s": "²\to株  ua", "ok": "²\to株  ua", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д®(™&W국ְ", "ok": null, "error": "brand: Contains invalid characters (got: 'Д®(™&W국ְ')", "unknown": null}
+{"kind": "brand", "s": "'Z0", "ok": "'Z0", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิO", "ok": null, "error": "brand: Contains invalid characters (got: 'ิO')", "unknown": null}
+{"kind": "brand", "s": "®-.ZkußⒶ", "ok": null, "error": "brand: Contains invalid characters (got: '®-.ZkußⒶ')", "unknown": null}
+{"kind": "brand", "s": "½\u001c®'", "ok": null, "error": "brand: Contains invalid characters (got: \"½\\x1c®'\")", "unknown": null}
+{"kind": "brand", "s": "o한\u001cǅ™wǅ™", "ok": null, "error": "brand: Contains invalid characters (got: 'o한\\x1cǅ™wǅ™')", "unknown": null}
+{"kind": "brand", "s": "9.ǅ_ि,O", "ok": null, "error": "brand: Contains invalid characters (got: '9.ǅ_ि,O')", "unknown": null}
+{"kind": "brand", "s": "한9\u001c9\u001c", "ok": "한9\u001c9", "error": null, "unknown": false}
+{"kind": "brand", "s": "&&K\u001c.िO", "ok": null, "error": "brand: Contains invalid characters (got: '&&K\\x1c.िO')", "unknown": null}
+{"kind": "brand", "s": "½KO", "ok": "½KO", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰Z", "ok": null, "error": "brand: Contains invalid characters (got: '🄰Z')", "unknown": null}
+{"kind": "brand", "s": "N_िְְͅß&&", "ok": null, "error": "brand: Contains invalid characters (got: 'N_िְְͅß&&')", "unknown": null}
+{"kind": "brand", "s": "oЁ ", "ok": "oЁ", "error": null, "unknown": false}
+{"kind": "brand", "s": "　\u001c_株\u001c", "ok": "_株", "error": null, "unknown": false}
+{"kind": "brand", "s": " ДًuⅫK", "ok": null, "error": "brand: Contains invalid characters (got: 'ДًuⅫK')", "unknown": null}
+{"kind": "brand", "s": "KДOoͅⅫ", "ok": null, "error": "brand: Contains invalid characters (got: 'KДOoͅⅫ')", "unknown": null}
+{"kind": "brand", "s": "  𐐀🄰한™िK.", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀🄰한™िK.')", "unknown": null}
+{"kind": "brand", "s": "한aДЁ.한\tß", "ok": "한aДЁ.한\tß", "error": null, "unknown": false}
+{"kind": "brand", "s": ",́국a", "ok": null, "error": "brand: Contains invalid characters (got: ',́국a')", "unknown": null}
+{"kind": "brand", "s": "n_9 ™ְ½Д,", "ok": null, "error": "brand: Contains invalid characters (got: 'n_9\\u2028™ְ½Д,')", "unknown": null}
+{"kind": "brand", "s": "a®koKि", "ok": null, "error": "brand: Contains invalid characters (got: 'a®koKि')", "unknown": null}
+{"kind": "brand", "s": "Kً\u001c™™ß", "ok": null, "error": "brand: Contains invalid characters (got: 'Kً\\x1c™™ß')", "unknown": null}
+{"kind": "brand", "s": "　Kְǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Kְǅ')", "unknown": null}
+{"kind": "brand", "s": "K9𐐀w\t🄰²Kw", "ok": null, "error": "brand: Contains invalid characters (got: 'K9𐐀w\\t🄰²Kw')", "unknown": null}
+{"kind": "brand", "s": "ßिǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ßिǅ')", "unknown": null}
+{"kind": "brand", "s": "𐐀ß ZuжZ", "ok": "𐐀ß ZuжZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "0Zİิ9 9Z", "ok": null, "error": "brand: Contains invalid characters (got: '0Zİิ9 9Z')", "unknown": null}
+{"kind": "brand", "s": "　u", "ok": "u", "error": null, "unknown": false}
+{"kind": "brand", "s": "O", "ok": "O", "error": null, "unknown": false}
+{"kind": "brand", "s": "-\u001cⅫ&Дİ0kж", "ok": "-\u001cⅫ&Дİ0kж", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅⒶßZًW", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅⒶßZًW')", "unknown": null}
+{"kind": "brand", "s": "®(🄰ًß", "ok": null, "error": "brand: Contains invalid characters (got: '®(🄰ًß')", "unknown": null}
+{"kind": "brand", "s": "_", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "k(", "ok": "k(", "error": null, "unknown": false}
+{"kind": "brand", "s": "k™ǅ-n", "ok": null, "error": "brand: Contains invalid characters (got: 'k™ǅ-n')", "unknown": null}
+{"kind": "brand", "s": "™Ё ิ'™.", "ok": null, "error": "brand: Contains invalid characters (got: \"™Ё\\u2028ิ'™.\")", "unknown": null}
+{"kind": "brand", "s": "(ǅ", "ok": "(ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְN Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְN Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "́W", "ok": null, "error": "brand: Contains invalid characters (got: '́W')", "unknown": null}
+{"kind": "brand", "s": "OUً", "ok": null, "error": "brand: Contains invalid characters (got: 'OUً')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ\u001c", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ')", "unknown": null}
+{"kind": "brand", "s": ")uⒶKͅ²", "ok": null, "error": "brand: Contains invalid characters (got: ')uⒶKͅ²')", "unknown": null}
+{"kind": "brand", "s": "u (ि\u001cД-(", "ok": null, "error": "brand: Contains invalid characters (got: 'u\\u2028(ि\\x1cД-(')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ² O", "ok": "Ⅻ² O", "error": null, "unknown": false}
+{"kind": "brand", "s": "株ि🄰(Wְ株½", "ok": null, "error": "brand: Contains invalid characters (got: '株ि🄰(Wְ株½')", "unknown": null}
+{"kind": "brand", "s": "N,k9", "ok": "N,k9", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д", "ok": "Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "((²", "ok": "((²", "error": null, "unknown": false}
+{"kind": "brand", "s": "국Kw한k", "ok": "국Kw한k", "error": null, "unknown": false}
+{"kind": "brand", "s": "U™ 0a한 N0", "ok": null, "error": "brand: Contains invalid characters (got: 'U™\\xa00a한\\u2028N0')", "unknown": null}
+{"kind": "brand", "s": "ิ🄰K0(ǅǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ🄰K0(ǅǅ')", "unknown": null}
+{"kind": "brand", "s": "_", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "™", "ok": null, "error": "brand: Contains invalid characters (got: '™')", "unknown": null}
+{"kind": "brand", "s": "ًⅫ́))Ёß ", "ok": null, "error": "brand: Contains invalid characters (got: 'ًⅫ́))Ёß')", "unknown": null}
+{"kind": "brand", "s": "한🄰Ё국N)", "ok": null, "error": "brand: Contains invalid characters (got: '한🄰Ё국N)')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ한Úิn\tͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ한Úิn\\tͅ')", "unknown": null}
+{"kind": "brand", "s": "_　™ Дͅ", "ok": null, "error": "brand: Contains invalid characters (got: '_\\u3000™\\xa0Дͅ')", "unknown": null}
+{"kind": "brand", "s": "nЁ'ً", "ok": null, "error": "brand: Contains invalid characters (got: \"nЁ'ً\")", "unknown": null}
+{"kind": "brand", "s": "Ⓐ™W한🄰Zǅ ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ™W한🄰Zǅ')", "unknown": null}
+{"kind": "brand", "s": "'ǅ)ǅ&", "ok": "'ǅ)ǅ&", "error": null, "unknown": false}
+{"kind": "brand", "s": "ЁN한™", "ok": null, "error": "brand: Contains invalid characters (got: 'ЁN한™')", "unknown": null}
+{"kind": "brand", "s": " nⅫ ", "ok": "nⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "²\tДN", "ok": "²\tДN", "error": null, "unknown": false}
+{"kind": "brand", "s": "o™Nn", "ok": null, "error": "brand: Contains invalid characters (got: 'o™Nn')", "unknown": null}
+{"kind": "brand", "s": "İД_́Ⓐwa 　", "ok": null, "error": "brand: Contains invalid characters (got: 'İД_́Ⓐwa')", "unknown": null}
+{"kind": "brand", "s": "　Ё_", "ok": "Ё_", "error": null, "unknown": false}
+{"kind": "brand", "s": "aً", "ok": null, "error": "brand: Contains invalid characters (got: 'aً')", "unknown": null}
+{"kind": "brand", "s": "UⒶ')", "ok": null, "error": "brand: Contains invalid characters (got: \"UⒶ')\")", "unknown": null}
+{"kind": "brand", "s": "국\u001c (İn½𐐀𐐀", "ok": "국\u001c (İn½𐐀𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "½™  ,W", "ok": null, "error": "brand: Contains invalid characters (got: '½™\\xa0\\u2028,W')", "unknown": null}
+{"kind": "brand", "s": "K Kwo²국", "ok": "K Kwo²국", "error": null, "unknown": false}
+{"kind": "brand", "s": "NⅫ국Дि", "ok": null, "error": "brand: Contains invalid characters (got: 'NⅫ국Дि')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ9", "ok": "Ⅻ9", "error": null, "unknown": false}
+{"kind": "brand", "s": "ZO®　🄰-𐐀ǅ½", "ok": null, "error": "brand: Contains invalid characters (got: 'ZO®\\u3000🄰-𐐀ǅ½')", "unknown": null}
+{"kind": "brand", "s": ". ", "ok": ".", "error": null, "unknown": false}
+{"kind": "brand", "s": "O　🄰한(Kि🙂®", "ok": null, "error": "brand: Contains invalid characters (got: 'O\\u3000🄰한(Kि🙂®')", "unknown": null}
+{"kind": "brand", "s": "0🄰.\t\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '0🄰.')", "unknown": null}
+{"kind": "brand", "s": "®,", "ok": null, "error": "brand: Contains invalid characters (got: '®,')", "unknown": null}
+{"kind": "brand", "s": "-0uⅫ\t(🄰", "ok": null, "error": "brand: Contains invalid characters (got: '-0uⅫ\\t(🄰')", "unknown": null}
+{"kind": "brand", "s": "Kิ-W", "ok": null, "error": "brand: Contains invalid characters (got: 'Kิ-W')", "unknown": null}
+{"kind": "brand", "s": "ǅ", "ok": "ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ')", "unknown": null}
+{"kind": "brand", "s": "Oж🙂(00ͅ🄰́", "ok": null, "error": "brand: Contains invalid characters (got: 'Oж🙂(00ͅ🄰́')", "unknown": null}
+{"kind": "brand", "s": "OK𐐀", "ok": "OK𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "o'.𐐀_\tⅫİ", "ok": "o'.𐐀_\tⅫİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "(u🄰 ßZ)U", "ok": null, "error": "brand: Contains invalid characters (got: '(u🄰\\u2028ßZ)U')", "unknown": null}
+{"kind": "brand", "s": "_Oß -Д)", "ok": "_Oß -Д)", "error": null, "unknown": false}
+{"kind": "brand", "s": "U", "ok": "U", "error": null, "unknown": false}
+{"kind": "brand", "s": "&", "ok": "&", "error": null, "unknown": false}
+{"kind": "brand", "s": " ְⅫ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְⅫ')", "unknown": null}
+{"kind": "brand", "s": "9ิ", "ok": null, "error": "brand: Contains invalid characters (got: '9ิ')", "unknown": null}
+{"kind": "brand", "s": "한", "ok": "한", "error": null, "unknown": false}
+{"kind": "brand", "s": "🙂\t9a🙂wً&", "ok": null, "error": "brand: Contains invalid characters (got: '🙂\\t9a🙂wً&')", "unknown": null}
+{"kind": "brand", "s": "®ิ한Uิً🙂𐐀", "ok": null, "error": "brand: Contains invalid characters (got: '®ิ한Uิً🙂𐐀')", "unknown": null}
+{"kind": "brand", "s": "(ß", "ok": "(ß", "error": null, "unknown": false}
+{"kind": "brand", "s": "K.\u001c　kิ)İ", "ok": null, "error": "brand: Contains invalid characters (got: 'K.\\x1c\\u3000kิ)İ')", "unknown": null}
+{"kind": "brand", "s": "🄰 𐐀Zu", "ok": null, "error": "brand: Contains invalid characters (got: '🄰 𐐀Zu')", "unknown": null}
+{"kind": "brand", "s": "İǅⅫ", "ok": "İǅⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "　", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ,®Ё½®", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻ,®Ё½®')", "unknown": null}
+{"kind": "brand", "s": "_™™", "ok": null, "error": "brand: Contains invalid characters (got: '_™™')", "unknown": null}
+{"kind": "brand", "s": "WⒶ\t®oK0Дa", "ok": null, "error": "brand: Contains invalid characters (got: 'WⒶ\\t®oK0Дa')", "unknown": null}
+{"kind": "brand", "s": "́ͅ²ß(", "ok": null, "error": "brand: Contains invalid characters (got: '́ͅ²ß(')", "unknown": null}
+{"kind": "brand", "s": "'k½ً", "ok": null, "error": "brand: Contains invalid characters (got: \"'k½ً\")", "unknown": null}
+{"kind": "brand", "s": "ͅ_& ⅫЁǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ_&\\u2028ⅫЁǅ')", "unknown": null}
+{"kind": "brand", "s": "ًж.́'®,", "ok": null, "error": "brand: Contains invalid characters (got: \"ًж.́'®,\")", "unknown": null}
+{"kind": "brand", "s": "🙂 NKaW", "ok": null, "error": "brand: Contains invalid characters (got: '🙂\\u2028NKaW')", "unknown": null}
+{"kind": "brand", "s": "ǅ-ou0́k", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅ-ou0́k')", "unknown": null}
+{"kind": "brand", "s": "🄰िK™́'", "ok": null, "error": "brand: Contains invalid characters (got: \"🄰िK™́'\")", "unknown": null}
+{"kind": "brand", "s": "9(İ½", "ok": "9(İ½", "error": null, "unknown": false}
+{"kind": "brand", "s": "k", "ok": "k", "error": null, "unknown": false}
+{"kind": "brand", "s": "  _UKًK", "ok": null, "error": "brand: Contains invalid characters (got: '_UKًK')", "unknown": null}
+{"kind": "brand", "s": "\to", "ok": "o", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д", "ok": "Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t(0ְN", "ok": null, "error": "brand: Contains invalid characters (got: '(0ְN')", "unknown": null}
+{"kind": "brand", "s": " (Wж　ßń", "ok": null, "error": "brand: Contains invalid characters (got: '(Wж\\u3000ßń')", "unknown": null}
+{"kind": "brand", "s": "　'", "ok": "'", "error": null, "unknown": false}
+{"kind": "brand", "s": "0ⅫⒶЁ(", "ok": null, "error": "brand: Contains invalid characters (got: '0ⅫⒶЁ(')", "unknown": null}
+{"kind": "brand", "s": "ि́🄰K9KK", "ok": null, "error": "brand: Contains invalid characters (got: 'ि́🄰K9KK')", "unknown": null}
+{"kind": "brand", "s": "株́국.'Nิ)½", "ok": null, "error": "brand: Contains invalid characters (got: \"株́국.'Nิ)½\")", "unknown": null}
+{"kind": "brand", "s": "Ё", "ok": "Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "k½िn²ж", "ok": null, "error": "brand: Contains invalid characters (got: 'k½िn²ж')", "unknown": null}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "a½", "ok": "a½", "error": null, "unknown": false}
+{"kind": "brand", "s": "²İK국", "ok": "²İK국", "error": null, "unknown": false}
+{"kind": "brand", "s": "WU　O", "ok": "WU　O", "error": null, "unknown": false}
+{"kind": "brand", "s": "'", "ok": "'", "error": null, "unknown": false}
+{"kind": "brand", "s": ".🙂Ёß Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: '.🙂Ёß Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ🄰'", "ok": null, "error": "brand: Contains invalid characters (got: \"Ⓐ🄰'\")", "unknown": null}
+{"kind": "brand", "s": " aⒶ)KİUิि", "ok": null, "error": "brand: Contains invalid characters (got: 'aⒶ)KİUิि')", "unknown": null}
+{"kind": "brand", "s": "𐐀k", "ok": "𐐀k", "error": null, "unknown": false}
+{"kind": "brand", "s": "'OिwⒶ", "ok": null, "error": "brand: Contains invalid characters (got: \"'OिwⒶ\")", "unknown": null}
+{"kind": "brand", "s": "²İิUİWİKЁ", "ok": null, "error": "brand: Contains invalid characters (got: '²İิUİWİKЁ')", "unknown": null}
+{"kind": "brand", "s": "İ 株ßİn", "ok": "İ 株ßİn", "error": null, "unknown": false}
+{"kind": "brand", "s": "&K 한", "ok": "&K 한", "error": null, "unknown": false}
+{"kind": "brand", "s": "K국ⒶaOжͅo\u001c", "ok": null, "error": "brand: Contains invalid characters (got: 'K국ⒶaOжͅo')", "unknown": null}
+{"kind": "brand", "s": "İً  　™w.", "ok": null, "error": "brand: Contains invalid characters (got: 'İً\\u2028\\xa0\\u3000™w.')", "unknown": null}
+{"kind": "brand", "s": "U", "ok": "U", "error": null, "unknown": false}
+{"kind": "brand", "s": "ußaⒶ", "ok": null, "error": "brand: Contains invalid characters (got: 'ußaⒶ')", "unknown": null}
+{"kind": "brand", "s": "🙂Ёж", "ok": null, "error": "brand: Contains invalid characters (got: '🙂Ёж')", "unknown": null}
+{"kind": "brand", "s": "0İK_한ßि\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '0İK_한ßि')", "unknown": null}
+{"kind": "brand", "s": "9N™_ิ", "ok": null, "error": "brand: Contains invalid characters (got: '9N™_ิ')", "unknown": null}
+{"kind": "brand", "s": " Z9", "ok": "Z9", "error": null, "unknown": false}
+{"kind": "brand", "s": "🙂-ิ.u", "ok": null, "error": "brand: Contains invalid characters (got: '🙂-ิ.u')", "unknown": null}
+{"kind": "brand", "s": "국🄰&ि²　", "ok": null, "error": "brand: Contains invalid characters (got: '국🄰&ि²')", "unknown": null}
+{"kind": "brand", "s": " ְ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ')", "unknown": null}
+{"kind": "brand", "s": "KẂkְ", "ok": null, "error": "brand: Contains invalid characters (got: 'KẂkְ')", "unknown": null}
+{"kind": "brand", "s": "\t &KK _(ि", "ok": null, "error": "brand: Contains invalid characters (got: '&KK _(ि')", "unknown": null}
+{"kind": "brand", "s": "&", "ok": "&", "error": null, "unknown": false}
+{"kind": "brand", "s": "o국 kǅk", "ok": "o국 kǅk", "error": null, "unknown": false}
+{"kind": "brand", "s": "N0)®ЁZ' ", "ok": null, "error": "brand: Contains invalid characters (got: \"N0)®ЁZ'\")", "unknown": null}
+{"kind": "brand", "s": "́株ิДa&", "ok": null, "error": "brand: Contains invalid characters (got: '́株ิДa&')", "unknown": null}
+{"kind": "brand", "s": "ǅ0ि🄰　 ", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅ0ि🄰')", "unknown": null}
+{"kind": "brand", "s": "-™ß́жЁ .ि", "ok": null, "error": "brand: Contains invalid characters (got: '-™ß́жЁ .ि')", "unknown": null}
+{"kind": "brand", "s": "🄰Д_́½®unO", "ok": null, "error": "brand: Contains invalid characters (got: '🄰Д_́½®unO')", "unknown": null}
+{"kind": "brand", "s": "w²", "ok": "w²", "error": null, "unknown": false}
+{"kind": "brand", "s": "ZǅU&Ⓐ.́O", "ok": null, "error": "brand: Contains invalid characters (got: 'ZǅU&Ⓐ.́O')", "unknown": null}
+{"kind": "brand", "s": "90ßwß", "ok": "90ßwß", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ё한-ДßǅZ", "ok": "Ё한-ДßǅZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "aⅫİ", "ok": "aⅫİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ßⒶ'", "ok": null, "error": "brand: Contains invalid characters (got: \"ßⒶ'\")", "unknown": null}
+{"kind": "brand", "s": "NOǅ®&\t", "ok": null, "error": "brand: Contains invalid characters (got: 'NOǅ®&')", "unknown": null}
+{"kind": "brand", "s": "™oNДu9́™ж", "ok": null, "error": "brand: Contains invalid characters (got: '™oNДu9́™ж')", "unknown": null}
+{"kind": "brand", "s": "́,", "ok": null, "error": "brand: Contains invalid characters (got: '́,')", "unknown": null}
+{"kind": "brand", "s": "9ً_株ً", "ok": null, "error": "brand: Contains invalid characters (got: '9ً_株ً')", "unknown": null}
+{"kind": "brand", "s": "𐐀, ְ(&", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀, ְ(&')", "unknown": null}
+{"kind": "brand", "s": "KZ9a™ ", "ok": null, "error": "brand: Contains invalid characters (got: 'KZ9a™')", "unknown": null}
+{"kind": "brand", "s": "u", "ok": "u", "error": null, "unknown": false}
+{"kind": "brand", "s": "aU", "ok": "aU", "error": null, "unknown": false}
+{"kind": "brand", "s": "0한 ", "ok": "0한", "error": null, "unknown": false}
+{"kind": "brand", "s": "KİOO국", "ok": "KİOO국", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻ½ Z)K&", "ok": "Ⅻ½ Z)K&", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ёn", "ok": "Ёn", "error": null, "unknown": false}
+{"kind": "brand", "s": "0ka,ßⒶo국k", "ok": null, "error": "brand: Contains invalid characters (got: '0ka,ßⒶo국k')", "unknown": null}
+{"kind": "brand", "s": "́™ǅ　²a", "ok": null, "error": "brand: Contains invalid characters (got: '́™ǅ\\u3000²a')", "unknown": null}
+{"kind": "brand", "s": "-", "ok": "-", "error": null, "unknown": false}
+{"kind": "brand", "s": "O", "ok": "O", "error": null, "unknown": false}
+{"kind": "brand", "s": "株®uK&_nkְ", "ok": null, "error": "brand: Contains invalid characters (got: '株®uK&_nkְ')", "unknown": null}
+{"kind": "brand", "s": "Kn株ְ(ͅ🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'Kn株ְ(ͅ🙂')", "unknown": null}
+{"kind": "brand", "s": "ж", "ok": "ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "Z한\t́Z'", "ok": null, "error": "brand: Contains invalid characters (got: \"Z한\\t́Z'\")", "unknown": null}
+{"kind": "brand", "s": "_", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "a ", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "n국N", "ok": "n국N", "error": null, "unknown": false}
+{"kind": "brand", "s": "WuO®", "ok": null, "error": "brand: Contains invalid characters (got: 'WuO®')", "unknown": null}
+{"kind": "brand", "s": "W0ßж'aж", "ok": "W0ßж'aж", "error": null, "unknown": false}
+{"kind": "brand", "s": "-ि", "ok": null, "error": "brand: Contains invalid characters (got: '-ि')", "unknown": null}
+{"kind": "brand", "s": "ְa0®ิU", "ok": null, "error": "brand: Contains invalid characters (got: 'ְa0®ิU')", "unknown": null}
+{"kind": "brand", "s": "²w🙂u9ि한", "ok": null, "error": "brand: Contains invalid characters (got: '²w🙂u9ि한')", "unknown": null}
+{"kind": "brand", "s": "_u　", "ok": "_u", "error": null, "unknown": false}
+{"kind": "brand", "s": "®株u", "ok": null, "error": "brand: Contains invalid characters (got: '®株u')", "unknown": null}
+{"kind": "brand", "s": "ß90nⅫ", "ok": "ß90nⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ,-\tK&국Uw", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ,-\\tK&국Uw')", "unknown": null}
+{"kind": "brand", "s": "aZ🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'aZ🙂')", "unknown": null}
+{"kind": "brand", "s": "wְ&UZu™O🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'wְ&UZu™O🙂')", "unknown": null}
+{"kind": "brand", "s": "wO(0िǅ'", "ok": null, "error": "brand: Contains invalid characters (got: \"wO(0िǅ'\")", "unknown": null}
+{"kind": "brand", "s": "ж,²'WK\u001cN🄰", "ok": null, "error": "brand: Contains invalid characters (got: \"ж,²'WK\\x1cN🄰\")", "unknown": null}
+{"kind": "brand", "s": "a \u001cok", "ok": "a \u001cok", "error": null, "unknown": false}
+{"kind": "brand", "s": "ि株\u001c한\t™_½", "ok": null, "error": "brand: Contains invalid characters (got: 'ि株\\x1c한\\t™_½')", "unknown": null}
+{"kind": "brand", "s": "\u001ć　U0Дͅ", "ok": null, "error": "brand: Contains invalid characters (got: '́\\u3000U0Дͅ')", "unknown": null}
+{"kind": "brand", "s": ")株k한Ёu𐐀_", "ok": ")株k한Ёu𐐀_", "error": null, "unknown": false}
+{"kind": "brand", "s": "K .U", "ok": "K .U", "error": null, "unknown": false}
+{"kind": "brand", "s": "kn", "ok": "kn", "error": null, "unknown": false}
+{"kind": "brand", "s": "KOͅ-", "ok": null, "error": "brand: Contains invalid characters (got: 'KOͅ-')", "unknown": null}
+{"kind": "brand", "s": "O™ж", "ok": null, "error": "brand: Contains invalid characters (got: 'O™ж')", "unknown": null}
+{"kind": "brand", "s": "Д", "ok": "Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д𐐀Дְ株국국", "ok": null, "error": "brand: Contains invalid characters (got: 'Д𐐀Дְ株국국')", "unknown": null}
+{"kind": "brand", "s": " KKְİ株,", "ok": null, "error": "brand: Contains invalid characters (got: 'KKְİ株,')", "unknown": null}
+{"kind": "brand", "s": "Nิж\tͅK", "ok": null, "error": "brand: Contains invalid characters (got: 'Nิж\\tͅK')", "unknown": null}
+{"kind": "brand", "s": "²한0ДЁⒶ", "ok": null, "error": "brand: Contains invalid characters (got: '²한0ДЁⒶ')", "unknown": null}
+{"kind": "brand", "s": "&Д국İⒶ(🙂'", "ok": null, "error": "brand: Contains invalid characters (got: \"&Д국İⒶ(🙂'\")", "unknown": null}
+{"kind": "brand", "s": "ж-U🙂² a株", "ok": null, "error": "brand: Contains invalid characters (got: 'ж-U🙂² a株')", "unknown": null}
+{"kind": "brand", "s": "ßOk", "ok": "ßOk", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д®Дิ", "ok": null, "error": "brand: Contains invalid characters (got: 'Д®Дิ')", "unknown": null}
+{"kind": "brand", "s": "W", "ok": "W", "error": null, "unknown": false}
+{"kind": "brand", "s": "　U9", "ok": "U9", "error": null, "unknown": false}
+{"kind": "brand", "s": "한 ǅ9𐐀O", "ok": "한 ǅ9𐐀O", "error": null, "unknown": false}
+{"kind": "brand", "s": "kж", "ok": "kж", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅЁ🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅЁ🄰')", "unknown": null}
+{"kind": "brand", "s": "_² ®", "ok": null, "error": "brand: Contains invalid characters (got: '_²\\xa0®')", "unknown": null}
+{"kind": "brand", "s": "ְK(ิw𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'ְK(ิw𐐀')", "unknown": null}
+{"kind": "brand", "s": "жWN", "ok": "жWN", "error": null, "unknown": false}
+{"kind": "brand", "s": "U", "ok": "U", "error": null, "unknown": false}
+{"kind": "brand", "s": "ДU", "ok": "ДU", "error": null, "unknown": false}
+{"kind": "brand", "s": "9Ź", "ok": null, "error": "brand: Contains invalid characters (got: '9Ź')", "unknown": null}
+{"kind": "brand", "s": "ͅ\u001c", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ')", "unknown": null}
+{"kind": "brand", "s": "🄰 한ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '🄰\\u2028한ͅ')", "unknown": null}
+{"kind": "brand", "s": "K ж", "ok": "K ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "W Z9株u\u001c ", "ok": "W Z9株u", "error": null, "unknown": false}
+{"kind": "brand", "s": "ж株Ḱ　_", "ok": null, "error": "brand: Contains invalid characters (got: 'ж株Ḱ\\u3000_')", "unknown": null}
+{"kind": "brand", "s": "9®िͅ株U한ǅN", "ok": null, "error": "brand: Contains invalid characters (got: '9®िͅ株U한ǅN')", "unknown": null}
+{"kind": "brand", "s": "한.ि9.&a²u", "ok": null, "error": "brand: Contains invalid characters (got: '한.ि9.&a²u')", "unknown": null}
+{"kind": "brand", "s": "국)\t&_9Ń", "ok": null, "error": "brand: Contains invalid characters (got: '국)\\t&_9Ń')", "unknown": null}
+{"kind": "brand", "s": "&a-", "ok": "&a-", "error": null, "unknown": false}
+{"kind": "brand", "s": "ⒶKЁ국u🄰ßN", "ok": null, "error": "brand: Contains invalid characters (got: 'ⒶKЁ국u🄰ßN')", "unknown": null}
+{"kind": "brand", "s": "²½K™Ⅻ(ß", "ok": null, "error": "brand: Contains invalid characters (got: '²½K™Ⅻ(ß')", "unknown": null}
+{"kind": "brand", "s": "Kжß ®Ⓐً½²", "ok": null, "error": "brand: Contains invalid characters (got: 'Kжß ®Ⓐً½²')", "unknown": null}
+{"kind": "brand", "s": "NU²Ё", "ok": "NU²Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "́", "ok": null, "error": "brand: Contains invalid characters (got: '́')", "unknown": null}
+{"kind": "brand", "s": ")½ְw.ְ½İ", "ok": null, "error": "brand: Contains invalid characters (got: ')½ְw.ְ½İ')", "unknown": null}
+{"kind": "brand", "s": "kิU0́Kk𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'kิU0́Kk𐐀')", "unknown": null}
+{"kind": "brand", "s": "™½🄰국", "ok": null, "error": "brand: Contains invalid characters (got: '™½🄰국')", "unknown": null}
+{"kind": "brand", "s": "_　", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "0🙂a½OДw..", "ok": null, "error": "brand: Contains invalid characters (got: '0🙂a½OДw..')", "unknown": null}
+{"kind": "brand", "s": "ً ,", "ok": null, "error": "brand: Contains invalid characters (got: 'ً\\u2028,')", "unknown": null}
+{"kind": "brand", "s": "🙂W \u001cK™wД\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '🙂W \\x1cK™wД')", "unknown": null}
+{"kind": "brand", "s": "　", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "Д", "ok": "Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "a", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "(🄰Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: '(🄰Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ)\u001cİna,ְZ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ)\\x1cİna,ְZ')", "unknown": null}
+{"kind": "brand", "s": "국국ß ДO", "ok": "국국ß ДO", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิWWि𐐀ЁWًu", "ok": null, "error": "brand: Contains invalid characters (got: 'ิWWि𐐀ЁWًu')", "unknown": null}
+{"kind": "brand", "s": "9ͅЁ9.-", "ok": null, "error": "brand: Contains invalid characters (got: '9ͅЁ9.-')", "unknown": null}
+{"kind": "brand", "s": "n𐐀-u", "ok": "n𐐀-u", "error": null, "unknown": false}
+{"kind": "brand", "s": "İ&İж.ͅ𐐀국w", "ok": null, "error": "brand: Contains invalid characters (got: 'İ&İж.ͅ𐐀국w')", "unknown": null}
+{"kind": "brand", "s": ".²\t)½&ְn ", "ok": null, "error": "brand: Contains invalid characters (got: '.²\\t)½&ְn')", "unknown": null}
+{"kind": "brand", "s": "™U-Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: '™U-Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "9™®", "ok": null, "error": "brand: Contains invalid characters (got: '9™®')", "unknown": null}
+{"kind": "brand", "s": "-국Źḱ", "ok": null, "error": "brand: Contains invalid characters (got: '-국Źḱ')", "unknown": null}
+{"kind": "brand", "s": "½k 　", "ok": "½k", "error": null, "unknown": false}
+{"kind": "brand", "s": "u ", "ok": "u", "error": null, "unknown": false}
+{"kind": "brand", "s": ")국'한u", "ok": ")국'한u", "error": null, "unknown": false}
+{"kind": "brand", "s": ",™u™ְ)K株Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: ',™u™ְ)K株Ⅻ')", "unknown": null}
+{"kind": "brand", "s": ".ͅw\tि한жßİ", "ok": null, "error": "brand: Contains invalid characters (got: '.ͅw\\tि한жßİ')", "unknown": null}
+{"kind": "brand", "s": "KⅫж&ǅ", "ok": "KⅫж&ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ж.Ⅻ株Д0)ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ж.Ⅻ株Д0)ͅ')", "unknown": null}
+{"kind": "brand", "s": "½ͅ²½w", "ok": null, "error": "brand: Contains invalid characters (got: '½ͅ²½w')", "unknown": null}
+{"kind": "brand", "s": " ko", "ok": "ko", "error": null, "unknown": false}
+{"kind": "brand", "s": " ж🙂WkЁİ  ", "ok": null, "error": "brand: Contains invalid characters (got: 'ж🙂WkЁİ')", "unknown": null}
+{"kind": "brand", "s": "KU  𐐀🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'KU\\u2028\\u2028𐐀🙂')", "unknown": null}
+{"kind": "brand", "s": "ิw®ًN (ж", "ok": null, "error": "brand: Contains invalid characters (got: 'ิw®ًN\\xa0(ж')", "unknown": null}
+{"kind": "brand", "s": ".", "ok": ".", "error": null, "unknown": false}
+{"kind": "brand", "s": "& Wͅ𐐀ǅ.", "ok": null, "error": "brand: Contains invalid characters (got: '&\\u2028Wͅ𐐀ǅ.')", "unknown": null}
+{"kind": "brand", "s": " 🙂OŃ9ú", "ok": null, "error": "brand: Contains invalid characters (got: '🙂OŃ9ú')", "unknown": null}
+{"kind": "brand", "s": "&Kि O", "ok": null, "error": "brand: Contains invalid characters (got: '&Kि\\u2028O')", "unknown": null}
+{"kind": "brand", "s": ",.k", "ok": ",.k", "error": null, "unknown": false}
+{"kind": "brand", "s": "9®ิ", "ok": null, "error": "brand: Contains invalid characters (got: '9®ิ')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ(🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻ(🄰')", "unknown": null}
+{"kind": "brand", "s": "ि　N", "ok": null, "error": "brand: Contains invalid characters (got: 'ि\\u3000N')", "unknown": null}
+{"kind": "brand", "s": "Д9ДU", "ok": "Д9ДU", "error": null, "unknown": false}
+{"kind": "brand", "s": "국 ™ ͅⒶ\tً", "ok": null, "error": "brand: Contains invalid characters (got: '국\\u2028™ ͅⒶ\\tً')", "unknown": null}
+{"kind": "brand", "s": "ß™", "ok": null, "error": "brand: Contains invalid characters (got: 'ß™')", "unknown": null}
+{"kind": "brand", "s": "(o0uŃ", "ok": null, "error": "brand: Contains invalid characters (got: '(o0uŃ')", "unknown": null}
+{"kind": "brand", "s": " \u001cİ0", "ok": "İ0", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀　Ⓐ0", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀\\u3000Ⓐ0')", "unknown": null}
+{"kind": "brand", "s": "o.𐐀 　( ", "ok": "o.𐐀 　(", "error": null, "unknown": false}
+{"kind": "brand", "s": "U_ZKิ)Ё", "ok": null, "error": "brand: Contains invalid characters (got: 'U_ZKิ)Ё')", "unknown": null}
+{"kind": "brand", "s": " K\t ⒶN한국　", "ok": null, "error": "brand: Contains invalid characters (got: 'K\\t ⒶN한국')", "unknown": null}
+{"kind": "brand", "s": "U -k0🙂K9", "ok": null, "error": "brand: Contains invalid characters (got: 'U -k0🙂K9')", "unknown": null}
+{"kind": "brand", "s": "-́", "ok": null, "error": "brand: Contains invalid characters (got: '-́')", "unknown": null}
+{"kind": "brand", "s": "9oְ", "ok": null, "error": "brand: Contains invalid characters (got: '9oְ')", "unknown": null}
+{"kind": "brand", "s": "-ً", "ok": null, "error": "brand: Contains invalid characters (got: '-ً')", "unknown": null}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "k-9ً_aЁ", "ok": null, "error": "brand: Contains invalid characters (got: 'k-9ً_aЁ')", "unknown": null}
+{"kind": "brand", "s": "ДZK&ß", "ok": "ДZK&ß", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻ&K𐐀𐐀9𐐀한", "ok": "Ⅻ&K𐐀𐐀9𐐀한", "error": null, "unknown": false}
+{"kind": "brand", "s": "KДж-'aW", "ok": "KДж-'aW", "error": null, "unknown": false}
+{"kind": "brand", "s": "K 한ⒶЁ'_nN", "ok": null, "error": "brand: Contains invalid characters (got: \"K 한ⒶЁ'_nN\")", "unknown": null}
+{"kind": "brand", "s": "0®", "ok": null, "error": "brand: Contains invalid characters (got: '0®')", "unknown": null}
+{"kind": "brand", "s": "한²ǅ'kЁKK", "ok": "한²ǅ'kЁKK", "error": null, "unknown": false}
+{"kind": "brand", "s": "İǅ™Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: 'İǅ™Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "́ि국ͅu", "ok": null, "error": "brand: Contains invalid characters (got: '́ि국ͅu')", "unknown": null}
+{"kind": "brand", "s": "² ͅ　,a", "ok": null, "error": "brand: Contains invalid characters (got: '²\\u2028ͅ\\u3000,a')", "unknown": null}
+{"kind": "brand", "s": "ß½oḰka0", "ok": null, "error": "brand: Contains invalid characters (got: 'ß½oḰka0')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ́ ж²ж", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ́ ж²ж')", "unknown": null}
+{"kind": "brand", "s": "한O®)&ДO_", "ok": null, "error": "brand: Contains invalid characters (got: '한O®)&ДO_')", "unknown": null}
+{"kind": "brand", "s": "(,ְͅ.w0", "ok": null, "error": "brand: Contains invalid characters (got: '(,ְͅ.w0')", "unknown": null}
+{"kind": "brand", "s": "ְ　ً", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ\\u3000ً')", "unknown": null}
+{"kind": "brand", "s": "n-W²한OⒶ", "ok": null, "error": "brand: Contains invalid characters (got: 'n-W²한OⒶ')", "unknown": null}
+{"kind": "brand", "s": " )W", "ok": ")W", "error": null, "unknown": false}
+{"kind": "brand", "s": "株  ิ한w ", "ok": null, "error": "brand: Contains invalid characters (got: '株\\u2028\\xa0ิ한w')", "unknown": null}
+{"kind": "brand", "s": "́™　İ™®", "ok": null, "error": "brand: Contains invalid characters (got: '́™\\u3000İ™®')", "unknown": null}
+{"kind": "brand", "s": "kⒶि", "ok": null, "error": "brand: Contains invalid characters (got: 'kⒶि')", "unknown": null}
+{"kind": "brand", "s": ".한n", "ok": ".한n", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰_🙂\u001c🄰0w)", "ok": null, "error": "brand: Contains invalid characters (got: '🄰_🙂\\x1c🄰0w)')", "unknown": null}
+{"kind": "brand", "s": "®-N-İoД ", "ok": null, "error": "brand: Contains invalid characters (got: '®-N-İoД')", "unknown": null}
+{"kind": "brand", "s": "́𐐀ж한Ё0ְ", "ok": null, "error": "brand: Contains invalid characters (got: '́𐐀ж한Ё0ְ')", "unknown": null}
+{"kind": "brand", "s": "\tि®　wİ_", "ok": null, "error": "brand: Contains invalid characters (got: 'ि®\\u3000wİ_')", "unknown": null}
+{"kind": "brand", "s": "🙂İ™(®ß", "ok": null, "error": "brand: Contains invalid characters (got: '🙂İ™(®ß')", "unknown": null}
+{"kind": "brand", "s": "́0w🙂) -'™", "ok": null, "error": "brand: Contains invalid characters (got: \"́0w🙂)\\u2028-'™\")", "unknown": null}
+{"kind": "brand", "s": "　株ßUÓǅ", "ok": null, "error": "brand: Contains invalid characters (got: '株ßUÓǅ')", "unknown": null}
+{"kind": "brand", "s": "™N🄰K)ًn²", "ok": null, "error": "brand: Contains invalid characters (got: '™N🄰K)ًn²')", "unknown": null}
+{"kind": "brand", "s": "- ('ßД _)", "ok": "- ('ßД _)", "error": null, "unknown": false}
+{"kind": "brand", "s": "k　Ёжİo", "ok": "k　Ёжİo", "error": null, "unknown": false}
+{"kind": "brand", "s": "N½O", "ok": "N½O", "error": null, "unknown": false}
+{"kind": "brand", "s": "kि0", "ok": null, "error": "brand: Contains invalid characters (got: 'kि0')", "unknown": null}
+{"kind": "brand", "s": "ิ)ͅิ,U　½Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ)ͅิ,U\\u3000½Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "™ً,NU", "ok": null, "error": "brand: Contains invalid characters (got: '™ً,NU')", "unknown": null}
+{"kind": "brand", "s": " 　na -", "ok": "na -", "error": null, "unknown": false}
+{"kind": "brand", "s": "W0 🙂ְͅK🙂n", "ok": null, "error": "brand: Contains invalid characters (got: 'W0\\u2028🙂ְͅK🙂n')", "unknown": null}
+{"kind": "brand", "s": "&🄰株Ёְow)", "ok": null, "error": "brand: Contains invalid characters (got: '&🄰株Ёְow)')", "unknown": null}
+{"kind": "brand", "s": "株0W한K½ o0", "ok": "株0W한K½ o0", "error": null, "unknown": false}
+{"kind": "brand", "s": "́株²9ZU", "ok": null, "error": "brand: Contains invalid characters (got: '́株²9ZU')", "unknown": null}
+{"kind": "brand", "s": "n", "ok": "n", "error": null, "unknown": false}
+{"kind": "brand", "s": "0K  k(", "ok": "0K  k(", "error": null, "unknown": false}
+{"kind": "brand", "s": "жⅫжn(-k", "ok": "жⅫжn(-k", "error": null, "unknown": false}
+{"kind": "brand", "s": "Дж𐐀\tְw' K", "ok": null, "error": "brand: Contains invalid characters (got: \"Дж𐐀\\tְw' K\")", "unknown": null}
+{"kind": "brand", "s": "İ𐐀́wⅫU 국ً", "ok": null, "error": "brand: Contains invalid characters (got: 'İ𐐀́wⅫU\\xa0국ً')", "unknown": null}
+{"kind": "brand", "s": "(Uİ\t9Uิ́", "ok": null, "error": "brand: Contains invalid characters (got: '(Uİ\\t9Uิ́')", "unknown": null}
+{"kind": "brand", "s": "N株́한U™(\t", "ok": null, "error": "brand: Contains invalid characters (got: 'N株́한U™(')", "unknown": null}
+{"kind": "brand", "s": "\u001c株O🙂w🄰🄰", "ok": null, "error": "brand: Contains invalid characters (got: '株O🙂w🄰🄰')", "unknown": null}
+{"kind": "brand", "s": "\u001c Uְ&ж", "ok": null, "error": "brand: Contains invalid characters (got: 'Uְ&ж')", "unknown": null}
+{"kind": "brand", "s": " 🙂́KNً", "ok": null, "error": "brand: Contains invalid characters (got: '🙂́KNً')", "unknown": null}
+{"kind": "brand", "s": "ß(,국", "ok": "ß(,국", "error": null, "unknown": false}
+{"kind": "brand", "s": "&ि'ǅ ", "ok": null, "error": "brand: Contains invalid characters (got: \"&ि'ǅ\")", "unknown": null}
+{"kind": "brand", "s": "KⒶ'ि&", "ok": null, "error": "brand: Contains invalid characters (got: \"KⒶ'ि&\")", "unknown": null}
+{"kind": "brand", "s": "®²-™0-\t)Ё", "ok": null, "error": "brand: Contains invalid characters (got: '®²-™0-\\t)Ё')", "unknown": null}
+{"kind": "brand", "s": "N½株ǅU(", "ok": "N½株ǅU(", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ё0ًิ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ё0ًิ')", "unknown": null}
+{"kind": "brand", "s": "&,o국국ж", "ok": "&,o국국ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "w ж a®", "ok": null, "error": "brand: Contains invalid characters (got: 'w\\xa0ж\\u2028a®')", "unknown": null}
+{"kind": "brand", "s": "W,9ǅ-'&uw", "ok": "W,9ǅ-'&uw", "error": null, "unknown": false}
+{"kind": "brand", "s": ".\t\u001c)　", "ok": ".\t\u001c)", "error": null, "unknown": false}
+{"kind": "brand", "s": "\u001ć", "ok": null, "error": "brand: Contains invalid characters (got: '́')", "unknown": null}
+{"kind": "brand", "s": ",한𐐀&🙂ZUि", "ok": null, "error": "brand: Contains invalid characters (got: ',한𐐀&🙂ZUि')", "unknown": null}
+{"kind": "brand", "s": "\t-a", "ok": "-a", "error": null, "unknown": false}
+{"kind": "brand", "s": "국'U", "ok": "국'U", "error": null, "unknown": false}
+{"kind": "brand", "s": "² Ё,ि", "ok": null, "error": "brand: Contains invalid characters (got: '² Ё,ि')", "unknown": null}
+{"kind": "brand", "s": "\u001c🙂W,ZZ k", "ok": null, "error": "brand: Contains invalid characters (got: '🙂W,ZZ\\u2028k')", "unknown": null}
+{"kind": "brand", "s": "n&0🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'n&0🄰')", "unknown": null}
+{"kind": "brand", "s": "\u001c한&'®™K²K", "ok": null, "error": "brand: Contains invalid characters (got: \"한&'®™K²K\")", "unknown": null}
+{"kind": "brand", "s": "Д u", "ok": "Д u", "error": null, "unknown": false}
+{"kind": "brand", "s": "' 𐐀", "ok": "' 𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "OZ'́", "ok": null, "error": "brand: Contains invalid characters (got: \"OZ'́\")", "unknown": null}
+{"kind": "brand", "s": "ि", "ok": null, "error": "brand: Contains invalid characters (got: 'ि')", "unknown": null}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": ",𐐀ж", "ok": ",𐐀ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "UO ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'UO\\u2028ͅ')", "unknown": null}
+{"kind": "brand", "s": "\ta9w,", "ok": "a9w,", "error": null, "unknown": false}
+{"kind": "brand", "s": "'0Uж국²", "ok": "'0Uж국²", "error": null, "unknown": false}
+{"kind": "brand", "s": " ½", "ok": "½", "error": null, "unknown": false}
+{"kind": "brand", "s": ",\t𐐀ً U  Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: ',\\t𐐀ً\\xa0U\\xa0\\u2028Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "국 k& ", "ok": "국 k&", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰U™ǅ́K'-", "ok": null, "error": "brand: Contains invalid characters (got: \"🄰U™ǅ́K'-\")", "unknown": null}
+{"kind": "brand", "s": "ְ k株ЁДo( ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ\\xa0k株ЁДo(')", "unknown": null}
+{"kind": "brand", "s": "uД🄰\tְİuⒶД", "ok": null, "error": "brand: Contains invalid characters (got: 'uД🄰\\tְİuⒶД')", "unknown": null}
+{"kind": "brand", "s": "9ǅ™™u국K²", "ok": null, "error": "brand: Contains invalid characters (got: '9ǅ™™u국K²')", "unknown": null}
+{"kind": "brand", "s": "._국a²", "ok": "._국a²", "error": null, "unknown": false}
+{"kind": "brand", "s": "™🙂🙂　", "ok": null, "error": "brand: Contains invalid characters (got: '™🙂🙂')", "unknown": null}
+{"kind": "brand", "s": "K株", "ok": "K株", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß", "ok": "ß", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д", "ok": "Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "NZЁO.™ְ", "ok": null, "error": "brand: Contains invalid characters (got: 'NZЁO.™ְ')", "unknown": null}
+{"kind": "brand", "s": "w'", "ok": "w'", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß", "ok": "ß", "error": null, "unknown": false}
+{"kind": "brand", "s": "국Ⓐ9", "ok": null, "error": "brand: Contains invalid characters (got: '국Ⓐ9')", "unknown": null}
+{"kind": "brand", "s": "ًि株.)한　™&", "ok": null, "error": "brand: Contains invalid characters (got: 'ًि株.)한\\u3000™&')", "unknown": null}
+{"kind": "brand", "s": "🄰&™0िUж", "ok": null, "error": "brand: Contains invalid characters (got: '🄰&™0िUж')", "unknown": null}
+{"kind": "brand", "s": " 한®", "ok": null, "error": "brand: Contains invalid characters (got: '한®')", "unknown": null}
+{"kind": "brand", "s": "W🙂_,Д", "ok": null, "error": "brand: Contains invalid characters (got: 'W🙂_,Д')", "unknown": null}
+{"kind": "brand", "s": "ิ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ')", "unknown": null}
+{"kind": "brand", "s": "O )W,", "ok": "O )W,", "error": null, "unknown": false}
+{"kind": "brand", "s": "한ⒶⅫk9𐐀²W", "ok": null, "error": "brand: Contains invalid characters (got: '한ⒶⅫk9𐐀²W')", "unknown": null}
+{"kind": "brand", "s": "🄰́　®\tЁ™,ж", "ok": null, "error": "brand: Contains invalid characters (got: '🄰́\\u3000®\\tЁ™,ж')", "unknown": null}
+{"kind": "brand", "s": "\u001cu½", "ok": "u½", "error": null, "unknown": false}
+{"kind": "brand", "s": "k", "ok": "k", "error": null, "unknown": false}
+{"kind": "brand", "s": "²™½ж İẃ", "ok": null, "error": "brand: Contains invalid characters (got: '²™½ж\\xa0İẃ')", "unknown": null}
+{"kind": "brand", "s": "U_ 𐐀 🙂 NK", "ok": null, "error": "brand: Contains invalid characters (got: 'U_\\xa0𐐀\\xa0🙂 NK')", "unknown": null}
+{"kind": "brand", "s": " o0ְً", "ok": null, "error": "brand: Contains invalid characters (got: 'o0ְً')", "unknown": null}
+{"kind": "brand", "s": "ิ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ')", "unknown": null}
+{"kind": "brand", "s": "Ё½ְ.", "ok": null, "error": "brand: Contains invalid characters (got: 'Ё½ְ.')", "unknown": null}
+{"kind": "brand", "s": "0株KⅫⒶ株　.", "ok": null, "error": "brand: Contains invalid characters (got: '0株KⅫⒶ株\\u3000.')", "unknown": null}
+{"kind": "brand", "s": "wͅ𐐀wж株", "ok": null, "error": "brand: Contains invalid characters (got: 'wͅ𐐀wж株')", "unknown": null}
+{"kind": "brand", "s": "®(ְ한ǅ", "ok": null, "error": "brand: Contains invalid characters (got: '®(ְ한ǅ')", "unknown": null}
+{"kind": "brand", "s": "Z🄰ON½국", "ok": null, "error": "brand: Contains invalid characters (got: 'Z🄰ON½국')", "unknown": null}
+{"kind": "brand", "s": "　™", "ok": null, "error": "brand: Contains invalid characters (got: '™')", "unknown": null}
+{"kind": "brand", "s": "Ⅻً)-K🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻً)-K🙂')", "unknown": null}
+{"kind": "brand", "s": "ж\tnN🄰́Ⅻְ", "ok": null, "error": "brand: Contains invalid characters (got: 'ж\\tnN🄰́Ⅻְ')", "unknown": null}
+{"kind": "brand", "s": "ḰİWkoaД", "ok": null, "error": "brand: Contains invalid characters (got: 'ḰİWkoaД')", "unknown": null}
+{"kind": "brand", "s": "　.9\u001c", "ok": ".9", "error": null, "unknown": false}
+{"kind": "brand", "s": "a(.", "ok": "a(.", "error": null, "unknown": false}
+{"kind": "brand", "s": "́", "ok": null, "error": "brand: Contains invalid characters (got: '́')", "unknown": null}
+{"kind": "brand", "s": "🄰a", "ok": null, "error": "brand: Contains invalid characters (got: '🄰a')", "unknown": null}
+{"kind": "brand", "s": "́　", "ok": null, "error": "brand: Contains invalid characters (got: '́')", "unknown": null}
+{"kind": "brand", "s": "²\u001c", "ok": "²", "error": null, "unknown": false}
+{"kind": "brand", "s": "_ßwKß", "ok": "_ßwKß", "error": null, "unknown": false}
+{"kind": "brand", "s": " wU'한", "ok": "wU'한", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д(Z𐐀-ͅ0k", "ok": null, "error": "brand: Contains invalid characters (got: 'Д(Z𐐀-ͅ0k')", "unknown": null}
+{"kind": "brand", "s": "\u001cKְn\tⅫ²", "ok": null, "error": "brand: Contains invalid characters (got: 'Kְn\\tⅫ²')", "unknown": null}
+{"kind": "brand", "s": "국ǅ국ְ", "ok": null, "error": "brand: Contains invalid characters (got: '국ǅ국ְ')", "unknown": null}
+{"kind": "brand", "s": ",İ　́kw", "ok": null, "error": "brand: Contains invalid characters (got: ',İ\\u3000́kw')", "unknown": null}
+{"kind": "brand", "s": "0,", "ok": "0,", "error": null, "unknown": false}
+{"kind": "brand", "s": "k", "ok": "k", "error": null, "unknown": false}
+{"kind": "brand", "s": "KOД", "ok": "KOД", "error": null, "unknown": false}
+{"kind": "brand", "s": "O𐐀ǅ株 ́'́®", "ok": null, "error": "brand: Contains invalid characters (got: \"O𐐀ǅ株\\xa0́'́®\")", "unknown": null}
+{"kind": "brand", "s": "ooa\u001ć", "ok": null, "error": "brand: Contains invalid characters (got: 'ooa\\x1ć')", "unknown": null}
+{"kind": "brand", "s": "Ooְǅ ,🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'Ooְǅ\\xa0,🄰')", "unknown": null}
+{"kind": "brand", "s": "™Ёж®®.", "ok": null, "error": "brand: Contains invalid characters (got: '™Ёж®®.')", "unknown": null}
+{"kind": "brand", "s": "𐐀𐐀9", "ok": "𐐀𐐀9", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅW", "ok": "ǅW", "error": null, "unknown": false}
+{"kind": "brand", "s": "한ًิ0&&.", "ok": null, "error": "brand: Contains invalid characters (got: '한ًิ0&&.')", "unknown": null}
+{"kind": "brand", "s": "🄰Ⅻ국Ẃ", "ok": null, "error": "brand: Contains invalid characters (got: '🄰Ⅻ국Ẃ')", "unknown": null}
+{"kind": "brand", "s": "국🙂 -한", "ok": null, "error": "brand: Contains invalid characters (got: '국🙂\\u2028-한')", "unknown": null}
+{"kind": "brand", "s": "o국Ⅻ\to (", "ok": "o국Ⅻ\to (", "error": null, "unknown": false}
+{"kind": "brand", "s": "국", "ok": "국", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "🙂ǅU", "ok": null, "error": "brand: Contains invalid characters (got: '🙂ǅU')", "unknown": null}
+{"kind": "brand", "s": "(", "ok": "(", "error": null, "unknown": false}
+{"kind": "brand", "s": "NZ", "ok": "NZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "　🄰&", "ok": null, "error": "brand: Contains invalid characters (got: '🄰&')", "unknown": null}
+{"kind": "brand", "s": "&&_ǅ½ְ®\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '&&_ǅ½ְ®')", "unknown": null}
+{"kind": "brand", "s": "　Kж", "ok": "Kж", "error": null, "unknown": false}
+{"kind": "brand", "s": "uKि-½", "ok": null, "error": "brand: Contains invalid characters (got: 'uKि-½')", "unknown": null}
+{"kind": "brand", "s": "&ЁW ", "ok": "&ЁW", "error": null, "unknown": false}
+{"kind": "brand", "s": "wn", "ok": "wn", "error": null, "unknown": false}
+{"kind": "brand", "s": "®𐐀Ёًͅ", "ok": null, "error": "brand: Contains invalid characters (got: '®𐐀Ёًͅ')", "unknown": null}
+{"kind": "brand", "s": ".®-an　K0ж", "ok": null, "error": "brand: Contains invalid characters (got: '.®-an\\u3000K0ж')", "unknown": null}
+{"kind": "brand", "s": "한²🙂®́'İิ", "ok": null, "error": "brand: Contains invalid characters (got: \"한²🙂®́'İิ\")", "unknown": null}
+{"kind": "brand", "s": "Д한 w( N", "ok": "Д한 w( N", "error": null, "unknown": false}
+{"kind": "brand", "s": "Kְ Ё_🙂a국Ё", "ok": null, "error": "brand: Contains invalid characters (got: 'Kְ\\xa0Ё_🙂a국Ё')", "unknown": null}
+{"kind": "brand", "s": "o)Kְ한", "ok": null, "error": "brand: Contains invalid characters (got: 'o)Kְ한')", "unknown": null}
+{"kind": "brand", "s": "K", "ok": "K", "error": null, "unknown": false}
+{"kind": "brand", "s": "u -İ́국िİ&", "ok": null, "error": "brand: Contains invalid characters (got: 'u\\xa0-İ́국िİ&')", "unknown": null}
+{"kind": "brand", "s": "ิk²", "ok": null, "error": "brand: Contains invalid characters (got: 'ิk²')", "unknown": null}
+{"kind": "brand", "s": "ЁД🄰ًou", "ok": null, "error": "brand: Contains invalid characters (got: 'ЁД🄰ًou')", "unknown": null}
+{"kind": "brand", "s": "²K9oิK_", "ok": null, "error": "brand: Contains invalid characters (got: '²K9oิK_')", "unknown": null}
+{"kind": "brand", "s": "(™nw𐐀́ि", "ok": null, "error": "brand: Contains invalid characters (got: '(™nw𐐀́ि')", "unknown": null}
+{"kind": "brand", "s": "ḱ", "ok": null, "error": "brand: Contains invalid characters (got: 'ḱ')", "unknown": null}
+{"kind": "brand", "s": "½™국,", "ok": null, "error": "brand: Contains invalid characters (got: '½™국,')", "unknown": null}
+{"kind": "brand", "s": "0🄰Ё", "ok": null, "error": "brand: Contains invalid characters (got: '0🄰Ё')", "unknown": null}
+{"kind": "brand", "s": ",K_a", "ok": ",K_a", "error": null, "unknown": false}
+{"kind": "brand", "s": " 9n aUְ", "ok": null, "error": "brand: Contains invalid characters (got: '9n\\u2028aUְ')", "unknown": null}
+{"kind": "brand", "s": ",™)Zǅ", "ok": null, "error": "brand: Contains invalid characters (got: ',™)Zǅ')", "unknown": null}
+{"kind": "brand", "s": ",Ⅻ🙂,oⒶ,한²", "ok": null, "error": "brand: Contains invalid characters (got: ',Ⅻ🙂,oⒶ,한²')", "unknown": null}
+{"kind": "brand", "s": "0K🙂nn W", "ok": null, "error": "brand: Contains invalid characters (got: '0K🙂nn\\xa0W')", "unknown": null}
+{"kind": "brand", "s": "ि½(K🄰,(", "ok": null, "error": "brand: Contains invalid characters (got: 'ि½(K🄰,(')", "unknown": null}
+{"kind": "brand", "s": "a", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t𐐀NİU", "ok": "𐐀NİU", "error": null, "unknown": false}
+{"kind": "brand", "s": "9", "ok": "9", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิa(한U'", "ok": null, "error": "brand: Contains invalid characters (got: \"ิa(한U'\")", "unknown": null}
+{"kind": "brand", "s": "ß국ǅİ \u001cǅ", "ok": "ß국ǅİ \u001cǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "™ǅoÚ\tNU", "ok": null, "error": "brand: Contains invalid characters (got: '™ǅoÚ\\tNU')", "unknown": null}
+{"kind": "brand", "s": "국'", "ok": "국'", "error": null, "unknown": false}
+{"kind": "brand", "s": "국", "ok": "국", "error": null, "unknown": false}
+{"kind": "brand", "s": "KwK,", "ok": "KwK,", "error": null, "unknown": false}
+{"kind": "brand", "s": "ि\u001c²'", "ok": null, "error": "brand: Contains invalid characters (got: \"ि\\x1c²'\")", "unknown": null}
+{"kind": "brand", "s": "nkß", "ok": "nkß", "error": null, "unknown": false}
+{"kind": "brand", "s": "株N　한", "ok": "株N　한", "error": null, "unknown": false}
+{"kind": "brand", "s": "한", "ok": "한", "error": null, "unknown": false}
+{"kind": "brand", "s": "_ж국KN(", "ok": "_ж국KN(", "error": null, "unknown": false}
+{"kind": "brand", "s": "uְß®", "ok": null, "error": "brand: Contains invalid characters (got: 'uְß®')", "unknown": null}
+{"kind": "brand", "s": ",N", "ok": ",N", "error": null, "unknown": false}
+{"kind": "brand", "s": "Nn한ⒶД한®", "ok": null, "error": "brand: Contains invalid characters (got: 'Nn한ⒶД한®')", "unknown": null}
+{"kind": "brand", "s": "™", "ok": null, "error": "brand: Contains invalid characters (got: '™')", "unknown": null}
+{"kind": "brand", "s": "жK½'Ⓐж", "ok": null, "error": "brand: Contains invalid characters (got: \"жK½'Ⓐж\")", "unknown": null}
+{"kind": "brand", "s": ")🄰", "ok": null, "error": "brand: Contains invalid characters (got: ')🄰')", "unknown": null}
+{"kind": "brand", "s": ".", "ok": ".", "error": null, "unknown": false}
+{"kind": "brand", "s": ")kwNK한", "ok": ")kwNK한", "error": null, "unknown": false}
+{"kind": "brand", "s": "u9ً_🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'u9ً_🄰')", "unknown": null}
+{"kind": "brand", "s": "Nß株", "ok": "Nß株", "error": null, "unknown": false}
+{"kind": "brand", "s": "　ⅫZ", "ok": "ⅫZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "'́", "ok": null, "error": "brand: Contains invalid characters (got: \"'́\")", "unknown": null}
+{"kind": "brand", "s": "𐐀u🄰 ًİ한ǅ", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀u🄰 ًİ한ǅ')", "unknown": null}
+{"kind": "brand", "s": "oU½'한Wok", "ok": "oU½'한Wok", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t\t", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "Ukwͅ𐐀K(िิ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ukwͅ𐐀K(िิ')", "unknown": null}
+{"kind": "brand", "s": "\t®-ß", "ok": null, "error": "brand: Contains invalid characters (got: '®-ß')", "unknown": null}
+{"kind": "brand", "s": "oЁְZ.(_'İ", "ok": null, "error": "brand: Contains invalid characters (got: \"oЁְZ.(_'İ\")", "unknown": null}
+{"kind": "brand", "s": "ж", "ok": "ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "ͅ ß&ְK🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ ß&ְK🙂')", "unknown": null}
+{"kind": "brand", "s": "NⅫДk-　O®\u001c", "ok": null, "error": "brand: Contains invalid characters (got: 'NⅫДk-\\u3000O®')", "unknown": null}
+{"kind": "brand", "s": "  ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "a9oͅ&", "ok": null, "error": "brand: Contains invalid characters (got: 'a9oͅ&')", "unknown": null}
+{"kind": "brand", "s": "İДД9,0", "ok": "İДД9,0", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß½Zж)®🙂국ิ", "ok": null, "error": "brand: Contains invalid characters (got: 'ß½Zж)®🙂국ิ')", "unknown": null}
+{"kind": "brand", "s": ")²²🄰®", "ok": null, "error": "brand: Contains invalid characters (got: ')²²🄰®')", "unknown": null}
+{"kind": "brand", "s": "O", "ok": "O", "error": null, "unknown": false}
+{"kind": "brand", "s": "w株KNU\u001cжİ", "ok": "w株KNU\u001cжİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "w  🄰½®🄰ß", "ok": null, "error": "brand: Contains invalid characters (got: 'w\\xa0 🄰½®🄰ß')", "unknown": null}
+{"kind": "brand", "s": "u&Ё WN", "ok": "u&Ё WN", "error": null, "unknown": false}
+{"kind": "brand", "s": "Nि", "ok": null, "error": "brand: Contains invalid characters (got: 'Nि')", "unknown": null}
+{"kind": "brand", "s": "W국", "ok": "W국", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀Ⅻ®KZ🙂𐐀Д", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀Ⅻ®KZ🙂𐐀Д')", "unknown": null}
+{"kind": "brand", "s": "ि🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ि🙂')", "unknown": null}
+{"kind": "brand", "s": "®®ß.", "ok": null, "error": "brand: Contains invalid characters (got: '®®ß.')", "unknown": null}
+{"kind": "brand", "s": "N_½\u001cͅ국.🄰K", "ok": null, "error": "brand: Contains invalid characters (got: 'N_½\\x1cͅ국.🄰K')", "unknown": null}
+{"kind": "brand", "s": "w0™''국", "ok": null, "error": "brand: Contains invalid characters (got: \"w0™''국\")", "unknown": null}
+{"kind": "brand", "s": "İwUि(Kж", "ok": null, "error": "brand: Contains invalid characters (got: 'İwUि(Kж')", "unknown": null}
+{"kind": "brand", "s": "'𐐀𐐀.²", "ok": "'𐐀𐐀.²", "error": null, "unknown": false}
+{"kind": "brand", "s": "&한))İ .", "ok": "&한))İ .", "error": null, "unknown": false}
+{"kind": "brand", "s": "ZЁw)½한,", "ok": "ZЁw)½한,", "error": null, "unknown": false}
+{"kind": "brand", "s": "u", "ok": "u", "error": null, "unknown": false}
+{"kind": "brand", "s": "®국½𐐀жO", "ok": null, "error": "brand: Contains invalid characters (got: '®국½𐐀жO')", "unknown": null}
+{"kind": "brand", "s": "K국_™Ⅻ9𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'K국_™Ⅻ9𐐀')", "unknown": null}
+{"kind": "brand", "s": "국²", "ok": "국²", "error": null, "unknown": false}
+{"kind": "brand", "s": "жKİ𐐀Zְko ", "ok": null, "error": "brand: Contains invalid characters (got: 'жKİ𐐀Zְko')", "unknown": null}
+{"kind": "brand", "s": "株ͅ ²o\tK-", "ok": null, "error": "brand: Contains invalid characters (got: '株ͅ ²o\\tK-')", "unknown": null}
+{"kind": "brand", "s": "株wK한(", "ok": "株wK한(", "error": null, "unknown": false}
+{"kind": "brand", "s": "®NKWW한", "ok": null, "error": "brand: Contains invalid characters (got: '®NKWW한')", "unknown": null}
+{"kind": "brand", "s": "🄰Ⓐ ", "ok": null, "error": "brand: Contains invalid characters (got: '🄰Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "®ً́.Ź", "ok": null, "error": "brand: Contains invalid characters (got: '®ً́.Ź')", "unknown": null}
+{"kind": "brand", "s": "oo株ͅaⅫoⒶ株", "ok": null, "error": "brand: Contains invalid characters (got: 'oo株ͅaⅫoⒶ株')", "unknown": null}
+{"kind": "brand", "s": "a®(W\u001cO0™", "ok": null, "error": "brand: Contains invalid characters (got: 'a®(W\\x1cO0™')", "unknown": null}
+{"kind": "brand", "s": "ً'- &한K", "ok": null, "error": "brand: Contains invalid characters (got: \"ً'-\\xa0&한K\")", "unknown": null}
+{"kind": "brand", "s": "W", "ok": "W", "error": null, "unknown": false}
+{"kind": "brand", "s": "국 ", "ok": "국", "error": null, "unknown": false}
+{"kind": "brand", "s": "UЁkि́W", "ok": null, "error": "brand: Contains invalid characters (got: 'UЁkि́W')", "unknown": null}
+{"kind": "brand", "s": "0_", "ok": "0_", "error": null, "unknown": false}
+{"kind": "brand", "s": "KO,жً-N", "ok": null, "error": "brand: Contains invalid characters (got: 'KO,жً-N')", "unknown": null}
+{"kind": "brand", "s": "9WUְ🄰9wu,", "ok": null, "error": "brand: Contains invalid characters (got: '9WUְ🄰9wu,')", "unknown": null}
+{"kind": "brand", "s": "UO𐐀 𐐀_)", "ok": "UO𐐀 𐐀_)", "error": null, "unknown": false}
+{"kind": "brand", "s": "²aßً", "ok": null, "error": "brand: Contains invalid characters (got: '²aßً')", "unknown": null}
+{"kind": "brand", "s": "²िًЁ½Ⓐ-ßu", "ok": null, "error": "brand: Contains invalid characters (got: '²िًЁ½Ⓐ-ßu')", "unknown": null}
+{"kind": "brand", "s": "9&", "ok": "9&", "error": null, "unknown": false}
+{"kind": "brand", "s": "OO🄰국n", "ok": null, "error": "brand: Contains invalid characters (got: 'OO🄰국n')", "unknown": null}
+{"kind": "brand", "s": "²w", "ok": "²w", "error": null, "unknown": false}
+{"kind": "brand", "s": ".Д-ͅ²", "ok": null, "error": "brand: Contains invalid characters (got: '.Д-ͅ²')", "unknown": null}
+{"kind": "brand", "s": "ิ™ิ)®", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ™ิ)®')", "unknown": null}
+{"kind": "brand", "s": "İ", "ok": "İ", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ka-n　株o ", "ok": "Ka-n　株o", "error": null, "unknown": false}
+{"kind": "brand", "s": "-²Ⓐ\u001cि", "ok": null, "error": "brand: Contains invalid characters (got: '-²Ⓐ\\x1cि')", "unknown": null}
+{"kind": "brand", "s": "0k aิZ", "ok": null, "error": "brand: Contains invalid characters (got: '0k aิZ')", "unknown": null}
+{"kind": "brand", "s": ", &.", "ok": ", &.", "error": null, "unknown": false}
+{"kind": "brand", "s": "W&", "ok": "W&", "error": null, "unknown": false}
+{"kind": "brand", "s": "½́", "ok": null, "error": "brand: Contains invalid characters (got: '½́')", "unknown": null}
+{"kind": "brand", "s": "株株u&™", "ok": null, "error": "brand: Contains invalid characters (got: '株株u&™')", "unknown": null}
+{"kind": "brand", "s": "ж9™", "ok": null, "error": "brand: Contains invalid characters (got: 'ж9™')", "unknown": null}
+{"kind": "brand", "s": "ि", "ok": null, "error": "brand: Contains invalid characters (got: 'ि')", "unknown": null}
+{"kind": "brand", "s": "(Дж ", "ok": "(Дж", "error": null, "unknown": false}
+{"kind": "brand", "s": "aД-oְ🙂한", "ok": null, "error": "brand: Contains invalid characters (got: 'aД-oְ🙂한')", "unknown": null}
+{"kind": "brand", "s": "국ְًⒶw '-K", "ok": null, "error": "brand: Contains invalid characters (got: \"국ְًⒶw '-K\")", "unknown": null}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "Ko  'a_\u001c국", "ok": "Ko  'a_\u001c국", "error": null, "unknown": false}
+{"kind": "brand", "s": "WK'²국𐐀™ְ", "ok": null, "error": "brand: Contains invalid characters (got: \"WK'²국𐐀™ְ\")", "unknown": null}
+{"kind": "brand", "s": "　N", "ok": "N", "error": null, "unknown": false}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "aжKǅK", "ok": "aжKǅK", "error": null, "unknown": false}
+{"kind": "brand", "s": "®nK_국Д𐐀(", "ok": null, "error": "brand: Contains invalid characters (got: '®nK_국Д𐐀(')", "unknown": null}
+{"kind": "brand", "s": "́ß", "ok": null, "error": "brand: Contains invalid characters (got: '́ß')", "unknown": null}
+{"kind": "brand", "s": "🙂_,U'o", "ok": null, "error": "brand: Contains invalid characters (got: \"🙂_,U'o\")", "unknown": null}
+{"kind": "brand", "s": " ิuW𐐀.KД", "ok": null, "error": "brand: Contains invalid characters (got: 'ิuW𐐀.KД')", "unknown": null}
+{"kind": "brand", "s": "ิǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิǅ')", "unknown": null}
+{"kind": "brand", "s": "K", "ok": "K", "error": null, "unknown": false}
+{"kind": "brand", "s": "0\t™-™", "ok": null, "error": "brand: Contains invalid characters (got: '0\\t™-™')", "unknown": null}
+{"kind": "brand", "s": "kZְ0k", "ok": null, "error": "brand: Contains invalid characters (got: 'kZְ0k')", "unknown": null}
+{"kind": "brand", "s": "Ё", "ok": "Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "K0N", "ok": "K0N", "error": null, "unknown": false}
+{"kind": "brand", "s": "K™ि", "ok": null, "error": "brand: Contains invalid characters (got: 'K™ि')", "unknown": null}
+{"kind": "brand", "s": "\u001c-_　.İw", "ok": "-_　.İw", "error": null, "unknown": false}
+{"kind": "brand", "s": "aWⅫ\u001c", "ok": "aWⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "İu🄰0K", "ok": null, "error": "brand: Contains invalid characters (got: 'İu🄰0K')", "unknown": null}
+{"kind": "brand", "s": "o한 Ё株िǅД", "ok": null, "error": "brand: Contains invalid characters (got: 'o한\\xa0Ё株िǅД')", "unknown": null}
+{"kind": "brand", "s": "WЁNͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'WЁNͅ')", "unknown": null}
+{"kind": "brand", "s": "ְДًOU)", "ok": null, "error": "brand: Contains invalid characters (got: 'ְДًOU)')", "unknown": null}
+{"kind": "brand", "s": "9İЁ", "ok": "9İЁ", "error": null, "unknown": false}
+{"kind": "brand", "s": "½🄰", "ok": null, "error": "brand: Contains invalid characters (got: '½🄰')", "unknown": null}
+{"kind": "brand", "s": "　O,Ё", "ok": "O,Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิͅ')", "unknown": null}
+{"kind": "brand", "s": "k,ЁW0ж🄰N", "ok": null, "error": "brand: Contains invalid characters (got: 'k,ЁW0ж🄰N')", "unknown": null}
+{"kind": "brand", "s": "9N&U", "ok": "9N&U", "error": null, "unknown": false}
+{"kind": "brand", "s": "NЁ™.", "ok": null, "error": "brand: Contains invalid characters (got: 'NЁ™.')", "unknown": null}
+{"kind": "brand", "s": "ⅫZ", "ok": "ⅫZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְً　K)™", "ok": null, "error": "brand: Contains invalid characters (got: 'ְً\\u3000K)™')", "unknown": null}
+{"kind": "brand", "s": "K　O", "ok": "K　O", "error": null, "unknown": false}
+{"kind": "brand", "s": "™ิOwkZß", "ok": null, "error": "brand: Contains invalid characters (got: '™ิOwkZß')", "unknown": null}
+{"kind": "brand", "s": "O-́", "ok": null, "error": "brand: Contains invalid characters (got: 'O-́')", "unknown": null}
+{"kind": "brand", "s": "_ß株ⅫⅫ0nİ", "ok": "_ß株ⅫⅫ0nİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "O ™\t", "ok": null, "error": "brand: Contains invalid characters (got: 'O\\xa0™')", "unknown": null}
+{"kind": "brand", "s": " 0ͅⅫ)U", "ok": null, "error": "brand: Contains invalid characters (got: '0ͅⅫ)U')", "unknown": null}
+{"kind": "brand", "s": "ǅ", "ok": "ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ًͅ,w", "ok": null, "error": "brand: Contains invalid characters (got: 'ًͅ,w')", "unknown": null}
+{"kind": "brand", "s": "́ि  N\t株", "ok": null, "error": "brand: Contains invalid characters (got: '́ि\\xa0 N\\t株')", "unknown": null}
+{"kind": "brand", "s": "²국w'", "ok": "²국w'", "error": null, "unknown": false}
+{"kind": "brand", "s": ",🄰  ,nً", "ok": null, "error": "brand: Contains invalid characters (got: ',🄰\\u2028\\u2028,nً')", "unknown": null}
+{"kind": "brand", "s": "u®,", "ok": null, "error": "brand: Contains invalid characters (got: 'u®,')", "unknown": null}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "\t.　ि).ⒶW", "ok": null, "error": "brand: Contains invalid characters (got: '.\\u3000ि).ⒶW')", "unknown": null}
+{"kind": "brand", "s": "_KU™́-O", "ok": null, "error": "brand: Contains invalid characters (got: '_KU™́-O')", "unknown": null}
+{"kind": "brand", "s": "ß(Ⓐu한W🄰ж", "ok": null, "error": "brand: Contains invalid characters (got: 'ß(Ⓐu한W🄰ж')", "unknown": null}
+{"kind": "brand", "s": "Kk", "ok": "Kk", "error": null, "unknown": false}
+{"kind": "brand", "s": "-ًǅ ", "ok": null, "error": "brand: Contains invalid characters (got: '-ًǅ')", "unknown": null}
+{"kind": "brand", "s": "Ё\t", "ok": "Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "한ְ한🙂🄰U", "ok": null, "error": "brand: Contains invalid characters (got: '한ְ한🙂🄰U')", "unknown": null}
+{"kind": "brand", "s": "ka　.", "ok": "ka　.", "error": null, "unknown": false}
+{"kind": "brand", "s": "　² ", "ok": "²", "error": null, "unknown": false}
+{"kind": "brand", "s": "oó9", "ok": null, "error": "brand: Contains invalid characters (got: 'oó9')", "unknown": null}
+{"kind": "brand", "s": "́)& &　W", "ok": null, "error": "brand: Contains invalid characters (got: '́)& &\\u3000W')", "unknown": null}
+{"kind": "brand", "s": "ⅫoЁ　ǅ²", "ok": "ⅫoЁ　ǅ²", "error": null, "unknown": false}
+{"kind": "brand", "s": "K²국-'-NO", "ok": "K²국-'-NO", "error": null, "unknown": false}
+{"kind": "brand", "s": "_ְ™", "ok": null, "error": "brand: Contains invalid characters (got: '_ְ™')", "unknown": null}
+{"kind": "brand", "s": "(9-0국k", "ok": "(9-0국k", "error": null, "unknown": false}
+{"kind": "brand", "s": "Uo,ж　𐐀́(𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'Uo,ж\\u3000𐐀́(𐐀')", "unknown": null}
+{"kind": "brand", "s": "uि", "ok": null, "error": "brand: Contains invalid characters (got: 'uि')", "unknown": null}
+{"kind": "brand", "s": "\tि", "ok": null, "error": "brand: Contains invalid characters (got: 'ि')", "unknown": null}
+{"kind": "brand", "s": "ͅ국 ,ǅ국 　 ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ국\\xa0,ǅ국')", "unknown": null}
+{"kind": "brand", "s": "²́🄰한²²0KД", "ok": null, "error": "brand: Contains invalid characters (got: '²́🄰한²²0KД')", "unknown": null}
+{"kind": "brand", "s": "w　ßK0　nЁK", "ok": "w　ßK0　nЁK", "error": null, "unknown": false}
+{"kind": "brand", "s": "_0Ⅻ", "ok": "_0Ⅻ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ж&n½", "ok": "ж&n½", "error": null, "unknown": false}
+{"kind": "brand", "s": "İิً™Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: 'İิً™Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "İ&ж", "ok": "İ&ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "국k²\u001c한한,🙂🙂", "ok": null, "error": "brand: Contains invalid characters (got: '국k²\\x1c한한,🙂🙂')", "unknown": null}
+{"kind": "brand", "s": "kְW🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'kְW🄰')", "unknown": null}
+{"kind": "brand", "s": "ß🙂Ё株", "ok": null, "error": "brand: Contains invalid characters (got: 'ß🙂Ё株')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ w한wnn", "ok": "Ⅻ w한wnn", "error": null, "unknown": false}
+{"kind": "brand", "s": "™,½", "ok": null, "error": "brand: Contains invalid characters (got: '™,½')", "unknown": null}
+{"kind": "brand", "s": "kN　Za®\u001cͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'kN\\u3000Za®\\x1cͅ')", "unknown": null}
+{"kind": "brand", "s": "K ", "ok": "K", "error": null, "unknown": false}
+{"kind": "brand", "s": "'KⅫ🄰nि", "ok": null, "error": "brand: Contains invalid characters (got: \"'KⅫ🄰nि\")", "unknown": null}
+{"kind": "brand", "s": "Ⓐk　ิ국Zิ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐk\\u3000ิ국Zิ')", "unknown": null}
+{"kind": "brand", "s": "ि0", "ok": null, "error": "brand: Contains invalid characters (got: 'ि0')", "unknown": null}
+{"kind": "brand", "s": "uिิ🙂K²🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'uिิ🙂K²🄰')", "unknown": null}
+{"kind": "brand", "s": "²®", "ok": null, "error": "brand: Contains invalid characters (got: '²®')", "unknown": null}
+{"kind": "brand", "s": "Дw", "ok": "Дw", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д™жN(( ⒶK", "ok": null, "error": "brand: Contains invalid characters (got: 'Д™жN(( ⒶK')", "unknown": null}
+{"kind": "brand", "s": "株²Z aO²(™", "ok": null, "error": "brand: Contains invalid characters (got: '株²Z aO²(™')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ́ǅ Kǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ́ǅ\\xa0Kǅ')", "unknown": null}
+{"kind": "brand", "s": "aKW0ְ", "ok": null, "error": "brand: Contains invalid characters (got: 'aKW0ְ')", "unknown": null}
+{"kind": "brand", "s": "K.½K ", "ok": "K.½K", "error": null, "unknown": false}
+{"kind": "brand", "s": "K　n&İnً🄰ß", "ok": null, "error": "brand: Contains invalid characters (got: 'K\\u3000n&İnً🄰ß')", "unknown": null}
+{"kind": "brand", "s": "9жuְ", "ok": null, "error": "brand: Contains invalid characters (got: '9жuְ')", "unknown": null}
+{"kind": "brand", "s": "ि🄰ZЁK_ ", "ok": null, "error": "brand: Contains invalid characters (got: 'ि🄰ZЁK_')", "unknown": null}
+{"kind": "brand", "s": ".🄰wWжि ,Z", "ok": null, "error": "brand: Contains invalid characters (got: '.🄰wWжि\\xa0,Z')", "unknown": null}
+{"kind": "brand", "s": "한(U.", "ok": "한(U.", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д,　ًǅ株0한", "ok": null, "error": "brand: Contains invalid characters (got: 'Д,\\u3000ًǅ株0한')", "unknown": null}
+{"kind": "brand", "s": " 🄰ิ𐐀", "ok": null, "error": "brand: Contains invalid characters (got: '🄰ิ𐐀')", "unknown": null}
+{"kind": "brand", "s": "Z, 9u9", "ok": "Z, 9u9", "error": null, "unknown": false}
+{"kind": "brand", "s": "kⅫO)9_́", "ok": null, "error": "brand: Contains invalid characters (got: 'kⅫO)9_́')", "unknown": null}
+{"kind": "brand", "s": "ְͅǅNⒶְß_", "ok": null, "error": "brand: Contains invalid characters (got: 'ְͅǅNⒶְß_')", "unknown": null}
+{"kind": "brand", "s": "9K", "ok": "9K", "error": null, "unknown": false}
+{"kind": "brand", "s": "́Ё", "ok": null, "error": "brand: Contains invalid characters (got: '́Ё')", "unknown": null}
+{"kind": "brand", "s": "W국 🙂®", "ok": null, "error": "brand: Contains invalid characters (got: 'W국 🙂®')", "unknown": null}
+{"kind": "brand", "s": "\t'\u001c🙂Z)", "ok": null, "error": "brand: Contains invalid characters (got: \"'\\x1c🙂Z)\")", "unknown": null}
+{"kind": "brand", "s": "&한U🙂Oİ&N®", "ok": null, "error": "brand: Contains invalid characters (got: '&한U🙂Oİ&N®')", "unknown": null}
+{"kind": "brand", "s": "ि", "ok": null, "error": "brand: Contains invalid characters (got: 'ि')", "unknown": null}
+{"kind": "brand", "s": "(국_", "ok": "(국_", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְДⒶ\t)", "ok": null, "error": "brand: Contains invalid characters (got: 'ְДⒶ\\t)')", "unknown": null}
+{"kind": "brand", "s": "ًauิְً́N", "ok": null, "error": "brand: Contains invalid characters (got: 'ًauิְً́N')", "unknown": null}
+{"kind": "brand", "s": "(", "ok": "(", "error": null, "unknown": false}
+{"kind": "brand", "s": ",Z®국ww", "ok": null, "error": "brand: Contains invalid characters (got: ',Z®국ww')", "unknown": null}
+{"kind": "brand", "s": "O\t", "ok": "O", "error": null, "unknown": false}
+{"kind": "brand", "s": " kkД\u001cZͅu", "ok": null, "error": "brand: Contains invalid characters (got: 'kkД\\x1cZͅu')", "unknown": null}
+{"kind": "brand", "s": "a株жuิ🄰한™", "ok": null, "error": "brand: Contains invalid characters (got: 'a株жuิ🄰한™')", "unknown": null}
+{"kind": "brand", "s": "한NZßw", "ok": "한NZßw", "error": null, "unknown": false}
+{"kind": "brand", "s": "®ְßU", "ok": null, "error": "brand: Contains invalid characters (got: '®ְßU')", "unknown": null}
+{"kind": "brand", "s": "\tu&", "ok": "u&", "error": null, "unknown": false}
+{"kind": "brand", "s": "株N0🄰,U", "ok": null, "error": "brand: Contains invalid characters (got: '株N0🄰,U')", "unknown": null}
+{"kind": "brand", "s": "🙂K®🄰", "ok": null, "error": "brand: Contains invalid characters (got: '🙂K®🄰')", "unknown": null}
+{"kind": "brand", "s": "&a🄰K𐐀Ⅻ ", "ok": null, "error": "brand: Contains invalid characters (got: '&a🄰K𐐀Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "िİิД9", "ok": null, "error": "brand: Contains invalid characters (got: 'िİิД9')", "unknown": null}
+{"kind": "brand", "s": "🙂🄰½", "ok": null, "error": "brand: Contains invalid characters (got: '🙂🄰½')", "unknown": null}
+{"kind": "brand", "s": "U\t株((", "ok": "U\t株((", "error": null, "unknown": false}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "ͅ𐐀한™ًⅫ🄰k", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ𐐀한™ًⅫ🄰k')", "unknown": null}
+{"kind": "brand", "s": "ǅ𐐀k,0Ń", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅ𐐀k,0Ń')", "unknown": null}
+{"kind": "brand", "s": "ि　ⒶwK", "ok": null, "error": "brand: Contains invalid characters (got: 'ि\\u3000ⒶwK')", "unknown": null}
+{"kind": "brand", "s": "ß\t)́🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'ß\\t)́🄰')", "unknown": null}
+{"kind": "brand", "s": "U 0 ", "ok": "U 0", "error": null, "unknown": false}
+{"kind": "brand", "s": " ½국", "ok": "½국", "error": null, "unknown": false}
+{"kind": "brand", "s": "O(0한", "ok": "O(0한", "error": null, "unknown": false}
+{"kind": "brand", "s": "ж株  Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: 'ж株\\xa0 Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "n　Ⓐ²½a", "ok": null, "error": "brand: Contains invalid characters (got: 'n\\u3000Ⓐ²½a')", "unknown": null}
+{"kind": "brand", "s": " &Ⅻж(　ж", "ok": "&Ⅻж(　ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "_½ k'", "ok": "_½ k'", "error": null, "unknown": false}
+{"kind": "brand", "s": " ))🄰™", "ok": null, "error": "brand: Contains invalid characters (got: '))🄰™')", "unknown": null}
+{"kind": "brand", "s": "𐐀K,ً株,u ", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀K,ً株,u')", "unknown": null}
+{"kind": "brand", "s": "O\u001cn", "ok": "O\u001cn", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰Ⅻ™'K™u-W", "ok": null, "error": "brand: Contains invalid characters (got: \"🄰Ⅻ™'K™u-W\")", "unknown": null}
+{"kind": "brand", "s": "OⅫ", "ok": "OⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ9Oͅ&Uu", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ9Oͅ&Uu')", "unknown": null}
+{"kind": "brand", "s": "Z", "ok": "Z", "error": null, "unknown": false}
+{"kind": "brand", "s": "ً🙂o.-Д", "ok": null, "error": "brand: Contains invalid characters (got: 'ً🙂o.-Д')", "unknown": null}
+{"kind": "brand", "s": "한🄰𐐀🄰ิ", "ok": null, "error": "brand: Contains invalid characters (got: '한🄰𐐀🄰ิ')", "unknown": null}
+{"kind": "brand", "s": "ְ́N(", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ́N(')", "unknown": null}
+{"kind": "brand", "s": "ͅ𐐀🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ𐐀🙂')", "unknown": null}
+{"kind": "brand", "s": "िЁิW-", "ok": null, "error": "brand: Contains invalid characters (got: 'िЁิW-')", "unknown": null}
+{"kind": "brand", "s": "_KKNW_²株k", "ok": "_KKNW_²株k", "error": null, "unknown": false}
+{"kind": "brand", "s": "　\tิ株ً\t", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ株ً')", "unknown": null}
+{"kind": "brand", "s": "0ͅ.", "ok": null, "error": "brand: Contains invalid characters (got: '0ͅ.')", "unknown": null}
+{"kind": "brand", "s": "_🄰a", "ok": null, "error": "brand: Contains invalid characters (got: '_🄰a')", "unknown": null}
+{"kind": "brand", "s": "'", "ok": "'", "error": null, "unknown": false}
+{"kind": "brand", "s": "  &a™", "ok": null, "error": "brand: Contains invalid characters (got: '&a™')", "unknown": null}
+{"kind": "brand", "s": ")́ao9株wOְ", "ok": null, "error": "brand: Contains invalid characters (got: ')́ao9株wOְ')", "unknown": null}
+{"kind": "brand", "s": ")&", "ok": ")&", "error": null, "unknown": false}
+{"kind": "brand", "s": "　", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "한& N'İ", "ok": "한& N'İ", "error": null, "unknown": false}
+{"kind": "brand", "s": "aЁ²Д한ж", "ok": "aЁ²Д한ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "wְ", "ok": null, "error": "brand: Contains invalid characters (got: 'wְ')", "unknown": null}
+{"kind": "brand", "s": "Uि ", "ok": null, "error": "brand: Contains invalid characters (got: 'Uि')", "unknown": null}
+{"kind": "brand", "s": "İ株u", "ok": "İ株u", "error": null, "unknown": false}
+{"kind": "brand", "s": " ²oW-K².", "ok": "²oW-K².", "error": null, "unknown": false}
+{"kind": "brand", "s": ")ि&Ё_ww0", "ok": null, "error": "brand: Contains invalid characters (got: ')ि&Ё_ww0')", "unknown": null}
+{"kind": "brand", "s": "ิNЁUZ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิNЁUZ')", "unknown": null}
+{"kind": "brand", "s": "ً한ְa한국 ", "ok": null, "error": "brand: Contains invalid characters (got: 'ً한ְa한국')", "unknown": null}
+{"kind": "brand", "s": "🄰́n", "ok": null, "error": "brand: Contains invalid characters (got: '🄰́n')", "unknown": null}
+{"kind": "brand", "s": ",kß국ж", "ok": ",kß국ж", "error": null, "unknown": false}
+{"kind": "brand", "s": "Дß", "ok": "Дß", "error": null, "unknown": false}
+{"kind": "brand", "s": "ZW", "ok": "ZW", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⓐ𐐀²™İ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ𐐀²™İ')", "unknown": null}
+{"kind": "brand", "s": "OЁN(Z", "ok": "OЁN(Z", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t)oिKw", "ok": null, "error": "brand: Contains invalid characters (got: ')oिKw')", "unknown": null}
+{"kind": "brand", "s": "　_　o국ְ ", "ok": null, "error": "brand: Contains invalid characters (got: '_\\u3000o국ְ')", "unknown": null}
+{"kind": "brand", "s": "™U™½K\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '™U™½K')", "unknown": null}
+{"kind": "brand", "s": "uİ&", "ok": "uİ&", "error": null, "unknown": false}
+{"kind": "brand", "s": "🙂½N( Z", "ok": null, "error": "brand: Contains invalid characters (got: '🙂½N(\\u2028Z')", "unknown": null}
+{"kind": "brand", "s": "ิ-", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ-')", "unknown": null}
+{"kind": "brand", "s": "🄰ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '🄰ͅ')", "unknown": null}
+{"kind": "brand", "s": "(İ™\tK,　", "ok": null, "error": "brand: Contains invalid characters (got: '(İ™\\tK,')", "unknown": null}
+{"kind": "brand", "s": " ⒶिًًU", "ok": null, "error": "brand: Contains invalid characters (got: 'ⒶिًًU')", "unknown": null}
+{"kind": "brand", "s": "株ooि-Д", "ok": null, "error": "brand: Contains invalid characters (got: '株ooि-Д')", "unknown": null}
+{"kind": "brand", "s": "Ё ,K", "ok": "Ё ,K", "error": null, "unknown": false}
+{"kind": "brand", "s": "wknⅫжⒶ™", "ok": null, "error": "brand: Contains invalid characters (got: 'wknⅫжⒶ™')", "unknown": null}
+{"kind": "brand", "s": "Uǅ한ְ", "ok": null, "error": "brand: Contains invalid characters (got: 'Uǅ한ְ')", "unknown": null}
+{"kind": "brand", "s": "u0W", "ok": "u0W", "error": null, "unknown": false}
+{"kind": "brand", "s": "N", "ok": "N", "error": null, "unknown": false}
+{"kind": "brand", "s": "²", "ok": "²", "error": null, "unknown": false}
+{"kind": "brand", "s": "\u001cWW", "ok": "WW", "error": null, "unknown": false}
+{"kind": "brand", "s": ",0ि ", "ok": null, "error": "brand: Contains invalid characters (got: ',0ि')", "unknown": null}
+{"kind": "brand", "s": "́u  ß&N&", "ok": null, "error": "brand: Contains invalid characters (got: '́u\\xa0 ß&N&')", "unknown": null}
+{"kind": "brand", "s": "9🙂Ⓐo\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '9🙂Ⓐo')", "unknown": null}
+{"kind": "brand", "s": "Дİж", "ok": "Дİж", "error": null, "unknown": false}
+{"kind": "brand", "s": "́KK株", "ok": null, "error": "brand: Contains invalid characters (got: '́KK株')", "unknown": null}
+{"kind": "brand", "s": "한株株KßД0", "ok": "한株株KßД0", "error": null, "unknown": false}
+{"kind": "brand", "s": "　ְДK", "ok": null, "error": "brand: Contains invalid characters (got: 'ְДK')", "unknown": null}
+{"kind": "brand", "s": "™ußЁ　ǅw&ि", "ok": null, "error": "brand: Contains invalid characters (got: '™ußЁ\\u3000ǅw&ि')", "unknown": null}
+{"kind": "brand", "s": "aß0O", "ok": "aß0O", "error": null, "unknown": false}
+{"kind": "brand", "s": "́", "ok": null, "error": "brand: Contains invalid characters (got: '́')", "unknown": null}
+{"kind": "brand", "s": "ְД", "ok": null, "error": "brand: Contains invalid characters (got: 'ְД')", "unknown": null}
+{"kind": "brand", "s": "'N", "ok": "'N", "error": null, "unknown": false}
+{"kind": "brand", "s": ", İж-. w", "ok": ", İж-. w", "error": null, "unknown": false}
+{"kind": "brand", "s": "'ً🄰", "ok": null, "error": "brand: Contains invalid characters (got: \"'ً🄰\")", "unknown": null}
+{"kind": "brand", "s": "ि　n", "ok": null, "error": "brand: Contains invalid characters (got: 'ि\\u3000n')", "unknown": null}
+{"kind": "brand", "s": "' İ　ً", "ok": null, "error": "brand: Contains invalid characters (got: \"' İ\\u3000ً\")", "unknown": null}
+{"kind": "brand", "s": "\u001c WЁZOͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'WЁZOͅ')", "unknown": null}
+{"kind": "brand", "s": "ЁW\u001c국0 ", "ok": "ЁW\u001c국0", "error": null, "unknown": false}
+{"kind": "brand", "s": "(ְि ½́한한 ", "ok": null, "error": "brand: Contains invalid characters (got: '(ְि ½́한한')", "unknown": null}
+{"kind": "brand", "s": "0🄰k", "ok": null, "error": "brand: Contains invalid characters (got: '0🄰k')", "unknown": null}
+{"kind": "brand", "s": "Дaǅж K&", "ok": "Дaǅж K&", "error": null, "unknown": false}
+{"kind": "brand", "s": "®(株िͅ", "ok": null, "error": "brand: Contains invalid characters (got: '®(株िͅ')", "unknown": null}
+{"kind": "brand", "s": "UְⒶ09ְ한wß", "ok": null, "error": "brand: Contains invalid characters (got: 'UְⒶ09ְ한wß')", "unknown": null}
+{"kind": "brand", "s": " a--a™®국", "ok": null, "error": "brand: Contains invalid characters (got: 'a--a™®국')", "unknown": null}
+{"kind": "brand", "s": "&ⒶًⅫ𐐀Д®İְ", "ok": null, "error": "brand: Contains invalid characters (got: '&ⒶًⅫ𐐀Д®İְ')", "unknown": null}
+{"kind": "brand", "s": "ú0", "ok": null, "error": "brand: Contains invalid characters (got: 'ú0')", "unknown": null}
+{"kind": "brand", "s": "²o", "ok": "²o", "error": null, "unknown": false}
+{"kind": "brand", "s": " 0한9İ\u001c(", "ok": "0한9İ\u001c(", "error": null, "unknown": false}
+{"kind": "brand", "s": "n한", "ok": "n한", "error": null, "unknown": false}
+{"kind": "brand", "s": " w", "ok": "w", "error": null, "unknown": false}
+{"kind": "brand", "s": "WUak®®", "ok": null, "error": "brand: Contains invalid characters (got: 'WUak®®')", "unknown": null}
+{"kind": "brand", "s": "aß-🙂िK", "ok": null, "error": "brand: Contains invalid characters (got: 'aß-🙂िK')", "unknown": null}
+{"kind": "brand", "s": "W)wิk🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'W)wิk🙂')", "unknown": null}
+{"kind": "brand", "s": "ְ🙂9  9", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ🙂9\\xa0 9')", "unknown": null}
+{"kind": "brand", "s": "ⅫO ²", "ok": "ⅫO ²", "error": null, "unknown": false}
+{"kind": "brand", "s": "w(½Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: 'w(½Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "ְn", "ok": null, "error": "brand: Contains invalid characters (got: 'ְn')", "unknown": null}
+{"kind": "brand", "s": "&株on)", "ok": "&株on)", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ½\u001cİwa.", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ½\\x1cİwa.')", "unknown": null}
+{"kind": "brand", "s": "국,Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: '국,Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "\tिO🄰Z한n🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'िO🄰Z한n🄰')", "unknown": null}
+{"kind": "brand", "s": "Ё9Nn9aً½Ё", "ok": null, "error": "brand: Contains invalid characters (got: 'Ё9Nn9aً½Ё')", "unknown": null}
+{"kind": "brand", "s": "²(", "ok": "²(", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅZ™🄰UZNİ", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅZ™🄰UZNİ')", "unknown": null}
+{"kind": "brand", "s": "ְ&Kְж", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ&Kְж')", "unknown": null}
+{"kind": "brand", "s": "O-.n0𐐀", "ok": "O-.n0𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": " (²", "ok": "(²", "error": null, "unknown": false}
+{"kind": "brand", "s": ",,WְK", "ok": null, "error": "brand: Contains invalid characters (got: ',,WְK')", "unknown": null}
+{"kind": "brand", "s": ",ͅ&™", "ok": null, "error": "brand: Contains invalid characters (got: ',ͅ&™')", "unknown": null}
+{"kind": "brand", "s": "'½nⒶ", "ok": null, "error": "brand: Contains invalid characters (got: \"'½nⒶ\")", "unknown": null}
+{"kind": "brand", "s": "kO.'N", "ok": "kO.'N", "error": null, "unknown": false}
+{"kind": "brand", "s": "🙂ж)", "ok": null, "error": "brand: Contains invalid characters (got: '🙂ж)')", "unknown": null}
+{"kind": "brand", "s": "한🄰　o k", "ok": null, "error": "brand: Contains invalid characters (got: '한🄰\\u3000o k')", "unknown": null}
+{"kind": "brand", "s": "िZ", "ok": null, "error": "brand: Contains invalid characters (got: 'िZ')", "unknown": null}
+{"kind": "brand", "s": "o.²n株𐐀", "ok": "o.²n株𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "'한&", "ok": "'한&", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀W\u001cİ", "ok": "𐐀W\u001cİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "'ְͅ", "ok": null, "error": "brand: Contains invalid characters (got: \"'ְͅ\")", "unknown": null}
+{"kind": "brand", "s": "™\u001c k🙂 İ", "ok": null, "error": "brand: Contains invalid characters (got: '™\\x1c\\xa0k🙂\\u2028İ')", "unknown": null}
+{"kind": "brand", "s": " ि\t ", "ok": null, "error": "brand: Contains invalid characters (got: 'ि')", "unknown": null}
+{"kind": "brand", "s": "_株®Nिǅu®ǅ", "ok": null, "error": "brand: Contains invalid characters (got: '_株®Nिǅu®ǅ')", "unknown": null}
+{"kind": "brand", "s": "®жְ)\tǅ𐐀", "ok": null, "error": "brand: Contains invalid characters (got: '®жְ)\\tǅ𐐀')", "unknown": null}
+{"kind": "brand", "s": " O(ิ Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: 'O(ิ\\u2028Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "&🙂(Ⓐ𐐀 국ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '&🙂(Ⓐ𐐀 국ͅ')", "unknown": null}
+{"kind": "brand", "s": " \u001cж.한 Д", "ok": "ж.한 Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "　Ⅻ WЁoิ한", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻ\\xa0WЁoิ한')", "unknown": null}
+{"kind": "brand", "s": "an𐐀ิ", "ok": null, "error": "brand: Contains invalid characters (got: 'an𐐀ิ')", "unknown": null}
+{"kind": "brand", "s": "'KДKn", "ok": "'KДKn", "error": null, "unknown": false}
+{"kind": "brand", "s": "N²ि", "ok": null, "error": "brand: Contains invalid characters (got: 'N²ि')", "unknown": null}
+{"kind": "brand", "s": "0", "ok": "0", "error": null, "unknown": false}
+{"kind": "brand", "s": ")", "ok": ")", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀O", "ok": "𐐀O", "error": null, "unknown": false}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "no O\u001cK™🄰&", "ok": null, "error": "brand: Contains invalid characters (got: 'no\\xa0O\\x1cK™🄰&')", "unknown": null}
+{"kind": "brand", "s": "́K🄰ßßְิ", "ok": null, "error": "brand: Contains invalid characters (got: '́K🄰ßßְิ')", "unknown": null}
+{"kind": "brand", "s": "🙂9O\t", "ok": null, "error": "brand: Contains invalid characters (got: '🙂9O')", "unknown": null}
+{"kind": "brand", "s": "\u001cK-ß", "ok": "K-ß", "error": null, "unknown": false}
+{"kind": "brand", "s": "oД국ͅKKְ", "ok": null, "error": "brand: Contains invalid characters (got: 'oД국ͅKKְ')", "unknown": null}
+{"kind": "brand", "s": "k&", "ok": "k&", "error": null, "unknown": false}
+{"kind": "brand", "s": "Kً　0)_", "ok": null, "error": "brand: Contains invalid characters (got: 'Kً\\u30000)_')", "unknown": null}
+{"kind": "brand", "s": "ְЁ(oİⅫ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְЁ(oİⅫ')", "unknown": null}
+{"kind": "brand", "s": "wЁaิ,²", "ok": null, "error": "brand: Contains invalid characters (got: 'wЁaิ,²')", "unknown": null}
+{"kind": "brand", "s": "na국aͅ국N.", "ok": null, "error": "brand: Contains invalid characters (got: 'na국aͅ국N.')", "unknown": null}
+{"kind": "brand", "s": "((KU🄰,🙂жn", "ok": null, "error": "brand: Contains invalid characters (got: '((KU🄰,🙂жn')", "unknown": null}
+{"kind": "brand", "s": "　ְZ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְZ')", "unknown": null}
+{"kind": "brand", "s": "İǅ)𐐀İ𐐀🙂.", "ok": null, "error": "brand: Contains invalid characters (got: 'İǅ)𐐀İ𐐀🙂.')", "unknown": null}
+{"kind": "brand", "s": "²", "ok": "²", "error": null, "unknown": false}
+{"kind": "brand", "s": "&_\tͅZжж", "ok": null, "error": "brand: Contains invalid characters (got: '&_\\tͅZжж')", "unknown": null}
+{"kind": "brand", "s": "W™,Ё®²½", "ok": null, "error": "brand: Contains invalid characters (got: 'W™,Ё®²½')", "unknown": null}
+{"kind": "brand", "s": "ิ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ')", "unknown": null}
+{"kind": "brand", "s": "_Ẃ", "ok": null, "error": "brand: Contains invalid characters (got: '_Ẃ')", "unknown": null}
+{"kind": "brand", "s": "-K", "ok": "-K", "error": null, "unknown": false}
+{"kind": "brand", "s": "&", "ok": "&", "error": null, "unknown": false}
+{"kind": "brand", "s": "UUa\u001c　WͅnN", "ok": null, "error": "brand: Contains invalid characters (got: 'UUa\\x1c\\u3000WͅnN')", "unknown": null}
+{"kind": "brand", "s": " Ua .kжu-", "ok": "Ua .kжu-", "error": null, "unknown": false}
+{"kind": "brand", "s": " oİ한Oo국　u", "ok": "oİ한Oo국　u", "error": null, "unknown": false}
+{"kind": "brand", "s": "\tİ²an'ж.", "ok": "İ²an'ж.", "error": null, "unknown": false}
+{"kind": "brand", "s": ".ͅ(aw", "ok": null, "error": "brand: Contains invalid characters (got: '.ͅ(aw')", "unknown": null}
+{"kind": "brand", "s": "ิⅫ0🄰K9ิu'", "ok": null, "error": "brand: Contains invalid characters (got: \"ิⅫ0🄰K9ิu'\")", "unknown": null}
+{"kind": "brand", "s": "_-u株9.Ⓐǅ🙂", "ok": null, "error": "brand: Contains invalid characters (got: '_-u株9.Ⓐǅ🙂')", "unknown": null}
+{"kind": "brand", "s": "İu", "ok": "İu", "error": null, "unknown": false}
+{"kind": "brand", "s": "U(  ि", "ok": null, "error": "brand: Contains invalid characters (got: 'U(\\xa0\\xa0ि')", "unknown": null}
+{"kind": "brand", "s": "Д　국O", "ok": "Д　국O", "error": null, "unknown": false}
+{"kind": "brand", "s": "o𐐀_株ǅ '™", "ok": null, "error": "brand: Contains invalid characters (got: \"o𐐀_株ǅ '™\")", "unknown": null}
+{"kind": "brand", "s": "aoW-ⅫWKN", "ok": "aoW-ⅫWKN", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิДж", "ok": null, "error": "brand: Contains invalid characters (got: 'ิДж')", "unknown": null}
+{"kind": "brand", "s": "½(\u001cⅫְ- \u001c", "ok": null, "error": "brand: Contains invalid characters (got: '½(\\x1cⅫְ-')", "unknown": null}
+{"kind": "brand", "s": "U株", "ok": "U株", "error": null, "unknown": false}
+{"kind": "brand", "s": ")\u001c", "ok": ")", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิ한ְ́)", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ한ְ́)')", "unknown": null}
+{"kind": "brand", "s": "ⅫİİⒶ", "ok": null, "error": "brand: Contains invalid characters (got: 'ⅫİİⒶ')", "unknown": null}
+{"kind": "brand", "s": "'&k", "ok": "'&k", "error": null, "unknown": false}
+{"kind": "brand", "s": "u&ͅO0　.　'", "ok": null, "error": "brand: Contains invalid characters (got: \"u&ͅO0\\u3000.\\u3000'\")", "unknown": null}
+{"kind": "brand", "s": "_uͅ0\u001cًЁ株 ", "ok": null, "error": "brand: Contains invalid characters (got: '_uͅ0\\x1cًЁ株')", "unknown": null}
+{"kind": "brand", "s": "™жिn한. ", "ok": null, "error": "brand: Contains invalid characters (got: '™жिn한.')", "unknown": null}
+{"kind": "brand", "s": "-O株", "ok": "-O株", "error": null, "unknown": false}
+{"kind": "brand", "s": "u🙂ZZon", "ok": null, "error": "brand: Contains invalid characters (got: 'u🙂ZZon')", "unknown": null}
+{"kind": "brand", "s": "국,", "ok": "국,", "error": null, "unknown": false}
+{"kind": "brand", "s": "'k\u001c", "ok": "'k", "error": null, "unknown": false}
+{"kind": "brand", "s": "®) Ё", "ok": null, "error": "brand: Contains invalid characters (got: '®) Ё')", "unknown": null}
+{"kind": "brand", "s": "\u001c²", "ok": "²", "error": null, "unknown": false}
+{"kind": "brand", "s": "²株　)U\u001cW국\u001c", "ok": "²株　)U\u001cW국", "error": null, "unknown": false}
+{"kind": "brand", "s": "K½N®\u001c𐐀,o🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'K½N®\\x1c𐐀,o🄰')", "unknown": null}
+{"kind": "brand", "s": " .™(,ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '.™(,ͅ')", "unknown": null}
+{"kind": "brand", "s": "ً", "ok": null, "error": "brand: Contains invalid characters (got: 'ً')", "unknown": null}
+{"kind": "brand", "s": "Wְ0𐐀Ẃ", "ok": null, "error": "brand: Contains invalid characters (got: 'Wְ0𐐀Ẃ')", "unknown": null}
+{"kind": "brand", "s": "'한)", "ok": "'한)", "error": null, "unknown": false}
+{"kind": "brand", "s": "_🙂(", "ok": null, "error": "brand: Contains invalid characters (got: '_🙂(')", "unknown": null}
+{"kind": "brand", "s": "U²İ\u001c9UWж", "ok": "U²İ\u001c9UWж", "error": null, "unknown": false}
+{"kind": "brand", "s": "🙂\t🄰uิ9w-", "ok": null, "error": "brand: Contains invalid characters (got: '🙂\\t🄰uิ9w-')", "unknown": null}
+{"kind": "brand", "s": "Oิİ", "ok": null, "error": "brand: Contains invalid characters (got: 'Oิİ')", "unknown": null}
+{"kind": "brand", "s": "aU²ً🙂ิU™🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'aU²ً🙂ิU™🙂')", "unknown": null}
+{"kind": "brand", "s": "0-W한²", "ok": "0-W한²", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰WิkaKิ", "ok": null, "error": "brand: Contains invalid characters (got: '🄰WิkaKิ')", "unknown": null}
+{"kind": "brand", "s": ".", "ok": ".", "error": null, "unknown": false}
+{"kind": "brand", "s": "K&ͅO", "ok": null, "error": "brand: Contains invalid characters (got: 'K&ͅO')", "unknown": null}
+{"kind": "brand", "s": "ि🄰)İً®&Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: 'ि🄰)İً®&Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "™kZ.🙂U™n국", "ok": null, "error": "brand: Contains invalid characters (got: '™kZ.🙂U™n국')", "unknown": null}
+{"kind": "brand", "s": " 국-a0", "ok": "국-a0", "error": null, "unknown": false}
+{"kind": "brand", "s": "WЁ", "ok": "WЁ", "error": null, "unknown": false}
+{"kind": "brand", "s": "KKि", "ok": null, "error": "brand: Contains invalid characters (got: 'KKि')", "unknown": null}
+{"kind": "brand", "s": "waⒶWͅZßKw", "ok": null, "error": "brand: Contains invalid characters (got: 'waⒶWͅZßKw')", "unknown": null}
+{"kind": "brand", "s": "ZK ™aⒶ́", "ok": null, "error": "brand: Contains invalid characters (got: 'ZK ™aⒶ́')", "unknown": null}
+{"kind": "brand", "s": "ͅ\u001c½ ²ً²½", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ\\x1c½\\xa0²ً²½')", "unknown": null}
+{"kind": "brand", "s": "®한o9K WO", "ok": null, "error": "brand: Contains invalid characters (got: '®한o9K WO')", "unknown": null}
+{"kind": "brand", "s": "a국-국🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'a국-국🙂')", "unknown": null}
+{"kind": "brand", "s": "İ국.ًn", "ok": null, "error": "brand: Contains invalid characters (got: 'İ국.ًn')", "unknown": null}
+{"kind": "brand", "s": "k0\u001cД--ǅ", "ok": "k0\u001cД--ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅß(🄰²", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅß(🄰²')", "unknown": null}
+{"kind": "brand", "s": "ًⒶ,𐐀Wж", "ok": null, "error": "brand: Contains invalid characters (got: 'ًⒶ,𐐀Wж')", "unknown": null}
+{"kind": "brand", "s": "Ёǅ\t. 한o", "ok": "Ёǅ\t. 한o", "error": null, "unknown": false}
+{"kind": "brand", "s": "²o국K9nWkЁ", "ok": "²o국K9nWkЁ", "error": null, "unknown": false}
+{"kind": "brand", "s": "&,®w한", "ok": null, "error": "brand: Contains invalid characters (got: '&,®w한')", "unknown": null}
+{"kind": "brand", "s": "O", "ok": "O", "error": null, "unknown": false}
+{"kind": "brand", "s": ",ⒶW🄰ß'", "ok": null, "error": "brand: Contains invalid characters (got: \",ⒶW🄰ß'\")", "unknown": null}
+{"kind": "brand", "s": "WWWKn-", "ok": "WWWKn-", "error": null, "unknown": false}
+{"kind": "brand", "s": "&®ְ ½oًДД", "ok": null, "error": "brand: Contains invalid characters (got: '&®ְ\\xa0½oًДД')", "unknown": null}
+{"kind": "brand", "s": "_®-ж,\tДǅ", "ok": null, "error": "brand: Contains invalid characters (got: '_®-ж,\\tДǅ')", "unknown": null}
+{"kind": "brand", "s": "𐐀'\t 𐐀🄰", "ok": null, "error": "brand: Contains invalid characters (got: \"𐐀'\\t\\u2028𐐀🄰\")", "unknown": null}
+{"kind": "brand", "s": ")O-™", "ok": null, "error": "brand: Contains invalid characters (got: ')O-™')", "unknown": null}
+{"kind": "brand", "s": "&́\tİ株한", "ok": null, "error": "brand: Contains invalid characters (got: '&́\\tİ株한')", "unknown": null}
+{"kind": "brand", "s": "™ ZД'", "ok": null, "error": "brand: Contains invalid characters (got: \"™\\u2028ZД'\")", "unknown": null}
+{"kind": "brand", "s": "ЁⒶW(-", "ok": null, "error": "brand: Contains invalid characters (got: 'ЁⒶW(-')", "unknown": null}
+{"kind": "brand", "s": "™²", "ok": null, "error": "brand: Contains invalid characters (got: '™²')", "unknown": null}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "국ิ🙂0Ⓐ株", "ok": null, "error": "brand: Contains invalid characters (got: '국ิ🙂0Ⓐ株')", "unknown": null}
+{"kind": "brand", "s": "™", "ok": null, "error": "brand: Contains invalid characters (got: '™')", "unknown": null}
+{"kind": "brand", "s": "국", "ok": "국", "error": null, "unknown": false}
+{"kind": "brand", "s": "한®жि", "ok": null, "error": "brand: Contains invalid characters (got: '한®жि')", "unknown": null}
+{"kind": "brand", "s": "\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "½&", "ok": "½&", "error": null, "unknown": false}
+{"kind": "brand", "s": "wo\u001c½　́", "ok": null, "error": "brand: Contains invalid characters (got: 'wo\\x1c½\\u3000́')", "unknown": null}
+{"kind": "brand", "s": "nn", "ok": "nn", "error": null, "unknown": false}
+{"kind": "brand", "s": "9o-Дnͅ_kİ", "ok": null, "error": "brand: Contains invalid characters (got: '9o-Дnͅ_kİ')", "unknown": null}
+{"kind": "brand", "s": "　ж)o", "ok": "ж)o", "error": null, "unknown": false}
+{"kind": "brand", "s": "n𐐀½", "ok": "n𐐀½", "error": null, "unknown": false}
+{"kind": "brand", "s": "İ", "ok": "İ", "error": null, "unknown": false}
+{"kind": "brand", "s": "N 0\tİW한')", "ok": "N 0\tİW한')", "error": null, "unknown": false}
+{"kind": "brand", "s": ",국́ǅ", "ok": null, "error": "brand: Contains invalid characters (got: ',국́ǅ')", "unknown": null}
+{"kind": "brand", "s": "ж_N ,🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ж_N\\u2028,🙂')", "unknown": null}
+{"kind": "brand", "s": ".", "ok": ".", "error": null, "unknown": false}
+{"kind": "brand", "s": "жͅWжO Z", "ok": null, "error": "brand: Contains invalid characters (got: 'жͅWжO Z')", "unknown": null}
+{"kind": "brand", "s": "™ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '™ͅ')", "unknown": null}
+{"kind": "brand", "s": "_-한株ً ", "ok": null, "error": "brand: Contains invalid characters (got: '_-한株ً')", "unknown": null}
+{"kind": "brand", "s": "²)&𐐀0", "ok": "²)&𐐀0", "error": null, "unknown": false}
+{"kind": "brand", "s": "ً́　ⒶK", "ok": null, "error": "brand: Contains invalid characters (got: 'ً́\\u3000ⒶK')", "unknown": null}
+{"kind": "brand", "s": "(İ,aOw-u한", "ok": "(İ,aOw-u한", "error": null, "unknown": false}
+{"kind": "brand", "s": "U🙂́™.a)株", "ok": null, "error": "brand: Contains invalid characters (got: 'U🙂́™.a)株')", "unknown": null}
+{"kind": "brand", "s": "½", "ok": "½", "error": null, "unknown": false}
+{"kind": "brand", "s": "ЁZ\t,)", "ok": "ЁZ\t,)", "error": null, "unknown": false}
+{"kind": "brand", "s": "™u 🙂&🄰ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '™u\\u2028🙂&🄰ͅ')", "unknown": null}
+{"kind": "brand", "s": "™국", "ok": null, "error": "brand: Contains invalid characters (got: '™국')", "unknown": null}
+{"kind": "brand", "s": "국Z株K&", "ok": "국Z株K&", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д株ิK국ि", "ok": null, "error": "brand: Contains invalid characters (got: 'Д株ิK국ि')", "unknown": null}
+{"kind": "brand", "s": "Ⅻǅ", "ok": "Ⅻǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": " \u001c", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "U'o한 株ً", "ok": null, "error": "brand: Contains invalid characters (got: \"U'o한\\xa0株ً\")", "unknown": null}
+{"kind": "brand", "s": "국ǅ", "ok": "국ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": " Дw9-İK株,", "ok": "Дw9-İK株,", "error": null, "unknown": false}
+{"kind": "brand", "s": " K(a", "ok": "K(a", "error": null, "unknown": false}
+{"kind": "brand", "s": "wUZK", "ok": "wUZK", "error": null, "unknown": false}
+{"kind": "brand", "s": "ⅫД 株0한Z", "ok": "ⅫД 株0한Z", "error": null, "unknown": false}
+{"kind": "brand", "s": "ZW　", "ok": "ZW", "error": null, "unknown": false}
+{"kind": "brand", "s": "K　,W", "ok": "K　,W", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t_ǅ", "ok": "_ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "_Д),Ⓐ9Ⅻw", "ok": null, "error": "brand: Contains invalid characters (got: '_Д),Ⓐ9Ⅻw')", "unknown": null}
+{"kind": "brand", "s": "िͅKw 　U½n", "ok": null, "error": "brand: Contains invalid characters (got: 'िͅKw \\u3000U½n')", "unknown": null}
+{"kind": "brand", "s": " .'\tß", "ok": ".'\tß", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻk,\t𐐀ि™", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻk,\\t𐐀ि™')", "unknown": null}
+{"kind": "brand", "s": "\t🄰²жǅ İ).", "ok": null, "error": "brand: Contains invalid characters (got: '🄰²жǅ\\u2028İ).')", "unknown": null}
+{"kind": "brand", "s": "ZwⒶ𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'ZwⒶ𐐀')", "unknown": null}
+{"kind": "brand", "s": "™O9", "ok": null, "error": "brand: Contains invalid characters (got: '™O9')", "unknown": null}
+{"kind": "brand", "s": "́ 🄰", "ok": null, "error": "brand: Contains invalid characters (got: '́ 🄰')", "unknown": null}
+{"kind": "brand", "s": "ß🄰½ДwK'", "ok": null, "error": "brand: Contains invalid characters (got: \"ß🄰½ДwK'\")", "unknown": null}
+{"kind": "brand", "s": "kK0unДU9 ", "ok": "kK0unДU9", "error": null, "unknown": false}
+{"kind": "brand", "s": "ि²ְًaa🄰9", "ok": null, "error": "brand: Contains invalid characters (got: 'ि²ְًaa🄰9')", "unknown": null}
+{"kind": "brand", "s": "™ǅ株한Z² u", "ok": null, "error": "brand: Contains invalid characters (got: '™ǅ株한Z² u')", "unknown": null}
+{"kind": "brand", "s": "au", "ok": "au", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅ0kKŹ ", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅ0kKŹ')", "unknown": null}
+{"kind": "brand", "s": "\t🄰™", "ok": null, "error": "brand: Contains invalid characters (got: '🄰™')", "unknown": null}
+{"kind": "brand", "s": "Ё0", "ok": "Ё0", "error": null, "unknown": false}
+{"kind": "brand", "s": " ,", "ok": ",", "error": null, "unknown": false}
+{"kind": "brand", "s": "n) KuͅK", "ok": null, "error": "brand: Contains invalid characters (got: 'n)\\u2028KuͅK')", "unknown": null}
+{"kind": "brand", "s": "o株\t9½", "ok": "o株\t9½", "error": null, "unknown": false}
+{"kind": "brand", "s": "_    ²K™", "ok": null, "error": "brand: Contains invalid characters (got: '_\\u2028\\u2028  ²K™')", "unknown": null}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "W®'İ", "ok": null, "error": "brand: Contains invalid characters (got: \"W®'İ\")", "unknown": null}
+{"kind": "brand", "s": "🄰Ёoж\tְ🙂", "ok": null, "error": "brand: Contains invalid characters (got: '🄰Ёoж\\tְ🙂')", "unknown": null}
+{"kind": "brand", "s": "&KKिW™K국ि", "ok": null, "error": "brand: Contains invalid characters (got: '&KKिW™K국ि')", "unknown": null}
+{"kind": "brand", "s": "Ußж)_K0", "ok": "Ußж)_K0", "error": null, "unknown": false}
+{"kind": "brand", "s": "aД", "ok": "aД", "error": null, "unknown": false}
+{"kind": "brand", "s": "Дw🄰UְⒶ²Д́", "ok": null, "error": "brand: Contains invalid characters (got: 'Дw🄰UְⒶ²Д́')", "unknown": null}
+{"kind": "brand", "s": "9 0株िNДU", "ok": null, "error": "brand: Contains invalid characters (got: '9\\xa00株िNДU')", "unknown": null}
+{"kind": "brand", "s": "Д🙂株𐐀Дß", "ok": null, "error": "brand: Contains invalid characters (got: 'Д🙂株𐐀Дß')", "unknown": null}
+{"kind": "brand", "s": "\tw \to\u001cK", "ok": "w \to\u001cK", "error": null, "unknown": false}
+{"kind": "brand", "s": "Z²́Ko", "ok": null, "error": "brand: Contains invalid characters (got: 'Z²́Ko')", "unknown": null}
+{"kind": "brand", "s": "ि株İḰ", "ok": null, "error": "brand: Contains invalid characters (got: 'ि株İḰ')", "unknown": null}
+{"kind": "brand", "s": "a株ж.", "ok": "a株ж.", "error": null, "unknown": false}
+{"kind": "brand", "s": "K　ⒶK", "ok": null, "error": "brand: Contains invalid characters (got: 'K\\u3000ⒶK')", "unknown": null}
+{"kind": "brand", "s": "Ёְ́ Ⅻúж", "ok": null, "error": "brand: Contains invalid characters (got: 'Ёְ́\\u2028Ⅻúж')", "unknown": null}
+{"kind": "brand", "s": "®a. ,", "ok": null, "error": "brand: Contains invalid characters (got: '®a. ,')", "unknown": null}
+{"kind": "brand", "s": "U®®ͅw ְ (", "ok": null, "error": "brand: Contains invalid characters (got: 'U®®ͅw ְ (')", "unknown": null}
+{"kind": "brand", "s": "ͅДЁ🙂&", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅДЁ🙂&')", "unknown": null}
+{"kind": "brand", "s": "́株ON²국𐐀", "ok": null, "error": "brand: Contains invalid characters (got: '́株ON²국𐐀')", "unknown": null}
+{"kind": "brand", "s": "ⅫKw국ً()", "ok": null, "error": "brand: Contains invalid characters (got: 'ⅫKw국ً()')", "unknown": null}
+{"kind": "brand", "s": "İ ", "ok": "İ", "error": null, "unknown": false}
+{"kind": "brand", "s": "-W🄰&국K", "ok": null, "error": "brand: Contains invalid characters (got: '-W🄰&국K')", "unknown": null}
+{"kind": "brand", "s": "K \u001c.Wְ", "ok": null, "error": "brand: Contains invalid characters (got: 'K \\x1c.Wְ')", "unknown": null}
+{"kind": "brand", "s": "Ё", "ok": "Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "-", "ok": "-", "error": null, "unknown": false}
+{"kind": "brand", "s": "국ְOUZİ½ͅͅ", "ok": null, "error": "brand: Contains invalid characters (got: '국ְOUZİ½ͅͅ')", "unknown": null}
+{"kind": "brand", "s": "🙂ิnⅫⅫaⅫͅ", "ok": null, "error": "brand: Contains invalid characters (got: '🙂ิnⅫⅫaⅫͅ')", "unknown": null}
+{"kind": "brand", "s": "u株²ǅu𐐀.", "ok": "u株²ǅu𐐀.", "error": null, "unknown": false}
+{"kind": "brand", "s": "kЁ'n국　 ", "ok": "kЁ'n국", "error": null, "unknown": false}
+{"kind": "brand", "s": ")Ёİ株", "ok": ")Ёİ株", "error": null, "unknown": false}
+{"kind": "brand", "s": ".жⅫwि🄰O", "ok": null, "error": "brand: Contains invalid characters (got: '.жⅫwि🄰O')", "unknown": null}
+{"kind": "brand", "s": "u-²", "ok": "u-²", "error": null, "unknown": false}
+{"kind": "brand", "s": "K\u001c_𐐀ً", "ok": null, "error": "brand: Contains invalid characters (got: 'K\\x1c_𐐀ً')", "unknown": null}
+{"kind": "brand", "s": " ™𐐀국Uo", "ok": null, "error": "brand: Contains invalid characters (got: '™𐐀국Uo')", "unknown": null}
+{"kind": "brand", "s": "ְ🄰(  ßń́", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ🄰(\\xa0 ßń́')", "unknown": null}
+{"kind": "brand", "s": "Uu(", "ok": "Uu(", "error": null, "unknown": false}
+{"kind": "brand", "s": "ि𐐀ж", "ok": null, "error": "brand: Contains invalid characters (got: 'ि𐐀ж')", "unknown": null}
+{"kind": "brand", "s": "u ⒶNְ- ", "ok": null, "error": "brand: Contains invalid characters (got: 'u ⒶNְ-')", "unknown": null}
+{"kind": "brand", "s": "nKWk", "ok": "nKWk", "error": null, "unknown": false}
+{"kind": "brand", "s": "k-", "ok": "k-", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ḱk", "ok": null, "error": "brand: Contains invalid characters (got: 'Ḱk')", "unknown": null}
+{"kind": "brand", "s": "uǅN9", "ok": "uǅN9", "error": null, "unknown": false}
+{"kind": "brand", "s": "ó.𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'ó.𐐀')", "unknown": null}
+{"kind": "brand", "s": "🄰Д(ͅNД\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '🄰Д(ͅNД')", "unknown": null}
+{"kind": "brand", "s": "ⅫNo®ß株Ⅻ\t株", "ok": null, "error": "brand: Contains invalid characters (got: 'ⅫNo®ß株Ⅻ\\t株')", "unknown": null}
+{"kind": "brand", "s": "²Ёn𐐀", "ok": "²Ёn𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "국Ⓐ&K®🄰K", "ok": null, "error": "brand: Contains invalid characters (got: '국Ⓐ&K®🄰K')", "unknown": null}
+{"kind": "brand", "s": "Z)株𐐀ͅжN", "ok": null, "error": "brand: Contains invalid characters (got: 'Z)株𐐀ͅжN')", "unknown": null}
+{"kind": "brand", "s": "_a,", "ok": "_a,", "error": null, "unknown": false}
+{"kind": "brand", "s": "²株", "ok": "²株", "error": null, "unknown": false}
+{"kind": "brand", "s": "'O0", "ok": "'O0", "error": null, "unknown": false}
+{"kind": "brand", "s": "ЁЁ", "ok": "ЁЁ", "error": null, "unknown": false}
+{"kind": "brand", "s": ".株™ж", "ok": null, "error": "brand: Contains invalid characters (got: '.株™ж')", "unknown": null}
+{"kind": "brand", "s": "K0ิZ", "ok": null, "error": "brand: Contains invalid characters (got: 'K0ิZ')", "unknown": null}
+{"kind": "brand", "s": "(K.(²국", "ok": "(K.(²국", "error": null, "unknown": false}
+{"kind": "brand", "s": "\tİKिД\u001coǅ-", "ok": null, "error": "brand: Contains invalid characters (got: 'İKिД\\x1coǅ-')", "unknown": null}
+{"kind": "brand", "s": "&-ि́a)ְְ", "ok": null, "error": "brand: Contains invalid characters (got: '&-ि́a)ְְ')", "unknown": null}
+{"kind": "brand", "s": "Wu🙂국,ZⅫⅫ🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'Wu🙂국,ZⅫⅫ🙂')", "unknown": null}
+{"kind": "brand", "s": "한ͅ\t　n", "ok": null, "error": "brand: Contains invalid characters (got: '한ͅ\\t\\u3000n')", "unknown": null}
+{"kind": "brand", "s": "0ж( ®N🄰ि", "ok": null, "error": "brand: Contains invalid characters (got: '0ж(\\xa0®N🄰ि')", "unknown": null}
+{"kind": "brand", "s": "k ิ𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'k\\xa0ิ𐐀')", "unknown": null}
+{"kind": "brand", "s": "ًİⅫKoⅫ' Д", "ok": null, "error": "brand: Contains invalid characters (got: \"ًİⅫKoⅫ'\\u2028Д\")", "unknown": null}
+{"kind": "brand", "s": "ß🄰 ß🙂한", "ok": null, "error": "brand: Contains invalid characters (got: 'ß🄰\\u2028ß🙂한')", "unknown": null}
+{"kind": "brand", "s": "uͅЁ.-w🙂Oİ", "ok": null, "error": "brand: Contains invalid characters (got: 'uͅЁ.-w🙂Oİ')", "unknown": null}
+{"kind": "brand", "s": "ििkU_0\t", "ok": null, "error": "brand: Contains invalid characters (got: 'ििkU_0')", "unknown": null}
+{"kind": "brand", "s": "0w", "ok": "0w", "error": null, "unknown": false}
+{"kind": "brand", "s": "k국ְ🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'k국ְ🄰')", "unknown": null}
+{"kind": "brand", "s": "ิ'½.", "ok": null, "error": "brand: Contains invalid characters (got: \"ิ'½.\")", "unknown": null}
+{"kind": "brand", "s": " UिK🄰국®İ", "ok": null, "error": "brand: Contains invalid characters (got: 'UिK🄰국®İ')", "unknown": null}
+{"kind": "brand", "s": "u\u001cД®국.ak,", "ok": null, "error": "brand: Contains invalid characters (got: 'u\\x1cД®국.ak,')", "unknown": null}
+{"kind": "brand", "s": "ְ,", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ,')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ')", "unknown": null}
+{"kind": "brand", "s": "ְⒶK🙂株ิ(uß", "ok": null, "error": "brand: Contains invalid characters (got: 'ְⒶK🙂株ิ(uß')", "unknown": null}
+{"kind": "brand", "s": "™ZİU')(", "ok": null, "error": "brand: Contains invalid characters (got: \"™ZİU')(\")", "unknown": null}
+{"kind": "brand", "s": "ิिo", "ok": null, "error": "brand: Contains invalid characters (got: 'ิिo')", "unknown": null}
+{"kind": "brand", "s": "O²KoЁKЁ0🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'O²KoЁKЁ0🄰')", "unknown": null}
+{"kind": "brand", "s": "a　", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "n", "ok": "n", "error": null, "unknown": false}
+{"kind": "brand", "s": "İZ", "ok": "İZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "a-　국UWǅ'", "ok": "a-　국UWǅ'", "error": null, "unknown": false}
+{"kind": "brand", "s": "0K\t", "ok": "0K", "error": null, "unknown": false}
+{"kind": "brand", "s": " _-", "ok": "_-", "error": null, "unknown": false}
+{"kind": "brand", "s": "&9Zß,국ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '&9Zß,국ͅ')", "unknown": null}
+{"kind": "brand", "s": " U-", "ok": "U-", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß́KO™-®", "ok": null, "error": "brand: Contains invalid characters (got: 'ß́KO™-®')", "unknown": null}
+{"kind": "brand", "s": "k²k_kͅ(n株", "ok": null, "error": "brand: Contains invalid characters (got: 'k²k_kͅ(n株')", "unknown": null}
+{"kind": "brand", "s": "k½Ko𐐀-", "ok": "k½Ko𐐀-", "error": null, "unknown": false}
+{"kind": "brand", "s": "n\u001cN²K ", "ok": "n\u001cN²K", "error": null, "unknown": false}
+{"kind": "brand", "s": "Д\u001cU", "ok": "Д\u001cU", "error": null, "unknown": false}
+{"kind": "brand", "s": "KKְİ®_🄰ͅ𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'KKְİ®_🄰ͅ𐐀')", "unknown": null}
+{"kind": "brand", "s": "'u9)株ิ&　株", "ok": null, "error": "brand: Contains invalid characters (got: \"'u9)株ิ&\\u3000株\")", "unknown": null}
+{"kind": "brand", "s": "½wa.", "ok": "½wa.", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻ.&ß0", "ok": "Ⅻ.&ß0", "error": null, "unknown": false}
+{"kind": "brand", "s": "Z®िǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Z®िǅ')", "unknown": null}
+{"kind": "brand", "s": ".Ё²& 국o", "ok": ".Ё²& 국o", "error": null, "unknown": false}
+{"kind": "brand", "s": "&a9®ǅͅ\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '&a9®ǅͅ')", "unknown": null}
+{"kind": "brand", "s": "0İ,½n", "ok": "0İ,½n", "error": null, "unknown": false}
+{"kind": "brand", "s": "́İ\u001cְж́U ", "ok": null, "error": "brand: Contains invalid characters (got: '́İ\\x1cְж́U')", "unknown": null}
+{"kind": "brand", "s": "ि", "ok": null, "error": "brand: Contains invalid characters (got: 'ि')", "unknown": null}
+{"kind": "brand", "s": ".'²,uжİ  ", "ok": ".'²,uжİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ิⅫД0&K -Ⅻ", "ok": null, "error": "brand: Contains invalid characters (got: 'ิⅫД0&K\\u2028-Ⅻ')", "unknown": null}
+{"kind": "brand", "s": "𐐀", "ok": "𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "株²𐐀,Kًw. ", "ok": null, "error": "brand: Contains invalid characters (got: '株²𐐀,Kًw.')", "unknown": null}
+{"kind": "brand", "s": "株',ßa®", "ok": null, "error": "brand: Contains invalid characters (got: \"株',ßa®\")", "unknown": null}
+{"kind": "brand", "s": "ǅͅि)\u001c0", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅͅि)\\x1c0')", "unknown": null}
+{"kind": "brand", "s": "ЁWิ½®k　", "ok": null, "error": "brand: Contains invalid characters (got: 'ЁWิ½®k')", "unknown": null}
+{"kind": "brand", "s": "OЁn국0", "ok": "OЁn국0", "error": null, "unknown": false}
+{"kind": "brand", "s": "Zжİ", "ok": "Zжİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "-W", "ok": "-W", "error": null, "unknown": false}
+{"kind": "brand", "s": "a", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "k-🄰W", "ok": null, "error": "brand: Contains invalid characters (got: 'k-🄰W')", "unknown": null}
+{"kind": "brand", "s": "-Ⅻ 🙂_W™", "ok": null, "error": "brand: Contains invalid characters (got: '-Ⅻ 🙂_W™')", "unknown": null}
+{"kind": "brand", "s": "𐐀𐐀Kְ", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀𐐀Kְ')", "unknown": null}
+{"kind": "brand", "s": "(- ", "ok": "(-", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰", "ok": null, "error": "brand: Contains invalid characters (got: '🄰')", "unknown": null}
+{"kind": "brand", "s": "W0\t", "ok": "W0", "error": null, "unknown": false}
+{"kind": "brand", "s": "™ͅak®", "ok": null, "error": "brand: Contains invalid characters (got: '™ͅak®')", "unknown": null}
+{"kind": "brand", "s": "ZⅫ", "ok": "ZⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ًK®", "ok": null, "error": "brand: Contains invalid characters (got: 'ًK®')", "unknown": null}
+{"kind": "brand", "s": "'(&株", "ok": "'(&株", "error": null, "unknown": false}
+{"kind": "brand", "s": "(", "ok": "(", "error": null, "unknown": false}
+{"kind": "brand", "s": "&", "ok": "&", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰", "ok": null, "error": "brand: Contains invalid characters (got: '🄰')", "unknown": null}
+{"kind": "brand", "s": "OְДWİิ", "ok": null, "error": "brand: Contains invalid characters (got: 'OְДWİิ')", "unknown": null}
+{"kind": "brand", "s": "🄰ж", "ok": null, "error": "brand: Contains invalid characters (got: '🄰ж')", "unknown": null}
+{"kind": "brand", "s": "İ\u001cWً²²", "ok": null, "error": "brand: Contains invalid characters (got: 'İ\\x1cWً²²')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ_　(ǅ", "ok": "Ⅻ_　(ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "0 ", "ok": "0", "error": null, "unknown": false}
+{"kind": "brand", "s": "N\tU", "ok": "N\tU", "error": null, "unknown": false}
+{"kind": "brand", "s": "ͅ.uuOß.𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ.uuOß.𐐀')", "unknown": null}
+{"kind": "brand", "s": "á0Ⓐ　", "ok": null, "error": "brand: Contains invalid characters (got: 'á0Ⓐ')", "unknown": null}
+{"kind": "brand", "s": " \t,", "ok": ",", "error": null, "unknown": false}
+{"kind": "brand", "s": "ً𐐀0ิß", "ok": null, "error": "brand: Contains invalid characters (got: 'ً𐐀0ิß')", "unknown": null}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "한", "ok": "한", "error": null, "unknown": false}
+{"kind": "brand", "s": "K&жo", "ok": "K&жo", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀²Z²_,", "ok": "𐐀²Z²_,", "error": null, "unknown": false}
+{"kind": "brand", "s": "-,U", "ok": "-,U", "error": null, "unknown": false}
+{"kind": "brand", "s": "́'ж ", "ok": null, "error": "brand: Contains invalid characters (got: \"́'ж\")", "unknown": null}
+{"kind": "brand", "s": "O™²́", "ok": null, "error": "brand: Contains invalid characters (got: 'O™²́')", "unknown": null}
+{"kind": "brand", "s": "9\u001cKKußж", "ok": "9\u001cKKußж", "error": null, "unknown": false}
+{"kind": "brand", "s": "aǅnw", "ok": "aǅnw", "error": null, "unknown": false}
+{"kind": "brand", "s": "ußิ™N\u001c½", "ok": null, "error": "brand: Contains invalid characters (got: 'ußิ™N\\x1c½')", "unknown": null}
+{"kind": "brand", "s": "™\u001c)u&nְ", "ok": null, "error": "brand: Contains invalid characters (got: '™\\x1c)u&nְ')", "unknown": null}
+{"kind": "brand", "s": "ͅ한ZЁ)", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ한ZЁ)')", "unknown": null}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "nU", "ok": "nU", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻ0& ß İ한ิ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻ0&\\u2028ß\\xa0İ한ิ')", "unknown": null}
+{"kind": "brand", "s": "🄰िि", "ok": null, "error": "brand: Contains invalid characters (got: '🄰िि')", "unknown": null}
+{"kind": "brand", "s": "\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "🄰 ®ิ🄰株 Ё", "ok": null, "error": "brand: Contains invalid characters (got: '🄰 ®ิ🄰株 Ё')", "unknown": null}
+{"kind": "brand", "s": "w½𐐀", "ok": "w½𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "ً.' ™(한o", "ok": null, "error": "brand: Contains invalid characters (got: \"ً.'\\u2028™(한o\")", "unknown": null}
+{"kind": "brand", "s": "İZu", "ok": "İZu", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻ", "ok": "Ⅻ", "error": null, "unknown": false}
+{"kind": "brand", "s": " o🙂Ё́(Ⅻ　株", "ok": null, "error": "brand: Contains invalid characters (got: 'o🙂Ё́(Ⅻ\\u3000株')", "unknown": null}
+{"kind": "brand", "s": "O국ְU한", "ok": null, "error": "brand: Contains invalid characters (got: 'O국ְU한')", "unknown": null}
+{"kind": "brand", "s": "ⅫͅK", "ok": null, "error": "brand: Contains invalid characters (got: 'ⅫͅK')", "unknown": null}
+{"kind": "brand", "s": "🙂 u,)Ⓐͅß🄰", "ok": null, "error": "brand: Contains invalid characters (got: '🙂\\u2028u,)Ⓐͅß🄰')", "unknown": null}
+{"kind": "brand", "s": "'woa", "ok": "'woa", "error": null, "unknown": false}
+{"kind": "brand", "s": "Z", "ok": "Z", "error": null, "unknown": false}
+{"kind": "brand", "s": ")aN(", "ok": ")aN(", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß²KOİ\t", "ok": "ß²KOİ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅิK𐐀Zk국", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅิK𐐀Zk국')", "unknown": null}
+{"kind": "brand", "s": "²🙂u", "ok": null, "error": "brand: Contains invalid characters (got: '²🙂u')", "unknown": null}
+{"kind": "brand", "s": " Ёिk,", "ok": null, "error": "brand: Contains invalid characters (got: 'Ёिk,')", "unknown": null}
+{"kind": "brand", "s": "w🙂 　Kkk-", "ok": null, "error": "brand: Contains invalid characters (got: 'w🙂\\u2028\\u3000Kkk-')", "unknown": null}
+{"kind": "brand", "s": "ि_株K. 🄰", "ok": null, "error": "brand: Contains invalid characters (got: 'ि_株K. 🄰')", "unknown": null}
+{"kind": "brand", "s": "Kж", "ok": "Kж", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀²", "ok": "𐐀²", "error": null, "unknown": false}
+{"kind": "brand", "s": "ً", "ok": null, "error": "brand: Contains invalid characters (got: 'ً')", "unknown": null}
+{"kind": "brand", "s": "®.(W\u001c(ǅ株", "ok": null, "error": "brand: Contains invalid characters (got: '®.(W\\x1c(ǅ株')", "unknown": null}
+{"kind": "brand", "s": "0ßिZ", "ok": null, "error": "brand: Contains invalid characters (got: '0ßिZ')", "unknown": null}
+{"kind": "brand", "s": "U𐐀k(İͅि　", "ok": null, "error": "brand: Contains invalid characters (got: 'U𐐀k(İͅि')", "unknown": null}
+{"kind": "brand", "s": "\u001cǅД Ё", "ok": "ǅД Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "　w 한n,ְ", "ok": null, "error": "brand: Contains invalid characters (got: 'w 한n,ְ')", "unknown": null}
+{"kind": "brand", "s": "a", "ok": "a", "error": null, "unknown": false}
+{"kind": "brand", "s": "　 .9\u001c_®ًⒶ", "ok": null, "error": "brand: Contains invalid characters (got: '.9\\x1c_®ًⒶ')", "unknown": null}
+{"kind": "brand", "s": "'𐐀İ'ͅ", "ok": null, "error": "brand: Contains invalid characters (got: \"'𐐀İ'ͅ\")", "unknown": null}
+{"kind": "brand", "s": "ً9한ß한", "ok": null, "error": "brand: Contains invalid characters (got: 'ً9한ß한')", "unknown": null}
+{"kind": "brand", "s": "_ًЁ株", "ok": null, "error": "brand: Contains invalid characters (got: '_ًЁ株')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ국'Kิ.Дǅ²", "ok": null, "error": "brand: Contains invalid characters (got: \"Ⅻ국'Kิ.Дǅ²\")", "unknown": null}
+{"kind": "brand", "s": "NДk.n\u001c", "ok": "NДk.n", "error": null, "unknown": false}
+{"kind": "brand", "s": ",", "ok": ",", "error": null, "unknown": false}
+{"kind": "brand", "s": "ً²&_\u001cu)", "ok": null, "error": "brand: Contains invalid characters (got: 'ً²&_\\x1cu)')", "unknown": null}
+{"kind": "brand", "s": "ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ')", "unknown": null}
+{"kind": "brand", "s": " )Ⓐ🄰국ͅ", "ok": null, "error": "brand: Contains invalid characters (got: ')Ⓐ🄰국ͅ')", "unknown": null}
+{"kind": "brand", "s": " ًo  U_.🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ًo \\u2028U_.🙂')", "unknown": null}
+{"kind": "brand", "s": "&_Д 0", "ok": "&_Д 0", "error": null, "unknown": false}
+{"kind": "brand", "s": "🙂жZⅫ)ДU", "ok": null, "error": "brand: Contains invalid characters (got: '🙂жZⅫ)ДU')", "unknown": null}
+{"kind": "brand", "s": "́Ⅻßǅ", "ok": null, "error": "brand: Contains invalid characters (got: '́Ⅻßǅ')", "unknown": null}
+{"kind": "brand", "s": ")🙂K²", "ok": null, "error": "brand: Contains invalid characters (got: ')🙂K²')", "unknown": null}
+{"kind": "brand", "s": "ְͅ ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְͅ')", "unknown": null}
+{"kind": "brand", "s": "ًZ　", "ok": null, "error": "brand: Contains invalid characters (got: 'ًZ')", "unknown": null}
+{"kind": "brand", "s": "́", "ok": null, "error": "brand: Contains invalid characters (got: '́')", "unknown": null}
+{"kind": "brand", "s": "Дж\u001c", "ok": "Дж", "error": null, "unknown": false}
+{"kind": "brand", "s": "　", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ™UK", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ™UK')", "unknown": null}
+{"kind": "brand", "s": "²®k", "ok": null, "error": "brand: Contains invalid characters (got: '²®k')", "unknown": null}
+{"kind": "brand", "s": "Ёͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ёͅ')", "unknown": null}
+{"kind": "brand", "s": "ि½ Nิ", "ok": null, "error": "brand: Contains invalid characters (got: 'ि½\\u2028Nิ')", "unknown": null}
+{"kind": "brand", "s": "국İOn²", "ok": "국İOn²", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ё　株WДİ(®", "ok": null, "error": "brand: Contains invalid characters (got: 'Ё\\u3000株WДİ(®')", "unknown": null}
+{"kind": "brand", "s": "KuK　한\tⒶ́ß", "ok": null, "error": "brand: Contains invalid characters (got: 'KuK\\u3000한\\tⒶ́ß')", "unknown": null}
+{"kind": "brand", "s": "  ,N _K", "ok": ",N _K", "error": null, "unknown": false}
+{"kind": "brand", "s": "®0Ⅻ株Ё,", "ok": null, "error": "brand: Contains invalid characters (got: '®0Ⅻ株Ё,')", "unknown": null}
+{"kind": "brand", "s": "🄰n™ 株Z", "ok": null, "error": "brand: Contains invalid characters (got: '🄰n™ 株Z')", "unknown": null}
+{"kind": "brand", "s": "²жД", "ok": "²жД", "error": null, "unknown": false}
+{"kind": "brand", "s": ".́Ⅻ국kิ", "ok": null, "error": "brand: Contains invalid characters (got: '.́Ⅻ국kิ')", "unknown": null}
+{"kind": "brand", "s": " _ً U,🙂", "ok": null, "error": "brand: Contains invalid characters (got: '_ً\\u2028U,🙂')", "unknown": null}
+{"kind": "brand", "s": ",),ิД .", "ok": null, "error": "brand: Contains invalid characters (got: ',),ิД\\u2028.')", "unknown": null}
+{"kind": "brand", "s": "_ ", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "िw9ǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'िw9ǅ')", "unknown": null}
+{"kind": "brand", "s": "𐐀Nж(", "ok": "𐐀Nж(", "error": null, "unknown": false}
+{"kind": "brand", "s": ".0W", "ok": ".0W", "error": null, "unknown": false}
+{"kind": "brand", "s": "ß한NZ'Д", "ok": "ß한NZ'Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "́🙂N", "ok": null, "error": "brand: Contains invalid characters (got: '́🙂N')", "unknown": null}
+{"kind": "brand", "s": "한Д\t0 株ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '한Д\\t0 株ͅ')", "unknown": null}
+{"kind": "brand", "s": "한&İ)(U", "ok": "한&İ)(U", "error": null, "unknown": false}
+{"kind": "brand", "s": "K𐐀®K", "ok": null, "error": "brand: Contains invalid characters (got: 'K𐐀®K')", "unknown": null}
+{"kind": "brand", "s": "Д  ", "ok": "Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "\tְZ", "ok": null, "error": "brand: Contains invalid characters (got: 'ְZ')", "unknown": null}
+{"kind": "brand", "s": "ǅ9", "ok": "ǅ9", "error": null, "unknown": false}
+{"kind": "brand", "s": ".™-ǅิͅ&", "ok": null, "error": "brand: Contains invalid characters (got: '.™-ǅิͅ&')", "unknown": null}
+{"kind": "brand", "s": " \tNДZ(", "ok": "NДZ(", "error": null, "unknown": false}
+{"kind": "brand", "s": "  _Z.", "ok": "_Z.", "error": null, "unknown": false}
+{"kind": "brand", "s": "한KⅫ", "ok": "한KⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "9'UO-", "ok": "9'UO-", "error": null, "unknown": false}
+{"kind": "brand", "s": "-", "ok": "-", "error": null, "unknown": false}
+{"kind": "brand", "s": "WǅK", "ok": "WǅK", "error": null, "unknown": false}
+{"kind": "brand", "s": "½", "ok": "½", "error": null, "unknown": false}
+{"kind": "brand", "s": "o株 ,\u001c", "ok": "o株 ,", "error": null, "unknown": false}
+{"kind": "brand", "s": "O_", "ok": "O_", "error": null, "unknown": false}
+{"kind": "brand", "s": "ЁⅫͅŹZ-", "ok": null, "error": "brand: Contains invalid characters (got: 'ЁⅫͅŹZ-')", "unknown": null}
+{"kind": "brand", "s": "́", "ok": null, "error": "brand: Contains invalid characters (got: '́')", "unknown": null}
+{"kind": "brand", "s": "  ²aͅ한uжu", "ok": null, "error": "brand: Contains invalid characters (got: '²aͅ한uжu')", "unknown": null}
+{"kind": "brand", "s": ",한0oZ", "ok": ",한0oZ", "error": null, "unknown": false}
+{"kind": "brand", "s": "(국nK'ً", "ok": null, "error": "brand: Contains invalid characters (got: \"(국nK'ً\")", "unknown": null}
+{"kind": "brand", "s": "한ְ", "ok": null, "error": "brand: Contains invalid characters (got: '한ְ')", "unknown": null}
+{"kind": "brand", "s": "®", "ok": null, "error": "brand: Contains invalid characters (got: '®')", "unknown": null}
+{"kind": "brand", "s": "　OًK", "ok": null, "error": "brand: Contains invalid characters (got: 'OًK')", "unknown": null}
+{"kind": "brand", "s": " k,ßⅫN ", "ok": "k,ßⅫN", "error": null, "unknown": false}
+{"kind": "brand", "s": "İ&&0'™", "ok": null, "error": "brand: Contains invalid characters (got: \"İ&&0'™\")", "unknown": null}
+{"kind": "brand", "s": "🙂한Ⓐิ", "ok": null, "error": "brand: Contains invalid characters (got: '🙂한Ⓐิ')", "unknown": null}
+{"kind": "brand", "s": "\tW🄰  ", "ok": null, "error": "brand: Contains invalid characters (got: 'W🄰')", "unknown": null}
+{"kind": "brand", "s": "a_oWְn𐐀ДN", "ok": null, "error": "brand: Contains invalid characters (got: 'a_oWְn𐐀ДN')", "unknown": null}
+{"kind": "brand", "s": "ͅuZ𐐀𐐀w", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅuZ𐐀𐐀w')", "unknown": null}
+{"kind": "brand", "s": "®W0Ⓐ국\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '®W0Ⓐ국')", "unknown": null}
+{"kind": "brand", "s": "²ßoOि9&(　", "ok": null, "error": "brand: Contains invalid characters (got: '²ßoOि9&(')", "unknown": null}
+{"kind": "brand", "s": "\u001cu.KिⒶ", "ok": null, "error": "brand: Contains invalid characters (got: 'u.KिⒶ')", "unknown": null}
+{"kind": "brand", "s": "Ёo, ͅW", "ok": null, "error": "brand: Contains invalid characters (got: 'Ёo,\\u2028ͅW')", "unknown": null}
+{"kind": "brand", "s": "Ⅻİ(²-Ё", "ok": "Ⅻİ(²-Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "　9　", "ok": "9", "error": null, "unknown": false}
+{"kind": "brand", "s": "Ⅻ 0🙂ิ9ß", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⅻ\\u20280🙂ิ9ß')", "unknown": null}
+{"kind": "brand", "s": "ְ( İि", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ( İि')", "unknown": null}
+{"kind": "brand", "s": "🄰ǅ½a株", "ok": null, "error": "brand: Contains invalid characters (got: '🄰ǅ½a株')", "unknown": null}
+{"kind": "brand", "s": "İK\u001c", "ok": "İK", "error": null, "unknown": false}
+{"kind": "brand", "s": "ж,wД", "ok": "ж,wД", "error": null, "unknown": false}
+{"kind": "brand", "s": "\t½Oًo국́", "ok": null, "error": "brand: Contains invalid characters (got: '½Oًo국́')", "unknown": null}
+{"kind": "brand", "s": "िoж²( wि", "ok": null, "error": "brand: Contains invalid characters (got: 'िoж²( wि')", "unknown": null}
+{"kind": "brand", "s": "𐐀WÓжk𐐀½", "ok": null, "error": "brand: Contains invalid characters (got: '𐐀WÓжk𐐀½')", "unknown": null}
+{"kind": "brand", "s": "🙂(\t", "ok": null, "error": "brand: Contains invalid characters (got: '🙂(')", "unknown": null}
+{"kind": "brand", "s": "K\t9　)", "ok": "K\t9　)", "error": null, "unknown": false}
+{"kind": "brand", "s": ")_", "ok": ")_", "error": null, "unknown": false}
+{"kind": "brand", "s": "k🄰™²🄰🙂Uw0", "ok": null, "error": "brand: Contains invalid characters (got: 'k🄰™²🄰🙂Uw0')", "unknown": null}
+{"kind": "brand", "s": "k🄰ְK", "ok": null, "error": "brand: Contains invalid characters (got: 'k🄰ְK')", "unknown": null}
+{"kind": "brand", "s": "Koि\t", "ok": null, "error": "brand: Contains invalid characters (got: 'Koि')", "unknown": null}
+{"kind": "brand", "s": "_株ǅ", "ok": "_株ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "Z'OД", "ok": "Z'OД", "error": null, "unknown": false}
+{"kind": "brand", "s": "®9a²a", "ok": null, "error": "brand: Contains invalid characters (got: '®9a²a')", "unknown": null}
+{"kind": "brand", "s": "™жิ²,NⒶ0u", "ok": null, "error": "brand: Contains invalid characters (got: '™жิ²,NⒶ0u')", "unknown": null}
+{"kind": "brand", "s": "Ё", "ok": "Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": "K　)ً²U_", "ok": null, "error": "brand: Contains invalid characters (got: 'K\\u3000)ً²U_')", "unknown": null}
+{"kind": "brand", "s": "ǅⅫ\u001c(KuŹि", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅⅫ\\x1c(KuŹि')", "unknown": null}
+{"kind": "brand", "s": " ً\tิ ", "ok": null, "error": "brand: Contains invalid characters (got: 'ً\\tิ')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ\t&\u001cЁWⒶ(u", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ\\t&\\x1cЁWⒶ(u')", "unknown": null}
+{"kind": "brand", "s": " ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "Z-  ,", "ok": "Z-  ,", "error": null, "unknown": false}
+{"kind": "brand", "s": "𐐀", "ok": "𐐀", "error": null, "unknown": false}
+{"kind": "brand", "s": "株™ि", "ok": null, "error": "brand: Contains invalid characters (got: '株™ि')", "unknown": null}
+{"kind": "brand", "s": ".a®o", "ok": null, "error": "brand: Contains invalid characters (got: '.a®o')", "unknown": null}
+{"kind": "brand", "s": "w🙂K국'́🄰kً", "ok": null, "error": "brand: Contains invalid characters (got: \"w🙂K국'́🄰kً\")", "unknown": null}
+{"kind": "brand", "s": "Дwİa0한ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Дwİa0한ͅ')", "unknown": null}
+{"kind": "brand", "s": ")국o", "ok": ")국o", "error": null, "unknown": false}
+{"kind": "brand", "s": "N", "ok": "N", "error": null, "unknown": false}
+{"kind": "brand", "s": "&ß🄰 a 　(ͅ", "ok": null, "error": "brand: Contains invalid characters (got: '&ß🄰\\xa0a\\xa0\\u3000(ͅ')", "unknown": null}
+{"kind": "brand", "s": ",İ_ⅫN-a", "ok": ",İ_ⅫN-a", "error": null, "unknown": false}
+{"kind": "brand", "s": "-Z0🙂🙂Ⅻ́", "ok": null, "error": "brand: Contains invalid characters (got: '-Z0🙂🙂Ⅻ́')", "unknown": null}
+{"kind": "brand", "s": ".Ⓐ.ि\u001c _oZ", "ok": null, "error": "brand: Contains invalid characters (got: '.Ⓐ.ि\\x1c\\xa0_oZ')", "unknown": null}
+{"kind": "brand", "s": "UД_한🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'UД_한🙂')", "unknown": null}
+{"kind": "brand", "s": "ًŃ", "ok": null, "error": "brand: Contains invalid characters (got: 'ًŃ')", "unknown": null}
+{"kind": "brand", "s": "Д́株", "ok": null, "error": "brand: Contains invalid characters (got: 'Д́株')", "unknown": null}
+{"kind": "brand", "s": "\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "a𐐀́", "ok": null, "error": "brand: Contains invalid characters (got: 'a𐐀́')", "unknown": null}
+{"kind": "brand", "s": "\t ", "ok": null, "error": "brand: Contains invalid characters (got: '')", "unknown": null}
+{"kind": "brand", "s": "́nͅK&", "ok": null, "error": "brand: Contains invalid characters (got: '́nͅK&')", "unknown": null}
+{"kind": "brand", "s": "ß(Ⓐ 𐐀ًw", "ok": null, "error": "brand: Contains invalid characters (got: 'ß(Ⓐ 𐐀ًw')", "unknown": null}
+{"kind": "brand", "s": "'Ⅻ²un, 0", "ok": "'Ⅻ²un, 0", "error": null, "unknown": false}
+{"kind": "brand", "s": "u(", "ok": "u(", "error": null, "unknown": false}
+{"kind": "brand", "s": "株O한nिKK　　", "ok": null, "error": "brand: Contains invalid characters (got: '株O한nिKK')", "unknown": null}
+{"kind": "brand", "s": "ДZZ N𐐀U", "ok": "ДZZ N𐐀U", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅًWि-ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅًWि-ͅ')", "unknown": null}
+{"kind": "brand", "s": "oo🄰K", "ok": null, "error": "brand: Contains invalid characters (got: 'oo🄰K')", "unknown": null}
+{"kind": "brand", "s": "u'ßİ™", "ok": null, "error": "brand: Contains invalid characters (got: \"u'ßİ™\")", "unknown": null}
+{"kind": "brand", "s": "uͅ한k🙂 K", "ok": null, "error": "brand: Contains invalid characters (got: 'uͅ한k🙂 K')", "unknown": null}
+{"kind": "brand", "s": "\u001cn9N", "ok": "n9N", "error": null, "unknown": false}
+{"kind": "brand", "s": "(o한.& ", "ok": "(o한.&", "error": null, "unknown": false}
+{"kind": "brand", "s": "n𐐀ͅKW", "ok": null, "error": "brand: Contains invalid characters (got: 'n𐐀ͅKW')", "unknown": null}
+{"kind": "brand", "s": "kk株™ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'kk株™ͅ')", "unknown": null}
+{"kind": "brand", "s": "Wͅ🙂-", "ok": null, "error": "brand: Contains invalid characters (got: 'Wͅ🙂-')", "unknown": null}
+{"kind": "brand", "s": "OिW", "ok": null, "error": "brand: Contains invalid characters (got: 'OिW')", "unknown": null}
+{"kind": "brand", "s": "aְً𐐀W", "ok": null, "error": "brand: Contains invalid characters (got: 'aְً𐐀W')", "unknown": null}
+{"kind": "brand", "s": "Ё ", "ok": "Ё", "error": null, "unknown": false}
+{"kind": "brand", "s": ".🙂kO N", "ok": null, "error": "brand: Contains invalid characters (got: '.🙂kO N')", "unknown": null}
+{"kind": "brand", "s": "Z🄰ǅ한株™9Ё", "ok": null, "error": "brand: Contains invalid characters (got: 'Z🄰ǅ한株™9Ё')", "unknown": null}
+{"kind": "brand", "s": "9)", "ok": "9)", "error": null, "unknown": false}
+{"kind": "brand", "s": "ि", "ok": null, "error": "brand: Contains invalid characters (got: 'ि')", "unknown": null}
+{"kind": "brand", "s": "_", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "ⒶN株ְ_Ⓐk", "ok": null, "error": "brand: Contains invalid characters (got: 'ⒶN株ְ_Ⓐk')", "unknown": null}
+{"kind": "brand", "s": "k9Д ", "ok": "k9Д", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְǅⅫ국)Ёً", "ok": null, "error": "brand: Contains invalid characters (got: 'ְǅⅫ국)Ёً')", "unknown": null}
+{"kind": "brand", "s": "Z", "ok": "Z", "error": null, "unknown": false}
+{"kind": "brand", "s": "İ", "ok": "İ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ⅫⅫ'İ🄰_株🄰n", "ok": null, "error": "brand: Contains invalid characters (got: \"ⅫⅫ'İ🄰_株🄰n\")", "unknown": null}
+{"kind": "brand", "s": "ิ)", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ)')", "unknown": null}
+{"kind": "brand", "s": "ku,", "ok": "ku,", "error": null, "unknown": false}
+{"kind": "brand", "s": "́ß　", "ok": null, "error": "brand: Contains invalid characters (got: '́ß')", "unknown": null}
+{"kind": "brand", "s": "ⅫДN", "ok": "ⅫДN", "error": null, "unknown": false}
+{"kind": "brand", "s": "_nßK™ḱ&", "ok": null, "error": "brand: Contains invalid characters (got: '_nßK™ḱ&')", "unknown": null}
+{"kind": "brand", "s": "🄰-½O", "ok": null, "error": "brand: Contains invalid characters (got: '🄰-½O')", "unknown": null}
+{"kind": "brand", "s": "U-uД́&　", "ok": null, "error": "brand: Contains invalid characters (got: 'U-uД́&')", "unknown": null}
+{"kind": "brand", "s": "ͅ ͅ", "ok": null, "error": "brand: Contains invalid characters (got: 'ͅ\\xa0ͅ')", "unknown": null}
+{"kind": "brand", "s": ")aß🙂", "ok": null, "error": "brand: Contains invalid characters (got: ')aß🙂')", "unknown": null}
+{"kind": "brand", "s": "국", "ok": "국", "error": null, "unknown": false}
+{"kind": "brand", "s": "®k", "ok": null, "error": "brand: Contains invalid characters (got: '®k')", "unknown": null}
+{"kind": "brand", "s": "_", "ok": "_", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ9ְ²ǅ🙂", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ9ְ²ǅ🙂')", "unknown": null}
+{"kind": "brand", "s": "o ) ⅫְKK'", "ok": null, "error": "brand: Contains invalid characters (got: \"o ) ⅫְKK'\")", "unknown": null}
+{"kind": "brand", "s": "ְДिЁ　", "ok": null, "error": "brand: Contains invalid characters (got: 'ְДिЁ')", "unknown": null}
+{"kind": "brand", "s": "Ⅻ", "ok": "Ⅻ", "error": null, "unknown": false}
+{"kind": "brand", "s": "🄰\u001c🄰&", "ok": null, "error": "brand: Contains invalid characters (got: '🄰\\x1c🄰&')", "unknown": null}
+{"kind": "brand", "s": "국ิ™Ⓐ,&\u001c", "ok": null, "error": "brand: Contains invalid characters (got: '국ิ™Ⓐ,&')", "unknown": null}
+{"kind": "brand", "s": ",O", "ok": ",O", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅ", "ok": "ǅ", "error": null, "unknown": false}
+{"kind": "brand", "s": "aǅⒶ_　", "ok": null, "error": "brand: Contains invalid characters (got: 'aǅⒶ_')", "unknown": null}
+{"kind": "brand", "s": "™N", "ok": null, "error": "brand: Contains invalid characters (got: '™N')", "unknown": null}
+{"kind": "brand", "s": " жⅫ.N®- ", "ok": null, "error": "brand: Contains invalid characters (got: 'жⅫ.N®-')", "unknown": null}
+{"kind": "brand", "s": "🄰Oİ 　", "ok": null, "error": "brand: Contains invalid characters (got: '🄰Oİ')", "unknown": null}
+{"kind": "brand", "s": "Ⓐ𐐀ß(0жWẂ", "ok": null, "error": "brand: Contains invalid characters (got: 'Ⓐ𐐀ß(0жWẂ')", "unknown": null}
+{"kind": "brand", "s": "',½", "ok": "',½", "error": null, "unknown": false}
+{"kind": "brand", "s": "́™", "ok": null, "error": "brand: Contains invalid characters (got: '́™')", "unknown": null}
+{"kind": "brand", "s": "　🄰한O", "ok": null, "error": "brand: Contains invalid characters (got: '🄰한O')", "unknown": null}
+{"kind": "brand", "s": "ְß", "ok": null, "error": "brand: Contains invalid characters (got: 'ְß')", "unknown": null}
+{"kind": "brand", "s": ".", "ok": ".", "error": null, "unknown": false}
+{"kind": "brand", "s": "ßि", "ok": null, "error": "brand: Contains invalid characters (got: 'ßि')", "unknown": null}
+{"kind": "brand", "s": "0 ", "ok": "0", "error": null, "unknown": false}
+{"kind": "brand", "s": "KжO™", "ok": null, "error": "brand: Contains invalid characters (got: 'KжO™')", "unknown": null}
+{"kind": "brand", "s": "ǅ0nⒶิ²국UU", "ok": null, "error": "brand: Contains invalid characters (got: 'ǅ0nⒶิ²국UU')", "unknown": null}
+{"kind": "brand", "s": "™𐐀 　W™", "ok": null, "error": "brand: Contains invalid characters (got: '™𐐀\\u2028\\u3000W™')", "unknown": null}
+{"kind": "brand", "s": "™𐐀N", "ok": null, "error": "brand: Contains invalid characters (got: '™𐐀N')", "unknown": null}
+{"kind": "brand", "s": "ิ Ё", "ok": null, "error": "brand: Contains invalid characters (got: 'ิ\\u2028Ё')", "unknown": null}
+{"kind": "brand", "s": "िǅЁǅn&oN", "ok": null, "error": "brand: Contains invalid characters (got: 'िǅЁǅn&oN')", "unknown": null}
+{"kind": "brand", "s": "　ǅ²,", "ok": "ǅ²,", "error": null, "unknown": false}
+{"kind": "brand", "s": "ǅД", "ok": "ǅД", "error": null, "unknown": false}
+{"kind": "brand", "s": "Zิ&' &ิ", "ok": null, "error": "brand: Contains invalid characters (got: \"Zิ&'\\u2028&ิ\")", "unknown": null}
+{"kind": "brand", "s": "Z\t²株Zिkǅ", "ok": null, "error": "brand: Contains invalid characters (got: 'Z\\t²株Zिkǅ')", "unknown": null}
+{"kind": "brand", "s": "a,́®ж국Ⅻ.ि", "ok": null, "error": "brand: Contains invalid characters (got: 'a,́®ж국Ⅻ.ि')", "unknown": null}
+{"kind": "brand", "s": "9K한", "ok": "9K한", "error": null, "unknown": false}
+{"kind": "brand", "s": "KЁ ", "ok": "KЁ", "error": null, "unknown": false}
+{"kind": "brand", "s": "½ िЁि,", "ok": null, "error": "brand: Contains invalid characters (got: '½ िЁि,')", "unknown": null}
+{"kind": "brand", "s": " ً́U ิ　Ⅻ9", "ok": null, "error": "brand: Contains invalid characters (got: 'ً́U\\u2028ิ\\u3000Ⅻ9')", "unknown": null}
+{"kind": "brand", "s": "Wǅ𐐀Kж.", "ok": "Wǅ𐐀Kж.", "error": null, "unknown": false}
+{"kind": "brand", "s": "o²(국Ⓐo𐐀", "ok": null, "error": "brand: Contains invalid characters (got: 'o²(국Ⓐo𐐀')", "unknown": null}
+{"kind": "brand", "s": ".́®한́Д ", "ok": null, "error": "brand: Contains invalid characters (got: '.́®한́Д')", "unknown": null}
+{"kind": "brand", "s": "o -NZิ", "ok": null, "error": "brand: Contains invalid characters (got: 'o -NZิ')", "unknown": null}
+{"kind": "brand", "s": "'株-", "ok": "'株-", "error": null, "unknown": false}
+{"kind": "brand", "s": "ZWⅫ", "ok": "ZWⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ńn", "ok": null, "error": "brand: Contains invalid characters (got: 'ńn')", "unknown": null}
+{"kind": "brand", "s": "._0ⅫⅫ", "ok": "._0ⅫⅫ", "error": null, "unknown": false}
+{"kind": "brand", "s": "ְ ²®™0́", "ok": null, "error": "brand: Contains invalid characters (got: 'ְ ²®™0́')", "unknown": null}
+{"kind": "brand", "s": "(", "ok": "(", "error": null, "unknown": false}

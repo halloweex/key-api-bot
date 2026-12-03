@@ -1,17 +1,29 @@
-"""The Rust shadow of `ch_sync`, judged at night (the Rust plan, revision 4, К1).
+"""The Rust worker's ClickHouse copy of `ch_sync`, judged at night (the Rust
+plan, revision 4, К1).
 
-The Rust worker (`rust/crates/ks-worker`) ships ClickHouse's copy beside
-Python's, under its own names: `silver.orders_rust`, `gold.daily_revenue_rust`,
-`history.order_versions_rust`, and the state rows `rust_shadow.clickhouse.*`
-in `meta.mirror_state`. Nothing reads them. This module does, once a night:
-the shadow against Postgres, the way the morning check judges the live copy,
-and the shadow against the copy Python shipped, tolerance zero. Seven nights
-in a row with nothing found is the condition for switching `ch_sync` to Rust.
+Which copy a night reads is the switch's, read in the same snapshot as
+Postgres:
 
-It stands down unless `KS_WORKER_SHADOW` lists `ch_sync` — the variable the
-worker reads to run the shadow at all, from the same `.env` — and when
-`executor:ch_sync` says `rust`, because then the live copy is Rust's own and
-there is nothing left to judge the shadow against.
+- THE SHADOW, while `executor:ch_sync` says python. The Rust worker
+  (`rust/crates/ks-worker`) ships ClickHouse's copy beside Python's, under
+  its own names: `silver.orders_rust`, `gold.daily_revenue_rust`,
+  `history.order_versions_rust`, and the state rows
+  `rust_shadow.clickhouse.*` in `meta.mirror_state`. Nothing reads them but
+  this: the shadow against Postgres, the way the morning check judges the
+  live copy, and against the copy Python shipped, tolerance zero. Seven
+  nights in a row with nothing found was the condition for switching
+  `ch_sync` to Rust. It runs only while `KS_WORKER_SHADOW` lists `ch_sync` —
+  the variable the worker reads to run the shadow at all, from the same
+  `.env`.
+- THE LIVE COPY, while the switch says rust (since 2026-12-02). The worker
+  then ships `ch_sync`'s own tables and their `clickhouse.*` rows. The
+  morning check (`ch_silver.reconcile_clickhouse`, 07:30) still ships a copy
+  of its own before it compares, so it judges Python's derivation, and the
+  worker's — what everything reading ClickHouse reads the rest of the day —
+  would be judged by nothing. So the night reads the live copy against
+  Postgres by the shadow's rules, with or without a shadow, and files
+  `rust_live_*`. The shadow, while there still is one, is the same worker's
+  copy and is not read.
 
 WHY PYTHON JUDGES, NOT THE WORKER
 
@@ -19,22 +31,21 @@ The judge is the incumbent's own comparison code: `ch_silver.parse_tsv`,
 `compare_gold_cells`, the archive's buckets. A worker judging itself could
 share a bug between what it ships and how it reads it back, and the
 comparison would agree with the copy. The worker needs no new right either:
-it writes its shadow tables and its `rust_shadow.*` rows, and the journal,
-the digest and the alert Gate stay Python's. When the checks move to Rust
-(К4), this moves with them.
+it writes its tables and their state rows, and the journal, the digest and
+the alert Gate stay Python's. When the checks move to Rust (К4), this moves
+with them.
 
-WHEN TWO COPIES ARE COMPARABLE
+WHEN A COPY AND POSTGRES ARE COMPARABLE
 
-The copies are shipped by two processes at different minutes of the hour,
-and Silver may be rebuilt between them. A copy is of the Silver it read, and
-`rebuild_silver` stamps `meta.mirror_state['silver.orders']` in the same
-transaction as the rows, with the transaction's start. So, read in one
-snapshot with that stamp:
+A copy is shipped at some minute of the hour, and Silver may be rebuilt
+after it. A copy is of the Silver it read, and `rebuild_silver` stamps
+`meta.mirror_state['silver.orders']` in the same transaction as the rows,
+with the transaction's start. So, read in one snapshot with that stamp:
 
-- a shadow equal to Postgres' Silver is right, whenever it was shipped;
-- a shadow that differs, shipped more than `MARGIN` after the stamp, read the
-  Silver Postgres holds now — the difference is the shadow's;
-- a shadow that differs, shipped before the stamp or within `MARGIN` of it,
+- a copy equal to Postgres' Silver is right, whenever it was shipped;
+- a copy that differs, shipped more than `MARGIN` after the stamp, read the
+  Silver Postgres holds now — the difference is the copy's;
+- a copy that differs, shipped before the stamp or within `MARGIN` of it,
   may be of the previous Silver. Nothing can be said; the next attempt asks
   again.
 
@@ -43,10 +54,12 @@ a rebuild's stamp and its commit. The hourly heartbeat rebuilds Silver with
 nothing changed, which moves the stamp and not the rows, so on a quiet night
 the first rule decides.
 
-The live copy is compared only when the same rule says it is of the same
-Silver, and Gold only when each side derived it after its own Silver. The
-archive is compared below a cut — `MARGIN` before the earlier of the two
-ships — so a version committed between the two id scans is not a difference.
+Gold is compared only when each side derived it after its own Silver, and
+the shadow is compared with Python's live copy only when the same rule says
+both are of one Silver. The archive is compared below a cut — `MARGIN`
+before the copy's last archive ship, or before the earlier of two ships — so
+a version committed between an id scan and the comparison is not a
+difference.
 
 WHEN IT RUNS, AND WHEN A NIGHT IS JOURNALLED
 
@@ -54,9 +67,11 @@ At 01:20, 02:20, 03:20 and 04:20 Kyiv, when orders stand. The first attempt
 that compared every part, or found a difference, journals the night as layer
 `rust_shadow` and the rest of the night stands down. An attempt that could
 not compare a part and found nothing waits for the next one; the last one
-journals what it has, with `rust_shadow_unwatched` naming what it could not
-compare. Every finding is WARN: the shadow serves nobody, so the 09:00 digest
-is where it is read, and nothing here pages.
+journals what it has, with `rust_shadow_unwatched` or `rust_live_unwatched`
+naming what it could not compare. Every finding is WARN and read in the
+09:00 digest; nothing here pages. A live copy found wrong goes back to
+Python with `scripts/job_executor.py set ch_sync python`: Python's next
+hourly tick ships it.
 """
 from __future__ import annotations
 
@@ -70,13 +85,14 @@ from zoneinfo import ZoneInfo
 
 from core.ch_common import URL_ENV, configured, execute as _execute
 from core.data_quality import IntegrityIssue, Severity
+from core.job_lease import READ_SWITCH_SQL, RUST, executor_of, switch_key
 
 logger = logging.getLogger(__name__)
 
 SHADOW_ENV = "KS_WORKER_SHADOW"
 JOB = "ch_sync"
 LAYER = "rust_shadow"
-SWITCH_KEY = f"executor:{JOB}"
+SWITCH_KEY = switch_key(JOB)
 PREFIX = "rust_shadow."
 SUFFIX = "_rust"
 
@@ -94,7 +110,7 @@ HISTORY_SHIP = "clickhouse.order_versions"
 SHIPS = (SILVER_SHIP, GOLD_SHIP, HISTORY_SHIP)
 
 MARGIN = timedelta(minutes=5)
-# The worker ships hourly; a shadow row older than this is a worker not running.
+# The worker ships hourly; a copy's row older than this is a worker not running.
 STALE = timedelta(hours=3)
 # The job's hours (Kyiv). The last one journals whatever it has.
 ATTEMPT_HOURS = "1-4"
@@ -104,9 +120,118 @@ MAX_SAMPLES = 10
 BUCKET = 10_000
 
 
+# ─── Which copy a night reads ───────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Side:
+    """A copy the night can judge: where it lives, and the names its findings
+    carry. The two sides' findings are distinct conditions, so the digest
+    says which copy differs, and a night on one never resolves the other's."""
+    name: str            # "shadow" or "live": the job's answer says which
+    state_prefix: str    # before `clickhouse.*` in meta.mirror_state
+    table_suffix: str    # after the ClickHouse tables' names
+    noun: str            # "the shadow"
+    possessive: str      # "the shadow's"
+    whose: str           # "the Rust worker's shadow"
+    silver_differs: str
+    gold_differs: str
+    history_differs: str
+    stale: str
+    failing: str
+    unwatched: str
+    stale_hint: str      # what to do about a copy that stopped shipping
+    unwatched_hint: str  # what a night that did not compare it costs
+
+    def state(self, ship: str) -> str:
+        """The copy's state row for one of `SHIPS`."""
+        return self.state_prefix + ship
+
+    def table(self, live: str) -> str:
+        """The copy's name for one of the live tables."""
+        return live + self.table_suffix
+
+    @property
+    def conditions(self) -> Tuple[str, ...]:
+        return (self.silver_differs, self.gold_differs, self.history_differs,
+                self.stale, self.failing, self.unwatched)
+
+
+SHADOW_SIDE = Side(
+    name="shadow", state_prefix=PREFIX, table_suffix=SUFFIX,
+    noun="the shadow", possessive="the shadow's", whose="the Rust worker's shadow",
+    silver_differs="rust_shadow_silver_differs", gold_differs="rust_shadow_gold_differs",
+    history_differs="rust_shadow_history_differs", stale="rust_shadow_stale",
+    failing="rust_shadow_failing", unwatched="rust_shadow_unwatched",
+    stale_hint="The worker runs hourly when KS_WORKER_SHADOW lists ch_sync; its log says "
+               "why it did not",
+    unwatched_hint="The night does not count towards the seven",
+)
+LIVE_SIDE = Side(
+    name="live", state_prefix="", table_suffix="",
+    noun="the live copy", possessive="the live copy's", whose="the Rust worker's live copy",
+    silver_differs="rust_live_silver_differs", gold_differs="rust_live_gold_differs",
+    history_differs="rust_live_history_differs", stale="rust_live_stale",
+    failing="rust_live_failing", unwatched="rust_live_unwatched",
+    stale_hint="The worker ships it hourly while executor:ch_sync says rust, and its log "
+               "says why it did not; `scripts/job_executor.py set ch_sync python` hands "
+               "the hourly ship back to Python",
+    unwatched_hint="Nothing else judges the worker's copy: the morning check ships its own "
+                   "before it compares",
+)
+
+# The shadow against Python's live copy, compared only while the two exist.
+LIVE_DIFFERS = "rust_shadow_live_differs"
+
+# Every condition a night can file; the registry's test reads it
+# (tests/unit/test_condition_registry.py).
+CONDITIONS = (*SHADOW_SIDE.conditions, LIVE_DIFFERS, *LIVE_SIDE.conditions)
+
+# The ones that say a copy differs. Only these end a night early. The
+# shadow's difference from the live copy is keyed on the live table, its
+# difference from Postgres on its own: the journal keeps one finding per
+# (check, table).
+DIFFERS = (SHADOW_SIDE.silver_differs, SHADOW_SIDE.gold_differs,
+           SHADOW_SIDE.history_differs, LIVE_DIFFERS,
+           LIVE_SIDE.silver_differs, LIVE_SIDE.gold_differs, LIVE_SIDE.history_differs)
+
+
+def side_of(switch: Optional[str]) -> Side:
+    """The copy a night reads: the live one exactly when the switch says
+    rust (`job_lease.executor_of`, byte for byte), else the shadow."""
+    return LIVE_SIDE if executor_of(switch) == RUST else SHADOW_SIDE
+
+
 def shadow_configured() -> bool:
     """`KS_WORKER_SHADOW` lists `ch_sync`, as the worker reads it."""
     return any(job.strip() == JOB for job in os.getenv(SHADOW_ENV, "").split(","))
+
+
+async def worker_runs_ch_sync() -> bool:
+    """`executor:ch_sync` says rust: the live copy is the worker's to ship."""
+    from core.pg import get_pool
+
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        value = await conn.fetchval(READ_SWITCH_SQL, SWITCH_KEY)
+    return side_of(value) is LIVE_SIDE
+
+
+async def journals_nightly() -> bool:
+    """Whether nights are judged here, so the 09:00 digest reads the layer
+    only where one is owed: the shadow is listed, or ClickHouse is
+    configured and the worker runs `ch_sync`. Never raises: the digest goes
+    out whatever this says, and a switch it cannot read leaves the shadow's
+    answer."""
+    if shadow_configured():
+        return True
+    if not configured():
+        return False
+    try:
+        return await worker_runs_ch_sync()
+    except Exception as e:  # noqa: BLE001 — the digest is not this check's to fail
+        logger.warning("Rust copy judge: %s could not be read for the digest: %s: %s",
+                       SWITCH_KEY, type(e).__name__, e)
+        return False
 
 
 def history_tables() -> Tuple[str, str]:
@@ -134,12 +259,18 @@ class Snapshot:
     switch: Optional[str]
     silver: List[Tuple[Any, ...]]
     gold: List[Tuple[Any, ...]]
-    # The archive's buckets below the cut, None when the shadow never shipped it.
+    # The archive's buckets below the cut of the copy the switch names, None
+    # when that copy never shipped it.
     history_cut: Optional[datetime] = None
     history_buckets: Optional[Dict[int, int]] = None
 
     def state(self, name: str) -> State:
         return self.states.get(name, State())
+
+    @property
+    def side(self) -> Side:
+        """The copy this snapshot's switch says a night reads."""
+        return side_of(self.switch)
 
 
 def comparable(stamp: Optional[datetime], ship: Optional[datetime],
@@ -148,10 +279,11 @@ def comparable(stamp: Optional[datetime], ship: Optional[datetime],
     return stamp is not None and ship is not None and stamp + margin < ship
 
 
-def history_cut(states: Mapping[str, State], margin: timedelta = MARGIN) -> Optional[datetime]:
-    """`margin` before the shadow's last archive ship: every version captured
-    before it had committed when the shadow scanned Postgres' ids."""
-    shipped = states.get(PREFIX + HISTORY_SHIP, State()).last_ok_at
+def history_cut(states: Mapping[str, State], margin: timedelta = MARGIN,
+                side: Side = SHADOW_SIDE) -> Optional[datetime]:
+    """`margin` before the copy's last archive ship: every version captured
+    before it had committed when the copy scanned Postgres' ids."""
+    shipped = states.get(side.state(HISTORY_SHIP), State()).last_ok_at
     return None if shipped is None else shipped - margin
 
 
@@ -174,8 +306,9 @@ def silver_rows(records: Sequence[Mapping[str, Any]]) -> List[Tuple[Any, ...]]:
 
 
 async def read_snapshot(*, margin: timedelta = MARGIN) -> Snapshot:
-    """The stamps, the switch, Silver, Gold and the archive's buckets, in one
-    REPEATABLE READ snapshot: whatever commits meanwhile, they agree."""
+    """The stamps, the switch, Silver, Gold and the archive's buckets below
+    the cut of the copy the switch names, in one REPEATABLE READ snapshot:
+    whatever commits meanwhile, they agree."""
     from core.pg import get_pool
     from core.pg_gold import GOLD_COLUMNS
     from core.pg_silver import SILVER_COLUMNS
@@ -192,13 +325,12 @@ async def read_snapshot(*, margin: timedelta = MARGIN) -> Snapshot:
                     "SELECT table_name, last_ok_at, failures_since_ok, last_error "
                     "FROM meta.mirror_state WHERE table_name = ANY($1::text[])", names)
             }
-            switch = await conn.fetchval(
-                "SELECT value FROM meta.chain_watermarks WHERE key = $1", SWITCH_KEY)
+            switch = await conn.fetchval(READ_SWITCH_SQL, SWITCH_KEY)
             silver = silver_rows(await conn.fetch(
                 f"SELECT {', '.join(SILVER_COLUMNS)} FROM silver.orders"))
             gold = [tuple(r) for r in await conn.fetch(
                 f"SELECT {', '.join(GOLD_COLUMNS)} FROM gold.daily_revenue")]
-            cut = history_cut(states, margin)
+            cut = history_cut(states, margin, side_of(switch))
             buckets = None
             if cut is not None:
                 buckets = {int(r[0]): int(r[1]) for r in await conn.fetch(
@@ -217,39 +349,32 @@ def _issue(*, check_name: str, table: str, count: int, description: str,
                           description=description)
 
 
-# The four that say the shadow differs. Only these end a night early. A
-# difference from the live copy is keyed on the live table, one from Postgres
-# on the shadow's: the journal keeps one finding per (check, table).
-DIFFERS = ("rust_shadow_silver_differs", "rust_shadow_gold_differs",
-           "rust_shadow_history_differs", "rust_shadow_live_differs")
-
-
-def liveness(states: Mapping[str, State], now: datetime,
-             stale: timedelta = STALE) -> List[IntegrityIssue]:
-    """The shadow's own state rows: never shipped, behind, or failing."""
+def liveness(states: Mapping[str, State], now: datetime, stale: timedelta = STALE,
+             side: Side = SHADOW_SIDE) -> List[IntegrityIssue]:
+    """A copy's own state rows: never shipped, behind, or failing."""
     behind, failing = [], []
     for ship in SHIPS:
-        row = states.get(PREFIX + ship, State())
+        name = side.state(ship)
+        row = states.get(name, State())
         if row.last_ok_at is None:
-            behind.append(f"{PREFIX}{ship} records no successful ship")
+            behind.append(f"{name} records no successful ship")
         elif now - row.last_ok_at > stale:
-            behind.append(f"{PREFIX}{ship} last shipped "
+            behind.append(f"{name} last shipped "
                           f"{(now - row.last_ok_at).total_seconds() / 3600:.1f} h ago")
         if row.failures:
             error = (row.last_error or "").strip().splitlines()
-            failing.append(f"{PREFIX}{ship}: {row.failures} failure(s) since its last "
+            failing.append(f"{name}: {row.failures} failure(s) since its last "
                            f"success, the last {error[0][:200] if error else 'unrecorded'}")
     issues = []
     if behind:
         issues.append(_issue(
-            check_name="rust_shadow_stale", table=SILVER_SHADOW, count=len(behind),
-            description="the Rust worker's shadow is not being shipped: " + "; ".join(behind)
-            + ". The worker runs hourly when KS_WORKER_SHADOW lists ch_sync; its log "
-              "says why it did not"))
+            check_name=side.stale, table=side.table(SILVER_LIVE), count=len(behind),
+            description=f"{side.whose} is not being shipped: " + "; ".join(behind)
+            + f". {side.stale_hint}"))
     if failing:
         issues.append(_issue(
-            check_name="rust_shadow_failing", table=SILVER_SHADOW, count=len(failing),
-            description="the Rust worker's shadow ships are failing: " + "; ".join(failing)))
+            check_name=side.failing, table=side.table(SILVER_LIVE), count=len(failing),
+            description=f"the ships of {side.whose} are failing: " + "; ".join(failing)))
     return issues
 
 
@@ -262,8 +387,9 @@ def compare_rows(want: Mapping[Any, Tuple[Any, ...]], got: Mapping[Any, Tuple[An
     return lost, invented, changed
 
 
-def gold_finding(found: Sequence[IntegrityIssue], against: str) -> Optional[IntegrityIssue]:
-    """`compare_gold_cells`' findings as one: the shadow's Gold differs."""
+def gold_finding(found: Sequence[IntegrityIssue], against: str,
+                 side: Side = SHADOW_SIDE) -> Optional[IntegrityIssue]:
+    """`compare_gold_cells`' findings as one: the copy's Gold differs."""
     if not found:
         return None
     count = sum(i.count for i in found)
@@ -271,8 +397,8 @@ def gold_finding(found: Sequence[IntegrityIssue], against: str) -> Optional[Inte
     parts = "; ".join(f"{i.check_name.removeprefix('ch_engines_gold_')}: {i.count}"
                       for i in found)
     return _issue(
-        check_name="rust_shadow_gold_differs", table=GOLD_SHADOW, count=count,
-        description=f"the shadow's Gold differs from {against} ({parts}). "
+        check_name=side.gold_differs, table=side.table(GOLD_LIVE), count=count,
+        description=f"{side.possessive} Gold differs from {against} ({parts}). "
         + " ".join(i.description for i in found)[:600], samples=samples)
 
 
@@ -283,75 +409,78 @@ class Verdict:
     unwatched: List[str] = field(default_factory=list)
     skipped: Optional[str] = None
     compared: List[str] = field(default_factory=list)
+    # The copy judged, whose names the night's own findings carry.
+    side: Side = SHADOW_SIDE
 
     @property
     def differs(self) -> bool:
         return any(i.check_name in DIFFERS for i in self.issues)
 
 
-def judge_silver_and_gold(snap: Snapshot, shadow_silver: Sequence[Tuple[Any, ...]],
-                          shadow_gold: Sequence[Tuple[Any, ...]], verdict: Verdict,
-                          margin: timedelta = MARGIN) -> bool:
-    """The shadow's Silver against Postgres', then its Gold. True when the
-    shadow's Silver equals Postgres' — the condition for the live comparison."""
+def judge_silver_and_gold(snap: Snapshot, copy_silver: Sequence[Tuple[Any, ...]],
+                          copy_gold: Sequence[Tuple[Any, ...]], verdict: Verdict,
+                          margin: timedelta = MARGIN, side: Side = SHADOW_SIDE) -> bool:
+    """A copy's Silver against Postgres', then its Gold. True when the copy's
+    Silver equals Postgres' — the shadow's condition for the live comparison."""
     from core.ch_silver import compare_gold_cells
 
     stamp = snap.state(SILVER_STAMP).last_ok_at
-    ship = snap.state(PREFIX + SILVER_SHIP).last_ok_at
+    ship = snap.state(side.state(SILVER_SHIP)).last_ok_at
     lost, invented, changed = compare_rows({r[0]: r for r in snap.silver},
-                                           {r[0]: r for r in shadow_silver})
+                                           {r[0]: r for r in copy_silver})
     if lost or invented or changed:
         if not comparable(stamp, ship, margin):
             verdict.unwatched.append(
-                f"Silver: rebuilt at {stamp}, the shadow last shipped at {ship}, and the "
-                f"two differ — the shadow may be of the Silver before")
+                f"Silver: rebuilt at {stamp}, {side.noun} last shipped at {ship}, and the "
+                f"two differ — {side.noun} may be of the Silver before")
             verdict.unwatched.append("Gold: waits for a comparable Silver")
             return False
         verdict.compared.append("silver")
         verdict.issues.append(_issue(
-            check_name="rust_shadow_silver_differs", table=SILVER_SHADOW,
+            check_name=side.silver_differs, table=side.table(SILVER_LIVE),
             count=len(lost) + len(invented) + len(changed),
-            description=f"the shadow's Silver differs from Postgres': {len(lost)} lost, "
+            description=f"{side.possessive} Silver differs from Postgres': {len(lost)} lost, "
             f"{len(invented)} invented, {len(changed)} changed, though it was shipped at "
             f"{ship}, after Silver was rebuilt at {stamp}. Tolerance zero",
             samples=(lost + invented + changed)))
         return False
     verdict.compared.append("silver")
 
-    gold_ship = snap.state(PREFIX + GOLD_SHIP).last_ok_at
+    gold_ship = snap.state(side.state(GOLD_SHIP)).last_ok_at
     gold_stamp = snap.state(GOLD_STAMP).last_ok_at
     if gold_ship is None or ship is None or gold_ship < ship:
         verdict.unwatched.append(
-            f"Gold: the shadow's last Gold ({gold_ship}) is not derived from its last "
+            f"Gold: {side.possessive} last Gold ({gold_ship}) is not derived from its last "
             f"Silver ({ship})")
     elif gold_stamp is None or stamp is None or gold_stamp < stamp:
         verdict.unwatched.append(
             f"Gold: Postgres' Gold ({gold_stamp}) is older than its Silver ({stamp})")
     else:
         verdict.compared.append("gold")
-        finding = gold_finding(compare_gold_cells(snap.gold, shadow_gold), "Postgres'")
+        finding = gold_finding(compare_gold_cells(snap.gold, copy_gold), "Postgres'", side)
         if finding is not None:
             verdict.issues.append(finding)
     return True
 
 
-def judge_history(snap: Snapshot, shadow_buckets: Mapping[int, int],
-                  verdict: Verdict) -> None:
-    """The shadow archive's buckets below the cut against Postgres'."""
+def judge_history(snap: Snapshot, copy_buckets: Mapping[int, int], verdict: Verdict,
+                  side: Side = SHADOW_SIDE) -> None:
+    """A copy's archive buckets below the cut against Postgres'."""
     if snap.history_cut is None or snap.history_buckets is None:
-        verdict.unwatched.append("archive: the shadow has never shipped it")
+        verdict.unwatched.append(f"archive: {side.noun} has never shipped it")
         return
     verdict.compared.append("archive")
-    bad = sorted(b for b in set(shadow_buckets) | set(snap.history_buckets)
-                 if shadow_buckets.get(b, 0) != snap.history_buckets.get(b, 0))
+    bad = sorted(b for b in set(copy_buckets) | set(snap.history_buckets)
+                 if copy_buckets.get(b, 0) != snap.history_buckets.get(b, 0))
     if bad:
-        held = sum(shadow_buckets.values())
+        held = sum(copy_buckets.values())
         want = sum(snap.history_buckets.values())
         verdict.issues.append(_issue(
-            check_name="rust_shadow_history_differs", table=history_tables()[1], count=len(bad),
-            description=f"{len(bad)} id-bucket(s) of the shadow archive disagree with Postgres' below "
-            f"{snap.history_cut}: the shadow holds {held} version(s) captured before it, "
-            f"Postgres {want}", samples=bad))
+            check_name=side.history_differs, table=side.table(history_tables()[0]),
+            count=len(bad),
+            description=f"{len(bad)} id-bucket(s) of {side.possessive} archive disagree with "
+            f"Postgres' below {snap.history_cut}: {side.noun} holds {held} version(s) "
+            f"captured before it, Postgres {want}", samples=bad))
 
 
 # ─── ClickHouse ─────────────────────────────────────────────────────────────
@@ -397,6 +526,32 @@ async def same_rows(a: str, b: str, *, columns: Sequence[str], key: str,
     return only_a, only_b, samples[:MAX_SAMPLES]
 
 
+async def read_copy(side: Side, cut: Optional[datetime]
+                    ) -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]], Dict[int, int]]:
+    """A copy as ClickHouse holds it: its Silver, its Gold, and its archive's
+    id-buckets below `cut` (none without one)."""
+    from core.ch_gold import parse_tsv as parse_gold
+    from core.ch_silver import parse_tsv as parse_silver
+    from core.pg_gold import GOLD_COLUMNS
+    from core.pg_silver import SILVER_COLUMNS
+
+    silver = parse_silver(await _execute(
+        f"SELECT {', '.join(SILVER_COLUMNS)} FROM {side.table(SILVER_LIVE)} "
+        f"FORMAT TabSeparated"))
+    gold = parse_gold(await _execute(
+        f"SELECT {', '.join(GOLD_COLUMNS)} FROM {side.table(GOLD_LIVE)} FORMAT TabSeparated"))
+    buckets: Dict[int, int] = {}
+    if cut is not None:
+        text = await _execute(
+            f"SELECT intDiv(id, {BUCKET}) AS b, count() FROM {side.table(history_tables()[0])} "
+            f"WHERE captured_at < {ts_literal(cut)} GROUP BY b FORMAT TabSeparated")
+        for line in text.split("\n"):
+            if line:
+                b, n = line.split("\t")
+                buckets[int(b)] = int(n)
+    return silver, gold, buckets
+
+
 async def _live_comparison(snap: Snapshot, verdict: Verdict, margin: timedelta) -> None:
     """The shadow against Python's copy in ClickHouse, row for row, where the
     copies are of one Silver."""
@@ -414,7 +569,7 @@ async def _live_comparison(snap: Snapshot, verdict: Verdict, margin: timedelta) 
     verdict.compared.append("live silver")
     if only_shadow or only_live:
         verdict.issues.append(_issue(
-            check_name="rust_shadow_live_differs", table=SILVER_LIVE,
+            check_name=LIVE_DIFFERS, table=SILVER_LIVE,
             count=only_shadow + only_live,
             description=f"the live Silver copy and the shadow are of one Silver and differ: "
             f"{only_shadow} row(s) only in the shadow, {only_live} only in the live copy. "
@@ -435,7 +590,7 @@ async def _live_comparison(snap: Snapshot, verdict: Verdict, margin: timedelta) 
     verdict.compared.append("live gold")
     if only_shadow or only_live:
         verdict.issues.append(_issue(
-            check_name="rust_shadow_gold_differs", table=GOLD_LIVE,
+            check_name=SHADOW_SIDE.gold_differs, table=GOLD_LIVE,
             count=only_shadow + only_live,
             description=f"the shadow's Gold differs from the live Gold derived from the same Silver: "
             f"{only_shadow} cell(s) only in the shadow, {only_live} only in the live copy. "
@@ -458,7 +613,7 @@ async def _live_history(snap: Snapshot, verdict: Verdict, margin: timedelta) -> 
     verdict.compared.append("live archive")
     if only_shadow or only_live:
         verdict.issues.append(_issue(
-            check_name="rust_shadow_history_differs", table=live,
+            check_name=SHADOW_SIDE.history_differs, table=live,
             count=only_shadow + only_live,
             description=f"the shadow archive and the live one differ below {cut}: {only_shadow} "
             f"version(s) only in the shadow, {only_live} only in the live copy",
@@ -466,62 +621,75 @@ async def _live_history(snap: Snapshot, verdict: Verdict, margin: timedelta) -> 
 
 
 async def judge(*, margin: timedelta = MARGIN) -> Verdict:
-    """Tonight's comparison, once. Raises only if Postgres cannot be read."""
-    from core.ch_gold import parse_tsv as parse_gold
-    from core.ch_silver import parse_tsv as parse_silver
-    from core.pg_gold import GOLD_COLUMNS
-    from core.pg_silver import SILVER_COLUMNS
-
+    """Tonight's comparison, once, of the copy the switch names: the live
+    copy while the worker runs `ch_sync`, else the shadow. Whether a shadow
+    is wanted at all is `run_nightly`'s to decide. Raises only if Postgres
+    cannot be read."""
     snap = await read_snapshot(margin=margin)
-    if snap.switch == "rust":
-        return Verdict(skipped=f"{SWITCH_KEY} is rust: the live copy is the worker's own")
+    if snap.side is LIVE_SIDE:
+        return await judge_live(snap, margin=margin)
+    return await judge_shadow(snap, margin=margin)
+
+
+async def judge_shadow(snap: Snapshot, *, margin: timedelta = MARGIN) -> Verdict:
+    """The shadow against Postgres, and against Python's live copy where the
+    two are of one Silver."""
     verdict = Verdict(issues=liveness(snap.states, snap.now))
-    _, shadow_history = history_tables()
     try:
-        shadow_silver = parse_silver(await _execute(
-            f"SELECT {', '.join(SILVER_COLUMNS)} FROM {SILVER_SHADOW} FORMAT TabSeparated"))
-        shadow_gold = parse_gold(await _execute(
-            f"SELECT {', '.join(GOLD_COLUMNS)} FROM {GOLD_SHADOW} FORMAT TabSeparated"))
-        shadow_buckets: Dict[int, int] = {}
-        if snap.history_cut is not None:
-            text = await _execute(
-                f"SELECT intDiv(id, {BUCKET}) AS b, count() FROM {shadow_history} "
-                f"WHERE captured_at < {ts_literal(snap.history_cut)} GROUP BY b "
-                f"FORMAT TabSeparated")
-            for line in text.split("\n"):
-                if line:
-                    b, n = line.split("\t")
-                    shadow_buckets[int(b)] = int(n)
+        silver, gold, buckets = await read_copy(SHADOW_SIDE, snap.history_cut)
     except Exception as e:  # noqa: BLE001 — ClickHouse down is a wait, not a raise
         verdict.unwatched.append(f"the shadow could not be read: {type(e).__name__}: {e}")
         return verdict
 
-    if judge_silver_and_gold(snap, shadow_silver, shadow_gold, verdict, margin):
+    if judge_silver_and_gold(snap, silver, gold, verdict, margin):
         try:
             await _live_comparison(snap, verdict, margin)
         except Exception as e:  # noqa: BLE001
             verdict.unwatched.append(f"the live copy could not be compared: "
                                      f"{type(e).__name__}: {e}")
-    judge_history(snap, shadow_buckets, verdict)
+    judge_history(snap, buckets, verdict)
     try:
         await _live_history(snap, verdict, margin)
     except Exception as e:  # noqa: BLE001
         verdict.unwatched.append(f"the live archive could not be compared: "
                                  f"{type(e).__name__}: {e}")
-    # The copies were read after the snapshot. A ship that landed in between
-    # replaced a copy the snapshot's stamps do not describe, and a rebuild
-    # committed in the same seconds would read as the copy's difference.
+    return await settled(snap, verdict)
+
+
+async def judge_live(snap: Snapshot, *, margin: timedelta = MARGIN) -> Verdict:
+    """The live copy the worker ships, against Postgres by the shadow's rules.
+    Nothing in ClickHouse is held against it: the shadow, while there is one,
+    is the same worker's."""
+    verdict = Verdict(side=LIVE_SIDE, issues=liveness(snap.states, snap.now, side=LIVE_SIDE))
+    try:
+        silver, gold, buckets = await read_copy(LIVE_SIDE, snap.history_cut)
+    except Exception as e:  # noqa: BLE001 — ClickHouse down is a wait, not a raise
+        verdict.unwatched.append(f"the live copy could not be read: {type(e).__name__}: {e}")
+        return verdict
+    judge_silver_and_gold(snap, silver, gold, verdict, margin, side=LIVE_SIDE)
+    judge_history(snap, buckets, verdict, side=LIVE_SIDE)
+    return await settled(snap, verdict)
+
+
+async def settled(snap: Snapshot, verdict: Verdict) -> Verdict:
+    """`verdict`, unless a ship landed while the copies were read. They were
+    read after the snapshot: a ship in between replaced a copy the snapshot's
+    stamps do not describe, and a rebuild committed in the same seconds would
+    read as the copy's difference."""
     moved = moved_ships(snap, await ship_stamps())
     if moved:
-        return Verdict(issues=liveness(snap.states, snap.now), unwatched=[
+        side = verdict.side
+        return Verdict(side=side, issues=liveness(snap.states, snap.now, side=side), unwatched=[
             f"{', '.join(moved)} shipped while the copies were read: the next attempt "
             f"compares"])
     return verdict
 
 
 def moved_ships(snap: Snapshot, stamps: Mapping[str, Optional[datetime]]) -> List[str]:
-    """The ships whose stamp is not the snapshot's any more."""
-    names = [*SHIPS, *(PREFIX + s for s in SHIPS)]
+    """The ships whose stamp is not the snapshot's any more: both sides' for
+    the shadow, which is also held against Python's copy; the live copy's
+    alone for the live copy."""
+    names = [*SHIPS, *(PREFIX + s for s in SHIPS)] if snap.side is SHADOW_SIDE else list(SHIPS)
     return [n for n in names if stamps.get(n) != snap.state(n).last_ok_at]
 
 
@@ -540,17 +708,17 @@ async def ship_stamps() -> Dict[str, Optional[datetime]]:
 
 # ─── The night ──────────────────────────────────────────────────────────────
 
-# What a night must have compared to count: the shadow against Postgres. The
-# live copy is compared when it can be; a night when Python's copy lagged is
-# not the shadow's to fail.
+# What a night must have compared to count: the copy against Postgres. The
+# shadow's comparison with the live copy is made when it can be; a night when
+# Python's copy lagged is not the shadow's to fail.
 REQUIRED = ("silver", "gold", "archive")
 
 
-def unwatched_issue(reasons: Sequence[str]) -> IntegrityIssue:
+def unwatched_issue(reasons: Sequence[str], side: Side = SHADOW_SIDE) -> IntegrityIssue:
     return _issue(
-        check_name="rust_shadow_unwatched", table=SILVER_SHADOW, count=len(reasons),
-        description="tonight's last attempt could not compare the whole shadow: " + "; ".join(reasons)
-        + ". The night does not count towards the seven")
+        check_name=side.unwatched, table=side.table(SILVER_LIVE), count=len(reasons),
+        description=f"tonight's last attempt could not compare the whole of {side.whose}: "
+        + "; ".join(reasons) + f". {side.unwatched_hint}")
 
 
 def should_journal(verdict: Verdict, *, final: bool) -> bool:
@@ -576,39 +744,48 @@ async def judged_since(at: datetime) -> bool:
 
 async def run_nightly(*, now: Optional[datetime] = None, final: Optional[bool] = None,
                       margin: timedelta = MARGIN) -> Dict[str, Any]:
-    """The job: judge the shadow and journal the night once. Never raises."""
+    """The job: judge tonight's copy and journal the night once. Never raises."""
     from core import dq_journal
 
-    if not shadow_configured():
-        return {"skipped": f"{SHADOW_ENV} does not list {JOB}"}
     if not configured():
         return {"skipped": f"{URL_ENV} is not set"}
     started = now or datetime.now(timezone.utc)
     if final is None:
         final = started.astimezone(KYIV).hour >= FINAL_HOUR
+    nothing = (f"{SHADOW_ENV} does not list {JOB} and {SWITCH_KEY} is not {RUST}: the "
+               f"worker has no copy to judge")
     try:
+        if not shadow_configured() and not await worker_runs_ch_sync():
+            return {"skipped": nothing}
         if await judged_since(kyiv_midnight(started)):
             return {"skipped": "tonight's comparison is journalled"}
         verdict = await judge(margin=margin)
+        if verdict.side is SHADOW_SIDE and not shadow_configured():
+            # The switch went back to python between the two reads, and
+            # there is no shadow to judge in its place.
+            return {"skipped": nothing}
         if verdict.skipped:
             return {"skipped": verdict.skipped}
+        side = verdict.side
         if not should_journal(verdict, final=final):
-            logger.info("Rust shadow: not comparable yet: %s", "; ".join(verdict.unwatched))
-            return {"pending": verdict.unwatched, "compared": verdict.compared}
+            logger.info("Rust %s copy: not comparable yet: %s", side.name,
+                        "; ".join(verdict.unwatched))
+            return {"copy": side.name, "pending": verdict.unwatched,
+                    "compared": verdict.compared}
         issues = list(verdict.issues)
         missing = [p for p in REQUIRED if p not in verdict.compared]
         if missing:
-            issues.append(unwatched_issue(verdict.unwatched or missing))
+            issues.append(unwatched_issue(verdict.unwatched or missing, side))
         error = None if verdict.compared else "compared nothing: " + "; ".join(verdict.unwatched)
         ended = datetime.now(timezone.utc)
         run_id = await dq_journal.journal_run(
             started_at=started, ended_at=ended, as_of=ended,
             window_start=ended.date(), window_end=ended.date(), layer=LAYER,
             issues=issues, discrepancies=[], error_message=error)
-        result = {"run_id": run_id, "compared": verdict.compared,
+        result = {"copy": side.name, "run_id": run_id, "compared": verdict.compared,
                   "findings": [i.check_name for i in issues]}
-        logger.info("Rust shadow judged: %s", result)
+        logger.info("Rust %s copy judged: %s", side.name, result)
         return result
     except Exception as e:  # noqa: BLE001 — an optional comparison never fails the scheduler
-        logger.exception("Rust shadow check failed")
+        logger.exception("Rust copy check failed")
         return {"error": f"{type(e).__name__}: {e}"}

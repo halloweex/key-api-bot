@@ -145,7 +145,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 |----------|-------------|
 | `/api/health` | Health check (status, version, uptime, the blocks the canary judges); `status` is `healthy` and `degraded_by` empty since step 14's S14-17 took DuckDB's block, its ledger and their three causes out |
 | `/api/summary` | Summary statistics |
-| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). Answered by the Rust pilot since the owner's yes of 2026-12-02 (`nginx/rust/routes.conf`); its 501 or a 502 hands the request back to web |
+| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). Answered by the Rust pilot since the owner's yes of 2026-12-02 (`nginx/rust/routes.conf`); its 501 or a 502 hands the request back to web. The header's filters (a category, a brand, a promocode, source 3) are ported too, and handed back with a 501 until a switch of their own, `$rust_trend_filters` in that file, on the owner's yes (`rust/README.md`) |
 | `/api/revenue/customer-split` | The trend's sold days split into returning and new customers' money, for the chart's toggle «Постоянные и новые» (tab `dashboard`): the trend's own parameters (period or dates, `source_id`, `category_id`, `brand`, `promocode`, `sales_type`, `granularity` daily\|monthly), read through min(end, today in Kyiv). `points` holds only the days (months) that sold, `{date, returning, new}`, keyed by ISO date or the trend's `MM.YYYY`; on each `returning + new` is the trend's revenue there. Beside them `returning_total`, `new_total`, `returning_share` (0..1) and `previous_returning_share` over the same dates a year earlier, null for `all_time` or a year ago that sold nothing — see "The trend split into returning and new customers". A route of its own: `/api/revenue/trend`'s request and answer are unchanged |
 | `/api/revenue/forecast` | ML revenue forecast for current month, with `month_range` (the month total's 80% range: `lo`, `hi`, `coverage`, `days_left`) and `black_friday` (what last year's Black Friday would add, its days still ahead: `extra`, `total`, `size_days`, `normal_day`, `last_year_start`, `last_year_end`, `kind`) and `planned_promotions` (the calendar's promotions planned for today..the month's end: `id`, `name`, `starts_on`, `ends_on`, `kind`, `extra` — what a past noticeable promotion added, null for `black_friday`; `[]` when nothing is planned; null for a caller without `marketing` view, the calendar being that tab's), retail only, each null when it cannot be said — see "Revenue Prediction" and "Календарь акций". The trend's `forecast` carries none of them |
 | `/api/revenue/forecast/train` | Manually trigger model training (POST, admin). Retail only, as the scheduled training is: there is one model, in memory and in `data/revenue_model.joblib`, and its forecast in `app.revenue_predictions` is read as retail's. Any other `sales_type` is a 400 naming the field: `PredictionService.train` refuses it, for every caller. Until 2026-11-20 a b2b training replaced the retail model |
@@ -415,6 +415,28 @@ deploy, inside web's restart, and the browser got a refused connection
 instead of the error page. Recreated by hand with `--no-deps`, nginx takes up
 to Docker's 10 s stop timeout while the old one waits out its connections (12
 s that afternoon).
+
+### Other sites on this host
+
+nginx holds 80 and 443 for the whole host. Another app on the host that needs
+those ports brings its own server blocks in a folder of its own, under
+`/opt/nginx-sites/<app>/` on the host. That folder is mounted read-only at
+`/etc/nginx/sites` and included by `include /etc/nginx/sites/*/*.conf;` at the
+end of `http`.
+
+- **Not in this repository.** Those files are not this project's. Each app's
+  own installer writes its folder, certificates included, and reloads nginx.
+  No deploy here writes there, and nothing here depends on what is there.
+- **Separate by name.** nginx routes by name, so nothing addressed to
+  ksanalytics.duckdns.org reaches those servers.
+- **Never a subdomain of ksanalytics.duckdns.org.** A subdomain would be the
+  same site as the dashboard, whose session cookie is Lax.
+- **Checked by every `nginx -t`.** A broken file there fails a deploy at
+  `-t`, and nginx goes on serving what it has. It also turns the healthcheck
+  unhealthy until its app fixes it.
+
+`tests/unit/test_nginx_config_reaches_nginx.py` pins the mount and the include.
+Adding the mount recreated nginx once, in its own deploy.
 
 ### Before any rollback to an image from before step 14
 
@@ -2029,8 +2051,8 @@ whole reason the group is read from the source now.
 | `dq_mirror_landing` | 07:30 | Postgres alone and ClickHouse against it, tolerance zero: the UTM verdicts' completeness, Gold's two grains, the order-version archive's liveness, the buyers' completeness, ClickHouse's Silver round trip and Gold, its archive. Reconciliation A against DuckDB went in step 14's S14-12 |
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
 | `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
-| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's shadow of `ch_sync` (`*_rust` tables) against Postgres and against Python's copy, tolerance zero; the first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has. Stands down unless `KS_WORKER_SHADOW` lists `ch_sync`; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
-| `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
+| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
+| `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |
@@ -2089,6 +2111,15 @@ to a Rust worker on its own, and no job runs in two processes at once.
   off — no switch read, no lease — and must never be used while a job is
   switched to Rust. So must a rollback of web to an image from before K0:
   switch every job back to `python` first.
+- **`ch_sync` is the Rust worker's since 2026-12-02 21:34 UTC**
+  (`executor:ch_sync` = `rust`; the way back is `… set ch_sync python`,
+  and Python's next hourly tick ships). The worker ships `silver.orders`,
+  `gold.daily_revenue` and `history.order_versions` at :47 past every hour.
+  `dq_mirror_landing`'s ClickHouse comparison still ships a copy of its own
+  at 07:30 before it compares, so it judges Python's derivation and never
+  the worker's. The worker's copy is judged at night by
+  `rust_shadow_check`, which reads the live copy against Postgres whenever
+  the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest

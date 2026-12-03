@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.384
+
+- feat(rust): the trend's header filters in Rust, behind a switch of their own
+
+
+## 3.0.383
+
+- fix(k1): judge() reads the copy the switch names; run_nightly decides on the shadow
+- feat(k1): the night judges the worker's live ClickHouse copy
+
+
+## 3.0.382
+
+- feat(nginx): read the host's other sites from their own folders
+- feat(rust): answer the revenue trend from Rust
+- feat(rust): K2's stock levels and the movements they imply
+- feat(rust): K2's order headers and lines, written beside chain 3's two tables
+
+
 ## 3.0.381
 
 - Delete MeiliClient.get_stats, which nothing called and which could not work

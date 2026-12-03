@@ -418,6 +418,14 @@ REGISTRY: Dict[str, ConditionSpec] = {
     "rust_shadow_stale": _c("the worker ships the shadow hourly again"),
     "rust_shadow_failing": _c("the shadow's next ship succeeds"),
     "rust_shadow_unwatched": _c("a night compares the whole shadow"),
+    # The same night once executor:ch_sync says rust: the live copy the worker
+    # ships, which the morning check never reads. WARN only, the digest.
+    "rust_live_silver_differs": _c("a night's comparison finds the live Silver equal"),
+    "rust_live_gold_differs": _c("a night's comparison finds the live Gold equal"),
+    "rust_live_history_differs": _c("a night's comparison finds the live archive equal"),
+    "rust_live_stale": _c("the worker ships the live copy hourly again"),
+    "rust_live_failing": _c("the live copy's next ship succeeds"),
+    "rust_live_unwatched": _c("a night compares the whole live copy"),
     # Gold's copy mode (step 4) filed five more until the owner's decision
     # O11 (a) (2026-11-11) deleted it from `core/ch_gold.py`: step 5's
     # derivation had superseded it and nothing ran it. `ch_gold_unreachable`,

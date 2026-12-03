@@ -1,9 +1,11 @@
 //! The Rust pilot: `GET /api/revenue/trend` of the KoreanStory dashboard,
-//! answer for answer with the Python app over the same Postgres Gold.
+//! answer for answer with the Python app over the same Postgres.
 //!
-//! It is not deployed and serves no one. `tests/integration/test_rust_pilot_trend.py`
-//! sends both services the same requests and requires the same answers, and
-//! `test_rust_pilot_access.py` does the same for who may ask.
+//! It answers the route in production since the owner's yes of 2026-12-02
+//! (`nginx/rust/routes.conf`), and hands Python what it does not answer.
+//! `tests/integration/test_rust_pilot_trend.py` sends both services the same
+//! requests and requires the same answers, and `test_rust_pilot_access.py`
+//! does the same for who may ask.
 
 pub mod access;
 pub mod gold;

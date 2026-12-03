@@ -27,14 +27,22 @@ side of the midnights that matter, ranges into the future and past the
 60-day horizon, a day the forecast skips, a day stored without one, metrics
 absent or zero, trainings stamped either side of a Kyiv midnight — with
 `core.prediction_service.datetime` pinned as well. And what the page itself
-sends (`tests/frontend_contract.py`): none of it may be handed to Python but
-a line-level filter or a promocode, which are counted apart.
+sends (`tests/frontend_contract.py`): none of it may be handed to Python.
+
+The header's filters, over the seed's invented catalogue, lines and
+promocodes: categories at every depth of the tree, a root with no goods, an
+orphan and ids the table does not hold; brands in either case and three
+scripts, the bucket of goods with no brand however it is spelled, brands the
+validator refuses; promocodes in any case and with spaces; source 3; and
+pairs of them. Rust answers them under `X-Pilot-Filters: serve`, the header
+nginx sends once routes.conf switches them (nginx/rust/), so the matrix asks
+Rust with it.
 
 WHAT IS NOT
 
-The branches the pilot answers 501: a line-level filter, a promocode and
-source 3. They are asked too, to prove the pilot refuses them rather than
-answering them wrongly; Python's answer is recorded, not compared.
+Rust without the header, on the same filters, answers 501 naming the branch
+— which is asked too, to prove it hands them back rather than answering
+them before the switch.
 
 Python reads Postgres alone since step 14 took DuckDB out of the code; the
 test asks the read-fallback counters afterwards that nothing was refused.
@@ -155,12 +163,41 @@ RAW = (
     "granularity=monthly&period=month&include_forecast=true", "granularity=daily&period=all_time",
     "granularity=monthly&period=all_time&compare_type=year_ago",
 )
-# What the pilot leaves to Python, and the branch it names.
+# What the pilot leaves to Python until the filters are switched, and the
+# branch it names: a line-level filter first, then a promocode, then source 3.
 OUT_OF_PILOT = (
     ("source_id=3&period=month", "source_without_gold_channel"),
     ("brand=BrandA&period=month", "line_level_filter"),
     ("category_id=1&period=month", "line_level_filter"),
     ("promocode=SALE&period=month", "promocode_filter"),
+    ("promocode=SALE&source_id=3&period=week", "promocode_filter"),
+    ("brand=Unknown&promocode=SALE&source_id=3", "line_level_filter"),
+    ("category_id=99&granularity=monthly&period=all_time", "line_level_filter"),
+)
+# The one value of `X-Pilot-Filters` the pilot answers the filters under.
+SERVE = {"X-Pilot-Filters": "serve"}
+
+# The header's filters over the seed's catalogue (tests/rust_pilot_fixture.py):
+# a root three deep, its child, a leaf, a root with no goods, an orphan, the
+# orphan's parent the table does not hold, the widest id there is.
+CATEGORY_FILTERS = ("1", "11", "111", "2", "4", "31", "99", "2147483647")
+# A brand in either case and spaced, two more scripts, the validator's allowed
+# punctuation, the bucket of goods with no brand however it is spelled (the
+# Kelvin sign casefolds to `k`), a brand nothing carries, and two the
+# validator refuses: a circled letter and a combining mark, `\w` to Rust's
+# `is_alphanumeric` and not to Python.
+BRAND_FILTERS = ("BrandA", "BRANDA", " brandb ", "Бренд Ц", "한국브랜드", "O'Brand & Co.",
+                 "Unknown", " unKnown ", "UnKnown", "NoSuchBrand", "Ⓐbc", "á")
+# Promocodes in any case, one stored with spaces round it, one nobody used.
+PROMO_FILTERS = ("SALE", "sale10", " ЗНИЖКА ", "vip", "NOPE")
+FILTER_PERIODS = ("today", "week", "month", "last_month", "all_time")
+FILTER_RANGES = (("2026-03-01", "2026-03-31"), ("2025-10-24", "2025-10-27"),
+                 ("2026-01-10", "2026-01-05"), ("2023-12-01", "2027-01-31"))
+FILTER_PAIRS = (
+    {"category_id": "1", "brand": "BrandA"}, {"category_id": "11", "brand": "Unknown"},
+    {"brand": "branda", "promocode": "sale"}, {"category_id": "2", "promocode": "SALE"},
+    {"category_id": "1", "brand": "BrandB", "promocode": "Sale10", "source_id": "4"},
+    {"brand": "BrandA", "source_id": "3"}, {"promocode": "SALE", "source_id": "3"},
 )
 # The forecast's instants: Wednesday 21 October (NOW), into and out of the
 # 25-hour day (a day the forecast skips), a Monday, the first of November,
@@ -243,6 +280,38 @@ def _cases() -> List[Tuple[str, str]]:
             for compare in VALID_COMPARES:
                 cases.append((_q(start_date=start, end_date=end, sales_type=sales_type,
                                  compare_type=compare, include_forecast="true"), NOW))
+    # The header's filters, last: the requests above keep their places in the
+    # drift sensor's record.
+    filters = ([{"category_id": c} for c in CATEGORY_FILTERS]
+               + [{"brand": b} for b in BRAND_FILTERS]
+               + [{"promocode": p} for p in PROMO_FILTERS] + list(FILTER_PAIRS))
+    for chosen in filters:
+        for period in FILTER_PERIODS:
+            for sales_type in (None, "all", "b2b"):
+                cases.append((_q(period=period, sales_type=sales_type, granularity=(
+                    "monthly" if period == "all_time" else None), **chosen), NOW))
+        for compare in ("year_ago", "month_ago", "bogus"):
+            cases.append((_q(period="month", compare_type=compare, **chosen), NOW))
+        for start, end in FILTER_RANGES:
+            cases.append((_q(start_date=start, end_date=end, sales_type="all", **chosen), NOW))
+        # The forecast flag, which no filter of any kind lets the route use.
+        cases.append((_q(period="month", include_forecast="true", **chosen), NOW))
+        cases.append((_q(period="month", granularity="monthly", **chosen), NOW))
+        if "source_id" not in chosen:
+            for source in ("1", "3", "4", "7"):
+                cases.append((_q(period="month", source_id=source, **chosen), NOW))
+    # Source 3 alone, which only Silver's order grain answers.
+    for period in PERIODS:
+        for sales_type in (None, "all", "b2b", "internal"):
+            for compare in (None, "year_ago"):
+                cases.append((_q(period=period, sales_type=sales_type, source_id="3",
+                                 compare_type=compare, granularity=(
+                                     "monthly" if period == "all_time" else None)), NOW))
+    # A filter either side of the midnights a shortcut turns on.
+    for instant in INSTANTS:
+        for chosen in ({"category_id": "1"}, {"brand": "BrandA"}, {"promocode": "SALE"}):
+            for period in ("month", "week", "today"):
+                cases.append((_q(period=period, **chosen), instant))
     return cases
 
 
@@ -389,12 +458,16 @@ _RUN = secrets.token_hex(3)
 _CLIENTS = count(1)
 
 
-async def _ask(python, rust, query: str, now: Optional[str]):
+async def _ask(python, rust, query: str, now: Optional[str],
+               filters: Optional[Dict[str, str]] = SERVE):
+    """Python's answer and Rust's; Rust asked as nginx asks it once the
+    filters are switched, unless `filters` says otherwise."""
     _Clock.pinned = datetime.fromisoformat(now) if now else None
     client = {"X-Real-IP": f"trend-{_RUN}-{next(_CLIENTS)}"}
     py = await python.get(f"{ROUTE}?{query}", headers=client)
     rs = await rust.get(f"{ROUTE}?{query}",
-                        headers={**client, **({"X-Pilot-Now": now} if now else {})})
+                        headers={**client, **({"X-Pilot-Now": now} if now else {}),
+                                 **(filters or {})})
     return py, rs
 
 
@@ -435,6 +508,7 @@ async def test_every_answer_is_the_same(services):
     cases = _cases()
     statuses: Counter = Counter()
     mismatches, byte_identical, nonzero, forecasts = [], 0, 0, 0
+    measures: Counter = Counter()
     for query, now in cases:
         py, rs = await _ask(python, rust, query, now)
         statuses[py.status_code] += 1
@@ -447,11 +521,15 @@ async def test_every_answer_is_the_same(services):
             body = json.loads(py.content)
             nonzero += any(body["revenue"])
             forecasts += "forecast" in body
+            if any(body["revenue"]):
+                measures[body["measure"]] += 1
 
     _REPORT["matrix"] = {
         "requests": len(cases), "identical": len(cases) - len(mismatches),
         "byte_identical": byte_identical, "statuses": dict(sorted(statuses.items())),
-        "with_revenue": nonzero, "with_forecast": forecasts, "mismatches": mismatches[:50],
+        "with_revenue": nonzero, "with_forecast": forecasts,
+        "with_revenue_by_measure": dict(sorted(measures.items())),
+        "mismatches": mismatches[:50],
     }
     assert not mismatches, (
         f"{len(mismatches)} of {len(cases)} requests answered differently; first: "
@@ -463,19 +541,29 @@ async def test_every_answer_is_the_same(services):
     assert nonzero > 1000, nonzero
     # The overlay was drawn, not only asked for.
     assert forecasts > 30, forecasts
+    # The filters read goods that were sold, not empty Silver.
+    assert measures["goods_value"] > 300, measures
     # And Python's every read answered: nothing refused, nothing fell back.
     assert read_fallback.refusals() == {}
 
 
 @pytest.mark.asyncio
-async def test_what_the_pilot_leaves_to_python_it_refuses(services):
+async def test_until_the_switch_the_filters_go_to_python(services):
+    """Without `X-Pilot-Filters: serve` — as nginx asks until routes.conf
+    switches the filters — or with any other value, the pilot hands each
+    filter back by its branch, and answers nothing else differently."""
     python, rust = services
     recorded = {}
     for query, branch in OUT_OF_PILOT:
-        py, rs = await _ask(python, rust, query, NOW)
-        assert rs.status_code == 501, (query, rs.status_code, rs.text[:200])
-        assert rs.json()["branch"] == branch, query
+        for header in (None, {"X-Pilot-Filters": "SERVE"}, {"X-Pilot-Filters": "1"},
+                       {"X-Pilot-Filters": "serve, serve"}):
+            py, rs = await _ask(python, rust, query, NOW, filters=header)
+            assert rs.status_code == 501, (query, header, rs.status_code, rs.text[:200])
+            assert rs.json()["branch"] == branch, (query, header)
         recorded[query] = {"python": py.status_code, "rust": rs.status_code, "branch": branch}
+    for query in ("period=month", "source_id=7&period=week", "promocode=%20%20&period=week"):
+        py, rs = await _ask(python, rust, query, NOW, filters=None)
+        assert _differs(py, rs) is None, (query, _differs(py, rs))
     _REPORT["out_of_pilot"] = recorded
 
 
@@ -505,31 +593,42 @@ async def test_the_daily_shadow_finds_nothing_on_the_seed(services):
     python, rust = services
     _Clock.pinned = None
     now = datetime.now(timezone.utc)
-    queries = shadow.cases(now.astimezone(KYIV).date(), now.date())
-    tally = await shadow.compare_all(python, rust, queries, run=f"{_RUN}-shadow")
-    _REPORT["shadow"] = tally.summary()
-    assert len(queries) == 1170
+    today, today_utc = now.astimezone(KYIV).date(), now.date()
+    run = f"{_RUN}-shadow"
+    # The header's lists as the shadow reads them on production: from web.
+    values = await shadow.filter_values(python, run)
+    filtered = shadow.filtered_cases(today, today_utc, values)
+    tally = await shadow.compare_day(python, rust, today, today_utc, run=run)
+    _REPORT["shadow"] = {**tally.summary(), "filtered": len(filtered)}
+    # The header offers the roots and their children; the brand bucket of
+    # goods with none, since the seed has such goods.
+    from tests.rust_pilot_fixture import CATEGORIES
+
+    roots = [c[0] for c in CATEGORIES if c[2] is None]
+    assert sorted(values.categories) == sorted(
+        roots + [c[0] for c in CATEGORIES if c[2] in roots])
+    assert "Unknown" in values.brands and values.promocodes
+    assert tally.asked == 1170 + len(filtered) and len(filtered) > 200
     assert tally.complete, tally.summary()
     assert not tally.handed, tally.summary()
     assert not tally.different, tally.summary()
-    assert tally.agreed == len(queries)
+    assert tally.agreed == tally.asked
 
 
 # The page phase: an ordinary Wednesday, and the first of a month at its Kyiv
 # midnight; two custom ranges, one reaching ahead.
 PAGE_INSTANTS = (NOW, "2026-10-31T22:00:00+00:00")
 PAGE_RANGES = (("2026-10-01", "2026-10-15"), ("2026-10-15", "2026-11-30"))
-# One of each filter the pilot leaves to Python.
+# One of each of the header's other filters, from the seed's catalogue.
 PAGE_FILTERS = (("category_id", 1), ("brand", "BrandA"), ("promocode", "SALE"))
-LINE_LEVEL = {"category_id", "brand", "promocode"}
 
 
 @pytest.mark.asyncio
 async def test_what_the_page_sends(services):
-    """Every query `useRevenueTrend` builds on `/`, from the page's own code:
-    compared like the matrix, and none handed to Python but those carrying a
-    line-level filter or a promocode — each of which must be, and is counted
-    apart (`tests/rust_handover.py`)."""
+    """Every query `useRevenueTrend` builds on `/`, from the page's own code,
+    its filters among them: compared like the matrix, with Rust asked as
+    nginx asks it once the filters are switched, and none handed to Python
+    (`tests/rust_handover.py`)."""
     from tests import frontend_contract as fc
     from tests.rust_handover import handover
 
@@ -555,12 +654,7 @@ async def test_what_the_page_sends(services):
                         reason = handover(rs)
                         if reason is not None:
                             handed[reason] += 1
-                            if not LINE_LEVEL & set(chosen):
-                                unexpected.append({"query": query, "now": now, "branch": reason})
-                            continue
-                        if LINE_LEVEL & set(chosen):
-                            unexpected.append({"query": query, "now": now,
-                                               "branch": f"answered {rs.status_code}"})
+                            unexpected.append({"query": query, "now": now, "branch": reason})
                             continue
                         found = _differs(py, rs)
                         if found:
@@ -572,8 +666,8 @@ async def test_what_the_page_sends(services):
     assert not mismatches, (
         f"{len(mismatches)} of {requests} page requests answered differently; first: "
         + json.dumps(mismatches[:5], ensure_ascii=False, indent=1))
-    assert sum(handed.values()) == (len(PAGE_INSTANTS) * len(views) * len(fc.sales_types())
-                                    * len(fc.compare_types()) * len(PAGE_FILTERS)), handed
+    assert requests == (len(PAGE_INSTANTS) * len(views) * len(fc.sales_types())
+                        * len(fc.compare_types()) * len(filters)), requests
 
 
 # ─── The drift sensor ─────────────────────────────────────────────────────────

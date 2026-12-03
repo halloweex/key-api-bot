@@ -44,7 +44,7 @@ use crate::access::store::PgAccess;
 use crate::gold::PgGold;
 use crate::handover::Reason;
 use crate::stats::{Branch, Outcome, Stats};
-use crate::trend::{self, Failure, ReadError};
+use crate::trend::{self, Failure, Filters, ReadError};
 
 /// `DEFAULT_REQUEST_TIMEOUT` in `web/middleware.py`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,6 +53,20 @@ const OWN_PATHS: [&str; 3] = ["/healthz", "/readyz", "/stats"];
 /// The endpoints the pilot answers past the gates, by the contract's name.
 const TREND: &str = "web.routes.api.analytics.get_revenue_trend";
 const SPA_CATCH_ALL: &str = "web.routes.pages.catch_all_spa";
+/// `X-Pilot-Filters: serve` — the trend's header filters (a category, a
+/// brand, a promocode, source 3) are answered here rather than handed to
+/// Python. nginx sends it from `$rust_trend_filters` (nginx/rust/), empty —
+/// so not sent, and a client's own dropped — until routes.conf switches the
+/// filters on the owner's yes; the shadow (core/rust_trend_shadow.py) sends
+/// it itself, around nginx. Exactly `serve`: anything else hands over.
+const FILTERS_HEADER: &str = "x-pilot-filters";
+
+fn filters(headers: &HeaderMap) -> Filters {
+    match headers.get(FILTERS_HEADER) {
+        Some(value) if value.as_bytes() == b"serve" => Filters::Serve,
+        _ => Filters::HandOver,
+    }
+}
 
 pub struct AppState {
     gold: PgGold,
@@ -431,6 +445,7 @@ async fn revenue_trend(
         query,
         now,
         admitter(state, route, headers, peer),
+        filters(headers),
     )
     .await
     {

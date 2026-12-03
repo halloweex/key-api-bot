@@ -14,7 +14,13 @@ types, returns by status group and by status alone, days with no orders at
 all, and orders one second either side of every Kyiv midnight that a clock
 change or a year end makes interesting.
 
-Only for a throwaway database: it empties the three tables it writes.
+And what the header's filters read, all invented: a category tree, products
+with brands in either case and in three scripts, blank and absent, the order
+lines that name them, and promocodes on some orders. They come from a
+generator of their own, after the orders, so the orders and the Gold built
+from them are the ones the harness was proven on before the filters.
+
+Only for a throwaway database: it empties the six tables it writes.
 """
 from __future__ import annotations
 
@@ -31,9 +37,59 @@ from core.duckdb_constants import B2B_MANAGER_ID, RETAIL_MANAGER_IDS
 
 KYIV = ZoneInfo("Europe/Kyiv")
 
-TABLES = ("gold.daily_revenue", "silver.orders", "bronze.orders")
+TABLES = ("gold.daily_revenue", "silver.orders", "bronze.orders", "bronze.order_products",
+          "bronze.products", "bronze.categories")
 COLUMNS = ("id", "source_id", "status_id", "status_group_id", "grand_total",
            "ordered_at", "created_at", "updated_at", "buyer_id", "manager_id")
+
+# ─── What the header's filters read ──────────────────────────────────────────
+#
+# (id, name, parent_id): a tree three deep under Face, a root nothing hangs
+# off, and a category whose parent the table does not hold.
+CATEGORIES: Tuple[Tuple[int, str, Optional[int]], ...] = (
+    (1, "Face", None), (2, "Hair", None), (3, "Body", None), (4, "Empty", None),
+    (11, "Cleansers", 1), (12, "Serums", 1), (111, "Foams", 11), (21, "Shampoo", 2),
+    (31, "Orphan", 99),
+)
+# Where products hang: never on Empty (4), and some on no category at all.
+PRODUCT_CATEGORIES = (1, 11, 12, 111, 2, 21, 3, 31, None)
+# One spelling of a brand in either case, two more scripts, the characters
+# the validator allows, and the three spellings of none.
+BRANDS = ("BrandA", "branda", "BrandB", "Бренд Ц", "한국브랜드", "O'Brand & Co.", " ", "", None)
+PRODUCT_COUNT = 60
+# Ids a line may name that the catalogue does not hold.
+MISSING_PRODUCTS = (61, 62)
+PROMOCODES = ("SALE", "sale", "Sale10", "ЗНИЖКА", " VIP ", "")
+LINE_COLUMNS = ("id", "order_id", "product_id", "name", "quantity", "price_sold")
+PRODUCT_COLUMNS = ("id", "name", "category_id", "brand", "sku", "price")
+
+
+def build_catalogue() -> List[Tuple]:
+    """The products: each brand in turn, each place in the tree in turn."""
+    return [(i, f"Product {i}", PRODUCT_CATEGORIES[i % len(PRODUCT_CATEGORIES)],
+             BRANDS[i % len(BRANDS)], f"SKU-{i:03d}", Decimal(100 + i))
+            for i in range(1, PRODUCT_COUNT + 1)]
+
+
+def build_lines(orders: Sequence[Row], seed: int = 20261203) -> List[Tuple]:
+    """Up to four lines an order, some with no product or one the catalogue
+    lacks; ids as KeyCRM's landing makes them, `order_id * 1000 + position`."""
+    rng = random.Random(seed)
+    lines = []
+    for order in orders:
+        for position in range(rng.choice((0, 1, 1, 1, 2, 2, 3, 4))):
+            roll = rng.random()
+            product = (None if roll < 0.06 else rng.choice(MISSING_PRODUCTS) if roll < 0.08
+                       else rng.randint(1, PRODUCT_COUNT))
+            lines.append((order[0] * 1000 + position, order[0], product, f"Line {position}",
+                          rng.randint(1, 3), Decimal(rng.randint(100, 400_000)) / 100))
+    return lines
+
+
+def build_promocodes(orders: Sequence[Row], seed: int = 20261204) -> List[Tuple[int, str]]:
+    """`(order id, promocode)` for about one order in six."""
+    rng = random.Random(seed)
+    return [(order[0], rng.choice(PROMOCODES)) for order in orders if rng.random() < 0.16]
 
 FIRST_DAY = date(2023, 12, 1)
 LAST_DAY = date(2027, 1, 31)
@@ -109,22 +165,36 @@ def build_orders(seed: int = 20261021, per_day: int = 40) -> List[Row]:
 
 
 async def seed(pool, orders: Optional[Sequence[Row]] = None) -> Dict[str, object]:
-    """Empty the three tables, land the orders, derive Silver and Gold."""
+    """Empty the six tables, land the orders, their promocodes and lines and
+    the catalogue, derive Silver and Gold."""
     from core.pg_gold import rebuild_gold
     from core.pg_silver import rebuild_silver
 
     rows = list(build_orders() if orders is None else orders)
+    lines, products, promocodes = build_lines(rows), build_catalogue(), build_promocodes(rows)
     async with pool.acquire() as conn:
         for table in TABLES:
             await conn.execute(f"DELETE FROM {table}")
         await conn.copy_records_to_table(
             "orders", schema_name="bronze", columns=COLUMNS, records=rows)
+        await conn.execute(
+            "UPDATE bronze.orders o SET promocode = p.code"
+            " FROM unnest($1::int[], $2::text[]) AS p(id, code) WHERE o.id = p.id",
+            [i for i, _ in promocodes], [c for _, c in promocodes])
+        await conn.copy_records_to_table(
+            "order_products", schema_name="bronze", columns=LINE_COLUMNS, records=lines)
+        await conn.copy_records_to_table(
+            "products", schema_name="bronze", columns=PRODUCT_COLUMNS, records=products)
+        await conn.copy_records_to_table(
+            "categories", schema_name="bronze", columns=("id", "name", "parent_id"),
+            records=CATEGORIES)
     # The two-engine tests' arrangement: the derivations ask the global pool
     # for the schema revision, and the caller's pool is the one to use.
     with patch("core.pg.require_revision", new=AsyncMock()):
         silver = await rebuild_silver(pool=pool)
         gold = await rebuild_gold(pool=pool)
-    return {"orders": len(rows), "silver": silver, "gold": gold}
+    return {"orders": len(rows), "lines": len(lines), "promocodes": len(promocodes),
+            "silver": silver, "gold": gold}
 
 
 async def boundary_days(pool) -> Dict[int, date]:
