@@ -1,0 +1,393 @@
+//! The Rust buyers load against the Python one's own answers.
+//!
+//! `contract/buyers.json` is exported from the Python app by
+//! `tests/rust_k2_buyers_contract.py`, and
+//! `tests/unit/test_rust_k2_buyers_contract.py` fails the Python suite the day
+//! the app reads, parses, judges or writes the buyers differently. Then this
+//! fails until the Rust side follows: the tables, the rows' fields, the
+//! portion, the three statements and every other statement of Python's
+//! transaction, CPython's own answers for `fromisoformat`, `float()` and
+//! `repr()`, what every payload reads and parses to and the column that
+//! refuses it, and what the step sends for every batch. The write itself is
+//! the harness's to prove against a real Postgres
+//! (`tests/integration/test_rust_k2_buyers.py`).
+
+use ks_worker::landing::buyers::{
+    self, BuyerRow, COLUMNS, CONTACT_COLUMNS, Carried, Contact, LIVE_CONTACTS, LIVE_TABLE,
+    LOYALTY_AMOUNT_NUMERIC, LOYALTY_DISCOUNT_NUMERIC, Parsed, Refused, UNKNOWN_NAME, WRITE_PORTION,
+};
+use ks_worker::py::{self, FloatText, PyDateTime};
+use serde_json::{Map, Value, json};
+
+/// What Python's transaction sends besides the upsert and the contacts', and
+/// the shadows leave to the switch (the module's docs): the statement
+/// timeout, the claim of the tables' owner rows, the derivation signal with
+/// the lock timeout it sets and puts back around itself, and the gender
+/// verdicts. A statement that matches none of these is one the port neither
+/// makes nor names.
+const LEFT_TO_THE_SWITCH: [&str; 6] = [
+    "SET LOCAL statement_timeout = ",
+    "<chain_latch.claim>",
+    "SELECT current_setting('lock_timeout')",
+    "SELECT set_config('lock_timeout', $1, true)",
+    "meta.derivation_signal",
+    "app.buyer_gender",
+];
+
+fn contract() -> Value {
+    serde_json::from_str(include_str!("../../../contract/buyers.json"))
+        .expect("contract/buyers.json is JSON")
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().expect("a string in the contract")
+}
+
+fn texts(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .expect("a list in the contract")
+        .iter()
+        .map(text)
+        .collect()
+}
+
+fn bits(value: f64) -> String {
+    format!("{:016x}", value.to_bits())
+}
+
+fn stamp(value: Option<PyDateTime>) -> Value {
+    value.map_or(Value::Null, |d| {
+        json!([
+            d.year,
+            d.month,
+            d.day,
+            d.hour,
+            d.minute,
+            d.second,
+            d.microsecond,
+            d.offset_us
+        ])
+    })
+}
+
+fn object(value: &Value) -> &Map<String, Value> {
+    value.as_object().expect("a payload object in the contract")
+}
+
+#[test]
+fn the_tables_the_rows_and_the_limits_are_pythons() {
+    let contract = contract();
+    assert_eq!(texts(&contract["tables"]), [LIVE_TABLE, LIVE_CONTACTS]);
+    assert_eq!(texts(&contract["columns"]), COLUMNS);
+    assert_eq!(texts(&contract["contact_columns"]), CONTACT_COLUMNS);
+    assert_eq!(UNKNOWN_NAME, text(&contract["unknown_name"]));
+    assert_eq!(
+        contract["write_portion"].as_u64(),
+        Some(WRITE_PORTION as u64)
+    );
+    let numeric = |column: &str| {
+        let spec = &contract["numeric_columns"][column];
+        (
+            spec[0].as_u64().expect("a precision"),
+            spec[1].as_u64().expect("a scale"),
+        )
+    };
+    let widen = |(p, s): (u32, u32)| (u64::from(p), u64::from(s));
+    assert_eq!(numeric("loyalty_discount"), widen(LOYALTY_DISCOUNT_NUMERIC));
+    assert_eq!(numeric("loyalty_amount"), widen(LOYALTY_AMOUNT_NUMERIC));
+}
+
+#[test]
+fn the_statements_are_pythons_and_the_rest_of_its_transaction_is_named() {
+    let contract = contract();
+    let upsert = buyers::upsert_sql(LIVE_TABLE);
+    let delete = buyers::delete_contacts_sql(LIVE_CONTACTS);
+    let insert = buyers::insert_contact_sql(LIVE_CONTACTS);
+    assert_eq!(upsert, text(&contract["upsert_sql"]));
+    assert_eq!(delete, text(&contract["delete_contacts_sql"]));
+    assert_eq!(insert, text(&contract["insert_contact_sql"]));
+    let sent = texts(&contract["transaction"]);
+    let at = |statement: &str| sent.iter().position(|sent| *sent == statement);
+    let (Some(upserted), Some(deleted), Some(inserted)) = (at(&upsert), at(&delete), at(&insert))
+    else {
+        panic!("Python's transaction lost a write: {sent:#?}");
+    };
+    assert!(
+        upserted < deleted && deleted < inserted,
+        "the buyers, then each one's contacts deleted and written again"
+    );
+    for statement in sent {
+        if statement == upsert || statement == delete || statement == insert {
+            continue;
+        }
+        assert!(
+            LEFT_TO_THE_SWITCH
+                .iter()
+                .any(|named| statement.contains(named)),
+            "Python's transaction sends a statement the port neither makes nor names: {statement}"
+        );
+    }
+}
+
+#[test]
+fn fromisoformat_is_cpythons() {
+    let contract = contract();
+    let cases = contract["fromisoformat_cases"].as_array().expect("cases");
+    assert!(cases.len() >= 80, "the contract lost its stamps");
+    for case in cases {
+        let given = text(&case["text"]);
+        assert_eq!(
+            stamp(py::fromisoformat(given)),
+            case["python"],
+            "fromisoformat({given:?})"
+        );
+    }
+}
+
+#[test]
+fn float_of_text_and_repr_are_cpythons() {
+    let contract = contract();
+    for case in contract["float_cases"].as_array().expect("cases") {
+        let given = text(&case["text"]);
+        let ours = match py::float_of_text(given) {
+            FloatText::Value(value) if value.is_nan() => json!("nan"),
+            FloatText::Value(value) => json!(bits(value)),
+            FloatText::NotAFloat => Value::Null,
+            FloatText::NotPorted => {
+                // The one named gap: a digit outside ASCII.
+                assert!(
+                    given.chars().any(|c| !c.is_ascii() && c.is_numeric()),
+                    "float({given:?}) was not ported though it has no such digit"
+                );
+                continue;
+            }
+        };
+        assert_eq!(ours, case["python"], "float({given:?})");
+    }
+    for case in contract["repr_cases"].as_array().expect("cases") {
+        let value = f64::from_bits(
+            u64::from_str_radix(text(&case["bits"]), 16).expect("a float's bits in hex"),
+        );
+        assert_eq!(py::float_repr(value), text(&case["python"]));
+    }
+}
+
+/// The parse's answer beside Python's row, field by field.
+fn assert_parsed_as_python(label: &str, parsed: &Parsed, row: &Value, python: &Value) {
+    let contact = |contact: &Contact| match contact {
+        Contact::Absent => Value::Null,
+        Contact::Text(value) => json!(value),
+        Contact::NotPorted(reason) => json!(format!("<{reason:?}>")),
+    };
+    let same = |column: &str, ours: Value| {
+        assert_eq!(ours, row[column], "{label}: {column}");
+    };
+    same("id", parsed.id.clone());
+    same("full_name", parsed.full_name.clone());
+    same(
+        "birthday",
+        parsed
+            .birthday
+            .map_or(Value::Null, |d| json!(d.format("%Y-%m-%d").to_string())),
+    );
+    same("note", parsed.note.clone());
+    same("phone", contact(&parsed.phone));
+    same("email", contact(&parsed.email));
+    same("manager_id", parsed.manager_id.clone());
+    same("company_id", parsed.company_id.clone());
+    same("company_name", parsed.company_name.clone());
+    same("city", parsed.city.clone());
+    same("region", parsed.region.clone());
+    same("loyalty_program_name", parsed.loyalty_program_name.clone());
+    same("loyalty_level_name", parsed.loyalty_level_name.clone());
+    same("loyalty_discount", json!(bits(parsed.loyalty_discount)));
+    same("loyalty_amount", json!(bits(parsed.loyalty_amount)));
+    same("created_at", stamp(parsed.created_at));
+    same("updated_at", stamp(parsed.updated_at));
+    let contacts: Vec<Value> = parsed
+        .contacts
+        .iter()
+        .map(|c| json!([c.contact_type, c.value, c.is_primary]))
+        .collect();
+    assert_eq!(
+        Value::Array(contacts),
+        python["contacts"],
+        "{label}: contacts"
+    );
+    assert_eq!(
+        Some(parsed.birthday_unreadable),
+        python["unreadable_birthday"].as_bool(),
+        "{label}: unreadable birthday"
+    );
+}
+
+#[test]
+fn every_payload_reads_parses_and_is_judged_as_python_does() {
+    let contract = contract();
+    let cases = contract["parse_cases"].as_array().expect("cases");
+    assert!(cases.len() >= 120, "the contract lost its payloads");
+    for case in cases {
+        let label = text(&case["label"]);
+        let python = &case["python"];
+        let gap = case["gap"].as_str();
+        let read = buyers::from_api(0, object(&case["payload"]))
+            .and_then(|buyer| buyers::parse(0, &buyer));
+        let parsed = match (read, python.get("row")) {
+            (Err(refusal), None) => {
+                assert!(python.get("error").is_some(), "{label}: no error");
+                assert!(
+                    !refusal.reason.is_gap(),
+                    "{label}: Python raises, and the port names a gap: {refusal}"
+                );
+                continue;
+            }
+            (Err(refusal), Some(_)) => {
+                assert_eq!(
+                    Some(format!("{:?}", refusal.reason).as_str()),
+                    gap,
+                    "{label}: Python reads it, and Rust refused: {refusal}"
+                );
+                continue;
+            }
+            (Ok(parsed), None) => {
+                panic!(
+                    "{label}: Python raises {} and Rust read {parsed:?}",
+                    python["error"]
+                )
+            }
+            (Ok(parsed), Some(row)) => {
+                if gap.is_none() {
+                    assert_parsed_as_python(label, &parsed, row, python);
+                }
+                parsed
+            }
+        };
+        let bound = buyers::bind(0, &parsed);
+        let stamp_refused = ["created_at", "updated_at"]
+            .into_iter()
+            .find(|column| python["sent"][*column] == "OverflowError");
+        match (python["refused"].as_str(), stamp_refused, gap, &bound) {
+            (Some(column), _, _, Err(refusal)) => {
+                assert_eq!(refusal.field.name(), column, "{label}: {}", python["why"]);
+            }
+            (None, Some(column), _, Err(refusal)) => {
+                assert_eq!(refusal.field.name(), column, "{label}");
+                assert_eq!(
+                    format!("{:?}", refusal.reason),
+                    "InstantOutOfRange",
+                    "{label}"
+                );
+            }
+            (None, None, Some(gap), Err(refusal)) => {
+                assert_eq!(format!("{:?}", refusal.reason), gap, "{label}");
+            }
+            (None, None, None, Ok(row)) => {
+                for (column, ours) in [
+                    ("created_at", row.created_at),
+                    ("updated_at", row.updated_at),
+                ] {
+                    assert_eq!(
+                        ours.map_or(Value::Null, |utc| json!(utc.timestamp_micros())),
+                        python["sent"][column],
+                        "{label}: {column} as sent"
+                    );
+                }
+            }
+            (refused, _, _, bound) => panic!(
+                "{label}: Python refuses {refused:?} ({}), and Rust: {bound:?}",
+                python["why"]
+            ),
+        }
+    }
+}
+
+/// A row as the contract writes an upsert's parameters.
+fn encoded(row: &BuyerRow) -> Value {
+    json!([
+        row.id,
+        row.full_name,
+        row.birthday.map(|d| d.format("%Y-%m-%d").to_string()),
+        row.note,
+        row.phone,
+        row.email,
+        row.manager_id,
+        row.company_id,
+        row.company_name,
+        row.city,
+        row.region,
+        row.loyalty_program_name,
+        row.loyalty_level_name,
+        bits(row.loyalty_discount),
+        bits(row.loyalty_amount),
+        row.created_at.map(|utc| utc.timestamp_micros()),
+        row.updated_at.map(|utc| utc.timestamp_micros()),
+    ])
+}
+
+#[test]
+fn every_batch_sends_what_the_step_sends() {
+    let contract = contract();
+    let cases = contract["batch_cases"].as_array().expect("cases");
+    assert!(cases.len() >= 15, "the contract lost its batches");
+    for case in cases {
+        let label = text(&case["label"]);
+        let payloads = case["payloads"].as_array().expect("payloads");
+        let python = &case["python"];
+        match (buyers::batch(payloads), python.get("error")) {
+            (Err(Refused::EveryBuyer(_)), Some(error)) => {
+                assert_eq!(error, "BuyersRefused", "{label}");
+            }
+            (Err(Refused::Batch(refusal)), Some(error)) => {
+                assert_ne!(error, "BuyersRefused", "{label}: {refusal}");
+                assert!(!refusal.reason.is_gap(), "{label}: {refusal}");
+            }
+            (Ok(batch), None) => {
+                // The recorder's pool refuses nothing, so a buyer this port
+                // carries unsent has no place in these batches: the harness
+                // holds those to a real Postgres.
+                let portions: Vec<Vec<&BuyerRow>> = batch
+                    .portions
+                    .iter()
+                    .map(|portion| {
+                        portion
+                            .iter()
+                            .map(|carried| match carried {
+                                Carried::Row(row) => row.as_ref(),
+                                Carried::Unsent(refusal) => panic!("{label}: {refusal}"),
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let written: usize = portions.iter().map(Vec::len).sum();
+                assert_eq!(
+                    python["written"].as_u64(),
+                    Some(written as u64),
+                    "{label}: written"
+                );
+                let portions: Vec<Value> = portions
+                    .iter()
+                    .map(|portion| {
+                        let rows: Vec<Value> = portion.iter().copied().map(encoded).collect();
+                        let mut contacts = Vec::new();
+                        for row in portion {
+                            contacts.push(json!(["delete", row.id]));
+                            for c in &row.contacts {
+                                contacts.push(json!([
+                                    "insert",
+                                    row.id,
+                                    c.contact_type,
+                                    c.value,
+                                    c.is_primary
+                                ]));
+                            }
+                        }
+                        json!({ "rows": rows, "contacts": contacts })
+                    })
+                    .collect();
+                assert_eq!(Value::Array(portions), python["portions"], "{label}");
+            }
+            (ours, theirs) => panic!("{label}: Python {theirs:?}, Rust {ours:?}"),
+        }
+    }
+}
