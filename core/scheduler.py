@@ -839,18 +839,22 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
-        # Job: the Rust worker's shadow of ch_sync, judged at night (the Rust
-        # plan, К1). Stands down unless KS_WORKER_SHADOW lists ch_sync, so it
-        # is safe to register on a host with no worker. Four attempts, 01:20
-        # to 04:20 Kyiv while orders stand; the first that compares the whole
-        # shadow, or finds a difference, journals layer `rust_shadow`, the
-        # last journals what it has. WARN only: the shadow serves nobody, and
-        # the 09:00 digest is where it is read (core/ch_rust_shadow.py).
+        # Job: the Rust worker's ClickHouse copy of ch_sync, judged at night
+        # (the Rust plan, К1). While executor:ch_sync says python it judges
+        # the worker's shadow, and stands down unless KS_WORKER_SHADOW lists
+        # ch_sync; while it says rust it judges the live copy the worker
+        # ships, which the morning check never reads (it ships its own). So
+        # it is safe to register on a host with no worker. Four attempts,
+        # 01:20 to 04:20 Kyiv while orders stand; the first that compares the
+        # whole copy, or finds a difference, journals layer `rust_shadow`,
+        # the last journals what it has. WARN only, read in the 09:00 digest
+        # (core/ch_rust_shadow.py).
         from core.ch_rust_shadow import ATTEMPT_HOURS as RUST_SHADOW_HOURS
         self._add_job(
             job_id="rust_shadow_check",
-            name="Rust shadow: ch_sync judged",
-            description="Compare the Rust worker's ClickHouse shadow with Postgres and with Python's copy",
+            name="Rust ch_sync copy: judged",
+            description="Compare the Rust worker's ClickHouse copy with Postgres: the live copy "
+                        "while it runs ch_sync, else its shadow, also against Python's copy",
             func=self._run_rust_shadow_check,
             trigger=CronTrigger(hour=RUST_SHADOW_HOURS, minute=20),
             max_instances=1,
@@ -1360,9 +1364,10 @@ class BackgroundScheduler:
             return result
 
     async def _run_rust_shadow_check(self) -> Dict[str, Any]:
-        """The Rust worker's shadow of ch_sync against Postgres and Python's copy.
+        """The Rust worker's ClickHouse copy of ch_sync against Postgres: the
+        live copy while it runs ch_sync, else its shadow (and Python's copy).
 
-        Never raises, `_run_ch_sync`'s contract: the shadow is optional, and
+        Never raises, `_run_ch_sync`'s contract: the check is optional, and
         its faults are the run's result, not the scheduler's failure history.
         """
         from core.ch_rust_shadow import run_nightly
@@ -3554,10 +3559,12 @@ class BackgroundScheduler:
             # `reconciliation`, which chain 3 stood down, left the list in
             # step 14's S14-12.
             layers = list(WATCHED_LAYERS)
-            # The Rust shadow's nightly verdict, only while there is a shadow:
-            # a layer with no run reads "no successful run" every morning.
+            # The nightly verdict on the Rust worker's ClickHouse copy, only
+            # where nights are judged — a shadow listed, or the worker running
+            # ch_sync: a layer with no run reads "no successful run" every
+            # morning.
             from core import ch_rust_shadow
-            if ch_rust_shadow.shadow_configured():
+            if await ch_rust_shadow.journals_nightly():
                 layers.append(ch_rust_shadow.LAYER)
             # The Rust trend's daily comparison, while there is a pilot to ask.
             from core import rust_trend_shadow
