@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.383
+
+- fix(k1): judge() reads the copy the switch names; run_nightly decides on the shadow
+- feat(k1): the night judges the worker's live ClickHouse copy
+
+
 ## 3.0.382
 
 - feat(nginx): read the host's other sites from their own folders
