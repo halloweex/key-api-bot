@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use serde::{Serialize, Serializer};
 
-use crate::pytables::{NOT_PRINTABLE, WHITESPACE};
+use crate::pytables::{ALNUM, NOT_PRINTABLE, WHITESPACE};
 
 /// A number as the Python code left it. A day with no Gold row is the `int`
 /// `0`, a day whose row says ₴0.00 is the `float` `0.0`, and the JSON says
@@ -118,6 +118,19 @@ pub fn py_isspace(c: char) -> bool {
 /// `str.strip()` with no argument.
 pub fn py_strip(s: &str) -> &str {
     s.trim_matches(py_isspace)
+}
+
+/// `str.isalnum()` for one character: what `re`'s `\w` takes besides `_`.
+/// Narrower than `char::is_alphanumeric`, which also takes the
+/// Other_Alphabetic marks — a Devanagari vowel sign, a circled letter.
+pub fn py_isalnum(c: char) -> bool {
+    let cp = c as u32;
+    if cp < 0x80 {
+        return c.is_ascii_alphanumeric();
+    }
+    // Ranges are sorted and disjoint: find the last one starting at or before.
+    let i = ALNUM.partition_point(|&(start, _)| start <= cp);
+    i > 0 && cp <= ALNUM[i - 1].1
 }
 
 /// `value.lower().strip()` — the validators' normalisation, in their order.

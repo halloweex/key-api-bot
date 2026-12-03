@@ -1,15 +1,25 @@
 //! `GET /api/revenue/trend`: the route (`web/routes/api/analytics.py`), the
-//! service and `RevenueMixin.get_revenue_trend`, folded into one function
-//! for the branch the pilot serves, with the stored forecast laid over it.
+//! service and `RevenueMixin.get_revenue_trend`, folded into one function,
+//! with the stored forecast laid over it.
 //!
-//! WHAT IT SERVES, AND WHAT IT ANSWERS 501
+//! WHAT IT READS
 //!
-//! The Gold branch: no category, no brand, no promocode, and a source Gold
-//! has a channel for (none, 1, 2, 4 or the offline store, 7) — and on it the forecast overlay,
-//! read from `app.revenue_predictions` as the route reads it. The
-//! line-level branch, the promocode branch and source 3 are answered 501 —
-//! but only after every check Python makes before reaching them, so a
-//! request Python refuses is refused here in the same words.
+//! Gold, where the store reads Gold: no category, no brand, no promocode, and
+//! a source Gold is asked about (none, 1, 2, 4 or the offline store, 7) — and
+//! only there the forecast overlay, read from `app.revenue_predictions` as
+//! the route reads it. Under a header filter, Silver, where the store reads
+//! Silver: the order lines for a category or a brand (the value of the goods,
+//! `measure: goods_value`), whole orders for a promocode or source 3.
+//!
+//! WHEN IT HANDS THE FILTERS TO PYTHON
+//!
+//! A request carrying a category, a brand, a promocode or source 3 is
+//! answered here only under `Filters::Serve`: the `X-Pilot-Filters: serve`
+//! header, which nginx sends once routes.conf switches the filters on the
+//! owner's yes, and the shadow sends around nginx. Otherwise it is a 501
+//! naming its branch, as before the port — after every check Python makes
+//! before reaching it, so a request Python refuses is refused here in the
+//! same words.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -85,8 +95,46 @@ impl std::fmt::Display for ReadError {
     }
 }
 
-/// The one thing the endpoint reads. A trait so the logic is tested without
-/// a database; `gold::PgGold` is the implementation that runs.
+/// Whether a request carrying a header filter is answered here, or handed
+/// to Python with a 501 naming its branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filters {
+    HandOver,
+    Serve,
+}
+
+/// What the store's Silver branch filters on, as it binds it: whole orders
+/// (`_build_silver_orders_revenue_query`) unless `lines` asks for the order
+/// lines (`_build_silver_products_revenue_query`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SilverFilter {
+    /// As validated; `all` adds no predicate.
+    pub sales_type: String,
+    pub source_id: Option<i32>,
+    pub lines: Option<LineFilter>,
+    /// Stripped, never empty: `UPPER(promocode) = UPPER($n)`.
+    pub promocode: Option<String>,
+}
+
+/// A line-level filter: a category, a brand, or both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineFilter {
+    /// The category and every descendant (`_category_ids`), never empty.
+    pub categories: Option<Vec<i32>>,
+    pub brand: Option<BrandFilter>,
+}
+
+/// `brand_where`: the bucket of goods with no brand, or one brand by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrandFilter {
+    /// `(l.brand IS NULL OR TRIM(l.brand) = '')`.
+    Unknown,
+    /// `LOWER(l.brand) = LOWER($n)`, with the stripped brand.
+    Named(String),
+}
+
+/// What the endpoint reads. A trait so the logic is tested without a
+/// database; `gold::PgGold` is the implementation that runs.
 pub trait Gold: Sync {
     fn series(
         &self,
@@ -104,6 +152,22 @@ pub trait Gold: Sync {
         end: NaiveDate,
         sales_type: &str,
     ) -> impl Future<Output = Result<Vec<PredictionRow>, ReadError>> + Send;
+
+    /// `_pg_silver` over the Silver query `filter` selects: the days with
+    /// revenue or goods, by date.
+    fn silver_series(
+        &self,
+        start: NaiveDate,
+        end: NaiveDate,
+        filter: &SilverFilter,
+    ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send;
+
+    /// `_category_ids`' recursive read: the category and every descendant,
+    /// by id — empty for an id `bronze.categories` does not hold.
+    fn category_tree(
+        &self,
+        category_id: i32,
+    ) -> impl Future<Output = Result<Vec<i32>, ReadError>> + Send;
 }
 
 /// Every way the Python app answers this route other than 200.
@@ -423,11 +487,14 @@ async fn stored_forecast<G: Gold>(
 ///
 /// `admit` runs where slowapi's check does: after FastAPI parsed the query
 /// (so a 422 costs nothing) and before the route's own validation.
+/// `filters` says whether a request carrying a header filter is answered
+/// here or handed to Python.
 pub async fn revenue_trend<G: Gold>(
     gold: &G,
     raw_query: &str,
     now: DateTime<Utc>,
     admit: impl FnOnce() -> Result<(), Failure>,
+    filters: Filters,
 ) -> Result<Vec<u8>, Failure> {
     let q = params::parse(raw_query).map_err(Failure::Unprocessable)?;
     admit()?;
@@ -449,15 +516,25 @@ pub async fn revenue_trend<G: Gold>(
         today,
     )?;
 
-    if category || brand {
-        return Err(Failure::NotInPilot("line_level_filter"));
+    // The store's two decisions: a category or a brand reads the order
+    // lines, and Gold answers only what has no line-level filter, no
+    // promocode and a source it is asked about.
+    let use_lines = category.is_some() || brand.is_some();
+    let gold_can_answer =
+        promocode.is_none() && source_id.is_none_or(|s| GOLD_SOURCES.contains(&s));
+    if filters == Filters::HandOver {
+        if use_lines {
+            return Err(Failure::NotInPilot("line_level_filter"));
+        }
+        if promocode.is_some() {
+            return Err(Failure::NotInPilot("promocode_filter"));
+        }
+        if !gold_can_answer {
+            return Err(Failure::NotInPilot("source_without_gold_channel"));
+        }
     }
-    if promocode {
-        return Err(Failure::NotInPilot("promocode_filter"));
-    }
-    if source_id.is_some_and(|s| !GOLD_SOURCES.contains(&s)) {
-        return Err(Failure::NotInPilot("source_without_gold_channel"));
-    }
+    // The route attempts its forecast with no filter of any kind.
+    let unfiltered = !use_lines && promocode.is_none() && source_id.is_none();
 
     // A monthly answer and the whole history carry no comparison
     // (`has_comparison`, on the period as sent). The window is computed
@@ -478,16 +555,62 @@ pub async fn revenue_trend<G: Gold>(
     let through = end.min(today);
     let (prev_start, prev_end) =
         period::comparison_window(start, end.max(period_end), compare_type)?;
-    let current = gold
-        .series(start, end, &sales_type, source_id)
-        .await
-        .map_err(|e| Failure::Unavailable("dashboard", e))?;
-    let previous = if include_comparison {
-        gold.series(prev_start, prev_end, &sales_type, source_id)
+    let unavailable = |e| Failure::Unavailable("dashboard", e);
+    let (current, previous) = if !use_lines && gold_can_answer {
+        let current = gold
+            .series(start, end, &sales_type, source_id)
             .await
-            .map_err(|e| Failure::Unavailable("dashboard", e))?
+            .map_err(unavailable)?;
+        let previous = if include_comparison {
+            gold.series(prev_start, prev_end, &sales_type, source_id)
+                .await
+                .map_err(unavailable)?
+        } else {
+            Vec::new()
+        };
+        (current, previous)
     } else {
-        Vec::new()
+        // The category's tree first, on the filter bar's reader: its failure
+        // is the 503 naming `lookups`. `_at_least_the_root` keeps an id the
+        // table does not hold, so the filter selects nothing instead of
+        // rendering `IN ()`.
+        let categories = match category {
+            Some(id) => {
+                let tree = gold
+                    .category_tree(id)
+                    .await
+                    .map_err(|e| Failure::Unavailable("lookups", e))?;
+                Some(if tree.is_empty() { vec![id] } else { tree })
+            }
+            None => None,
+        };
+        let filter = SilverFilter {
+            sales_type: sales_type.clone(),
+            source_id,
+            lines: use_lines.then(|| LineFilter {
+                categories,
+                brand: brand.map(|b| {
+                    if validate::unknown_brand(&b) {
+                        BrandFilter::Unknown
+                    } else {
+                        BrandFilter::Named(b)
+                    }
+                }),
+            }),
+            promocode,
+        };
+        let current = gold
+            .silver_series(start, end, &filter)
+            .await
+            .map_err(unavailable)?;
+        let previous = if include_comparison {
+            gold.silver_series(prev_start, prev_end, &filter)
+                .await
+                .map_err(unavailable)?
+        } else {
+            Vec::new()
+        };
+        (current, previous)
     };
 
     let by_day: HashMap<NaiveDate, (f64, i64)> = current
@@ -553,7 +676,7 @@ pub async fn revenue_trend<G: Gold>(
     let mut forecast_days = Vec::new();
     if q.include_forecast
         && !monthly
-        && source_id.is_none()
+        && unfiltered
         && (current_period || end > today)
         && let Some((found, days)) =
             stored_forecast(gold, start, period_end, today, &sales_type, &revenue).await?
@@ -599,7 +722,10 @@ pub async fn revenue_trend<G: Gold>(
         .into_iter()
         .flatten()
         .collect(),
-        measure: "revenue",
+        // Which of the store's two measures the numbers are: the value of
+        // the goods under a line-level filter, the money that came in
+        // otherwise.
+        measure: if use_lines { "goods_value" } else { "revenue" },
         granularity: monthly.then_some("monthly"),
         comparison: include_comparison.then_some(Comparison {
             labels: &labels,
@@ -625,12 +751,18 @@ pub async fn revenue_trend<G: Gold>(
 mod tests {
     use super::*;
 
-    /// Gold in memory: `(date, sales_type, source, revenue, orders)` rows,
-    /// and the stored forecast as `(sales_type, row)`.
-    struct Memory(
-        Vec<(NaiveDate, &'static str, Option<i32>, f64, i64)>,
-        Vec<(&'static str, PredictionRow)>,
-    );
+    /// The stores in memory: Gold's `(date, sales_type, source, revenue,
+    /// orders)` rows; the stored forecast as `(sales_type, row)`; the days
+    /// any Silver read answers, whatever its filter; the category tree; and
+    /// every filter Silver was asked with, in order.
+    #[derive(Default)]
+    struct Memory {
+        gold: Vec<(NaiveDate, &'static str, Option<i32>, f64, i64)>,
+        predictions: Vec<(&'static str, PredictionRow)>,
+        silver: Vec<DayRow>,
+        tree: Vec<i32>,
+        asked: std::sync::Mutex<Vec<SilverFilter>>,
+    }
 
     impl Gold for Memory {
         fn series(
@@ -641,7 +773,7 @@ mod tests {
             source_id: Option<i32>,
         ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
             let mut by_day: std::collections::BTreeMap<NaiveDate, (f64, i64)> = Default::default();
-            for &(date, kind, source, revenue, orders) in &self.0 {
+            for &(date, kind, source, revenue, orders) in &self.gold {
                 if start <= date
                     && date <= end
                     && source == source_id
@@ -670,12 +802,85 @@ mod tests {
             sales_type: &str,
         ) -> impl Future<Output = Result<Vec<PredictionRow>, ReadError>> + Send {
             let rows = self
-                .1
+                .predictions
                 .iter()
                 .filter(|(kind, row)| *kind == sales_type && start <= row.date && row.date <= end)
                 .map(|(_, row)| row.clone())
                 .collect();
             std::future::ready(Ok(rows))
+        }
+
+        fn silver_series(
+            &self,
+            start: NaiveDate,
+            end: NaiveDate,
+            filter: &SilverFilter,
+        ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
+            self.asked.lock().unwrap().push(filter.clone());
+            let rows = self
+                .silver
+                .iter()
+                .filter(|row| start <= row.date && row.date <= end)
+                .cloned()
+                .collect();
+            std::future::ready(Ok(rows))
+        }
+
+        fn category_tree(
+            &self,
+            _category_id: i32,
+        ) -> impl Future<Output = Result<Vec<i32>, ReadError>> + Send {
+            std::future::ready(Ok(self.tree.clone()))
+        }
+    }
+
+    /// A read that fails before reaching its data (`true`) or in its
+    /// statement.
+    fn failed(before_its_data: bool) -> ReadError {
+        if before_its_data {
+            ReadError::HandOver(Reason::Pool, "no connection in time".into())
+        } else {
+            ReadError::Failed("relation does not exist".into())
+        }
+    }
+
+    /// A store whose category tree cannot be read.
+    struct NoTree(bool);
+
+    impl Gold for NoTree {
+        fn series(
+            &self,
+            _start: NaiveDate,
+            _end: NaiveDate,
+            _sales_type: &str,
+            _source_id: Option<i32>,
+        ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
+            std::future::ready(Ok(Vec::new()))
+        }
+
+        fn stored_forecast(
+            &self,
+            _start: NaiveDate,
+            _end: NaiveDate,
+            _sales_type: &str,
+        ) -> impl Future<Output = Result<Vec<PredictionRow>, ReadError>> + Send {
+            std::future::ready(Ok(Vec::new()))
+        }
+
+        fn silver_series(
+            &self,
+            _start: NaiveDate,
+            _end: NaiveDate,
+            _filter: &SilverFilter,
+        ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
+            std::future::ready(Ok(Vec::new()))
+        }
+
+        fn category_tree(
+            &self,
+            _category_id: i32,
+        ) -> impl Future<Output = Result<Vec<i32>, ReadError>> + Send {
+            std::future::ready(Err(failed(self.0)))
         }
     }
 
@@ -700,11 +905,23 @@ mod tests {
             _end: NaiveDate,
             _sales_type: &str,
         ) -> impl Future<Output = Result<Vec<PredictionRow>, ReadError>> + Send {
-            std::future::ready(Err(if self.0 {
-                ReadError::HandOver(Reason::Pool, "no connection in time".into())
-            } else {
-                ReadError::Failed("relation does not exist".into())
-            }))
+            std::future::ready(Err(failed(self.0)))
+        }
+
+        fn silver_series(
+            &self,
+            _start: NaiveDate,
+            _end: NaiveDate,
+            _filter: &SilverFilter,
+        ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
+            std::future::ready(Ok(Vec::new()))
+        }
+
+        fn category_tree(
+            &self,
+            _category_id: i32,
+        ) -> impl Future<Output = Result<Vec<i32>, ReadError>> + Send {
+            std::future::ready(Ok(Vec::new()))
         }
     }
 
@@ -717,31 +934,52 @@ mod tests {
     }
 
     fn gold() -> Memory {
-        Memory(
-            vec![
+        Memory {
+            gold: vec![
                 (day("2026-10-19"), "retail", None, 1234.56, 3),
                 (day("2026-10-20"), "retail", None, 0.0, 0),
                 (day("2026-10-12"), "retail", None, 100.1, 1),
             ],
-            Vec::new(),
-        )
+            ..Memory::default()
+        }
+    }
+
+    /// A Silver that answers 7 October and the 19th, and a tree of three.
+    fn silver() -> Memory {
+        Memory {
+            silver: vec![
+                DayRow {
+                    date: day("2026-10-07"),
+                    revenue: 50.25,
+                    orders: 2,
+                },
+                DayRow {
+                    date: day("2026-10-19"),
+                    revenue: 0.0,
+                    orders: 1,
+                },
+            ],
+            tree: vec![4, 9, 12],
+            ..gold()
+        }
+    }
+
+    async fn ask<G: Gold>(store: &G, query: &str, filters: Filters) -> Result<Vec<u8>, Failure> {
+        revenue_trend(store, query, at("2026-10-20T12:00:00Z"), || Ok(()), filters).await
     }
 
     async fn body(query: &str) -> serde_json::Value {
-        let bytes = revenue_trend(&gold(), query, at("2026-10-20T12:00:00Z"), || Ok(()))
-            .await
-            .unwrap();
+        let bytes = ask(&gold(), query, Filters::HandOver).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
 
     #[tokio::test]
     async fn a_missing_day_is_int_zero_and_a_zero_row_is_float_zero() {
         let text = String::from_utf8(
-            revenue_trend(
+            ask(
                 &gold(),
                 "start_date=2026-10-19&end_date=2026-10-21",
-                at("2026-10-20T12:00:00Z"),
-                || Ok(()),
+                Filters::HandOver,
             )
             .await
             .unwrap(),
@@ -780,29 +1018,174 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_branches_the_pilot_leaves_to_python() {
-        let now = at("2026-10-20T12:00:00Z");
+    async fn the_filters_go_to_python_until_they_are_switched_on() {
         for (query, branch) in [
             ("brand=BrandA", "line_level_filter"),
             ("category_id=4", "line_level_filter"),
+            (
+                "category_id=4&promocode=SALE&source_id=3",
+                "line_level_filter",
+            ),
             ("promocode=SALE", "promocode_filter"),
+            ("promocode=SALE&source_id=3", "promocode_filter"),
             ("source_id=3", "source_without_gold_channel"),
         ] {
-            match revenue_trend(&gold(), query, now, || Ok(())).await {
+            let store = silver();
+            match ask(&store, query, Filters::HandOver).await {
                 Err(Failure::NotInPilot(b)) => assert_eq!(b, branch, "{query}"),
                 other => panic!("{query}: {other:?}"),
             }
+            assert!(store.asked.lock().unwrap().is_empty(), "{query}");
+            assert!(ask(&store, query, Filters::Serve).await.is_ok(), "{query}");
+            assert!(!store.asked.lock().unwrap().is_empty(), "{query}");
+        }
+        // A blank promocode is none at all, and the Gold sources stay Gold's.
+        for query in ["promocode=%20%20", "source_id=7", "source_id=1"] {
+            let store = silver();
+            assert!(
+                ask(&store, query, Filters::HandOver).await.is_ok(),
+                "{query}"
+            );
+            assert!(store.asked.lock().unwrap().is_empty(), "{query}");
         }
         // …and the forecast flag where Python would not attempt one.
         assert!(
-            revenue_trend(
+            ask(
                 &gold(),
                 "period=last_month&include_forecast=true",
-                now,
-                || Ok(())
+                Filters::HandOver
             )
             .await
             .is_ok()
+        );
+    }
+
+    fn asked(query: &str) -> (serde_json::Value, Vec<SilverFilter>) {
+        let store = silver();
+        let bytes = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(ask(&store, query, Filters::Serve))
+            .unwrap();
+        let filters = store.asked.lock().unwrap().clone();
+        (serde_json::from_slice(&bytes).unwrap(), filters)
+    }
+
+    #[test]
+    fn a_line_level_filter_reads_the_lines_with_what_python_binds() {
+        let (b, filters) = asked(
+            "start_date=2026-10-01&end_date=2026-10-20&category_id=4&brand=%20BrandA%20\
+             &promocode=%20Sale%20&source_id=1&sales_type=B2B",
+        );
+        let expected = SilverFilter {
+            sales_type: "b2b".into(),
+            source_id: Some(1),
+            lines: Some(LineFilter {
+                categories: Some(vec![4, 9, 12]),
+                brand: Some(BrandFilter::Named("BrandA".into())),
+            }),
+            promocode: Some("Sale".into()),
+        };
+        // The period and its comparison, through one filter.
+        assert_eq!(filters, vec![expected.clone(), expected]);
+        assert_eq!(b["measure"], "goods_value");
+        assert_eq!(b["revenue"][6], 50.25);
+        assert_eq!(b["revenue"][18], 0.0);
+        assert_eq!(b["revenue"][0], 0);
+        assert_eq!(b["orders"][18], 1);
+        // A brand alone, the unknown bucket in any case.
+        let (b, filters) = asked("period=month&brand=%20unknown");
+        assert_eq!(
+            filters[0].lines,
+            Some(LineFilter {
+                categories: None,
+                brand: Some(BrandFilter::Unknown)
+            })
+        );
+        assert_eq!(
+            (b["measure"].as_str(), filters[0].promocode.clone()),
+            (Some("goods_value"), None)
+        );
+    }
+
+    #[test]
+    fn a_category_the_table_does_not_hold_selects_itself() {
+        let store = Memory {
+            tree: Vec::new(),
+            ..silver()
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(ask(&store, "category_id=77&period=week", Filters::Serve))
+            .unwrap();
+        let filters = store.asked.lock().unwrap();
+        assert_eq!(
+            filters[0].lines.as_ref().unwrap().categories,
+            Some(vec![77])
+        );
+    }
+
+    #[test]
+    fn a_promocode_or_source_3_reads_whole_orders() {
+        let (b, filters) = asked("period=week&promocode=SALE&sales_type=all");
+        assert_eq!(
+            filters[0],
+            SilverFilter {
+                sales_type: "all".into(),
+                source_id: None,
+                lines: None,
+                promocode: Some("SALE".into()),
+            }
+        );
+        assert_eq!(b["measure"], "revenue");
+        let (b, filters) = asked("period=month&source_id=3&granularity=monthly");
+        assert_eq!((filters.len(), filters[0].source_id), (1, Some(3)));
+        assert_eq!(b["labels"], serde_json::json!(["10.2026"]));
+        // 7 October's 50.25 and the 19th's 0.0, summed into the month.
+        assert_eq!(b["revenue"], serde_json::json!([50.25]));
+        assert!(b.get("comparison").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_filter_takes_the_forecast_away() {
+        let store = Memory {
+            predictions: vec![("retail", prediction("2026-10-25", Some(100.0), None, None))],
+            ..silver()
+        };
+        for query in [
+            "period=month&include_forecast=true&brand=BrandA",
+            "period=month&include_forecast=true&promocode=SALE",
+            "period=month&include_forecast=true&category_id=4",
+            "period=month&include_forecast=true&source_id=3",
+        ] {
+            let bytes = ask(&store, query, Filters::Serve).await.unwrap();
+            let b: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(b.get("forecast").is_none(), "{query}");
+            assert_eq!(b["labels"].as_array().unwrap().len(), 20, "{query}");
+        }
+        let bytes = ask(&store, "period=month&include_forecast=true", Filters::Serve)
+            .await
+            .unwrap();
+        let b: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(b.get("forecast").is_some());
+    }
+
+    #[tokio::test]
+    async fn the_category_tree_fails_as_the_filter_bar_does() {
+        match ask(&NoTree(false), "category_id=4", Filters::Serve).await {
+            Err(Failure::Unavailable("lookups", ReadError::Failed(_))) => {}
+            other => panic!("{other:?}"),
+        }
+        match ask(&NoTree(true), "category_id=4", Filters::Serve).await {
+            Err(Failure::Unavailable("lookups", ReadError::HandOver(Reason::Pool, _))) => {}
+            other => panic!("{other:?}"),
+        }
+        // A brand reads no tree.
+        assert!(
+            ask(&NoTree(false), "brand=BrandA", Filters::Serve)
+                .await
+                .is_ok()
         );
     }
 
@@ -823,9 +1206,10 @@ mod tests {
     }
 
     fn with_forecast(stored: Vec<(&'static str, PredictionRow)>) -> Memory {
-        let mut store = gold();
-        store.1 = stored;
-        store
+        Memory {
+            predictions: stored,
+            ..gold()
+        }
     }
 
     #[tokio::test]
@@ -849,11 +1233,10 @@ mod tests {
             ));
         }
         stored.push(("b2b", prediction("2026-10-21", Some(7.0), None, None)));
-        let bytes = revenue_trend(
+        let bytes = ask(
             &with_forecast(stored),
             "period=month&include_forecast=true",
-            at("2026-10-20T12:00:00Z"),
-            || Ok(()),
+            Filters::HandOver,
         )
         .await
         .unwrap();
@@ -899,11 +1282,10 @@ mod tests {
             ("retail", prediction("2026-10-22", None, None, None)),
         ]);
         let b: serde_json::Value = serde_json::from_slice(
-            &revenue_trend(
+            &ask(
                 &store,
                 "period=week&include_forecast=true",
-                at("2026-10-20T12:00:00Z"),
-                || Ok(()),
+                Filters::HandOver,
             )
             .await
             .unwrap(),
@@ -915,20 +1297,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_forecast_read_hands_over_only_when_it_never_reached_its_data() {
-        let (now, query) = (
-            at("2026-10-20T12:00:00Z"),
-            "period=month&include_forecast=true",
-        );
-        match revenue_trend(&Unread(true), query, now, || Ok(())).await {
+        let query = "period=month&include_forecast=true";
+        match ask(&Unread(true), query, Filters::HandOver).await {
             Err(Failure::HandOver(..)) => {}
             other => panic!("{other:?}"),
         }
-        let b: serde_json::Value = serde_json::from_slice(
-            &revenue_trend(&Unread(false), query, now, || Ok(()))
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let b: serde_json::Value =
+            serde_json::from_slice(&ask(&Unread(false), query, Filters::HandOver).await.unwrap())
+                .unwrap();
         assert!(b.get("forecast").is_none());
         assert_eq!(b["labels"].as_array().unwrap().len(), 20);
     }

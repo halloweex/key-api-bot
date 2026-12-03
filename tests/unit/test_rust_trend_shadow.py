@@ -11,9 +11,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
@@ -81,6 +82,71 @@ def test_the_ranges_reach_the_past_today_and_the_forecast():
     assert not any("category_id" in q or "brand" in q or "promocode" in q for q in queries)
 
 
+# The header's lists, invented: eight categories, five brands and the bucket
+# of goods with none, four promocodes.
+LISTS = shadow.FilterValues(
+    categories=(1, 2, 3, 11, 12, 21, 22, 31),
+    brands=("Brand A", "BrandB", "Unknown", "Бренд", "O'Brand & Co.", "brand c"),
+    promocodes=("SALE", "Sale10", "ЗНИЖКА", "vip"),
+)
+
+
+@pytest.mark.parametrize("today, today_utc", [
+    (date(2026, 11, 29), date(2026, 11, 29)),
+    (date(2026, 12, 1), date(2026, 11, 30)),
+])
+def test_every_filtered_request_is_the_one_the_page_builds(today, today_utc):
+    """Under a filter the page sends no forecast, and the brand and the
+    promocode go as `URLSearchParams` writes them."""
+    from tests import frontend_contract as fc
+
+    queries = shadow.filtered_cases(today, today_utc, LISTS)
+    assert queries and len(queries) == len(set(queries))
+    for query in queries:
+        sent = dict(parse_qsl(query, keep_blank_values=True))
+        view = ({"period": sent["period"]} if "period" in sent else
+                {"period": "custom", "start_date": sent["start_date"],
+                 "end_date": sent["end_date"]})
+        rebuilt = fc.trend_query(
+            today_utc=today_utc, sales_type=sent["sales_type"],
+            compare_type=sent.get("compare_type", fc.DEFAULT_COMPARE),
+            source_id=int(sent["source_id"]) if "source_id" in sent else None,
+            category_id=int(sent["category_id"]) if "category_id" in sent else None,
+            brand=sent.get("brand"), promocode=sent.get("promocode"), **view)
+        assert rebuilt == query
+        assert sent.get("brand") in (None, *LISTS.brands)
+        assert sent.get("promocode") in (None, *LISTS.promocodes)
+        assert int(sent.get("category_id", LISTS.categories[0])) in LISTS.categories
+    assert not any("include_forecast" in q for q in queries)
+    assert all("category_id=" in q or "brand=" in q or "promocode=" in q for q in queries)
+    week = [q for d in range(7) for q in shadow.filtered_cases(
+        today + timedelta(days=d), today_utc, LISTS)]
+    assert any("brand=Brand+A" in q for q in week)
+
+
+def test_each_value_is_asked_over_every_view_and_the_month_every_way():
+    today = date(2026, 11, 29)
+    queries = shadow.filtered_cases(today, today, LISTS)
+    one = shadow.pick(LISTS.promocodes, today)[0]
+    mine = [q for q in queries if f"promocode={one}" in q and "brand=" not in q]
+    # 13 views at retail; the month under the other five sales types, the
+    # two other comparisons and the four sources.
+    assert len(mine) == 13 + 5 + 2 + 4
+    assert sum(1 for q in queries if "brand=Unknown" in q) == 24
+    # Three of each a day, the unknown bucket, and two pairs.
+    assert len(queries) == 24 * (3 + 3 + 1 + 3 + 2)
+
+
+def test_the_values_rotate_day_by_day():
+    week = [shadow.pick(LISTS.categories, date(2026, 11, 29 - d)) for d in range(3)]
+    assert all(len(set(day)) == 3 for day in week)
+    assert len({c for day in week for c in day}) == len(LISTS.categories)
+    assert shadow.pick(("only",), date(2026, 11, 29)) == ["only"]
+    assert shadow.pick((), date(2026, 11, 29)) == []
+    assert shadow.filtered_cases(date(2026, 11, 29), date(2026, 11, 29),
+                                 shadow.FilterValues()) == []
+
+
 # ─── How two answers are compared ───────────────────────────────────────────
 
 def test_the_same_answer_does_not_differ_whatever_the_key_order():
@@ -124,9 +190,11 @@ class _Client:
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)
         self.asked: List[tuple] = []
+        self.headers: List[Dict[str, str]] = []
 
     async def get(self, url: str, headers: Optional[Dict[str, str]] = None) -> Any:
         self.asked.append((url, (headers or {}).get("X-Real-IP")))
+        self.headers.append(dict(headers or {}))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -142,6 +210,13 @@ def test_rust_held_to_two_python_answers_that_agree():
     assert _one(python, rust) == (shadow.AGREED, None)
     assert [u for u, _ in python.asked] == ["/api/revenue/trend?period=today&sales_type=retail"] * 2
     assert {k for _, k in python.asked + rust.asked} == {"k"}
+
+
+def test_rust_alone_is_asked_as_nginx_asks_it_once_the_filters_are_switched():
+    python, rust = _Client(A, A), _Client(A)
+    _one(python, rust)
+    assert [h.get("X-Pilot-Filters") for h in rust.headers] == ["serve"]
+    assert all("X-Pilot-Filters" not in h for h in python.headers)
 
 
 def test_a_rust_answer_that_differs_is_a_difference():
@@ -250,6 +325,7 @@ def journal(monkeypatch) -> List[Dict[str, Any]]:
 
 
 def _day(python: Any, rust: Any, **kw: Any) -> Dict[str, Any]:
+    kw.setdefault("filters", shadow.FilterValues())
     return asyncio.run(shadow.run_daily(now=EVENING, clients=(python, rust), **kw))
 
 
@@ -259,6 +335,45 @@ def test_a_clean_day_is_journalled_once_with_nothing(journal):
     (run,) = journal
     assert run["layer"] == shadow.LAYER and run["issues"] == [] and run["error_message"] is None
     assert run["window_start"] == run["window_end"] == date(2026, 11, 29)
+
+
+def _lists(url: str) -> Any:
+    """Web's lookups, as the header reads them, and A for the trend."""
+    path = url.split("?")[0]
+    if path == "/api/categories":
+        return _answer([{"id": 1, "name": "Face"}, {"id": 2, "name": "Hair"}])
+    if path.startswith("/api/categories/"):
+        return _answer([{"id": int(path.split("/")[3]) * 10, "name": "Child"}])
+    if path == "/api/brands":
+        return _answer([{"name": "BrandA"}, {"name": "Unknown"}])
+    if path == "/api/promocodes":
+        return _answer([{"name": "SALE"}])
+    return A
+
+
+def test_the_filters_are_read_from_webs_lookups_and_asked(journal):
+    python, rust = _Fixed(_lists), _Fixed(lambda u: A)
+    result = _day(python, rust, filters=None)
+    values = shadow.FilterValues(categories=(1, 2, 10, 20), brands=("BrandA", "Unknown"),
+                                 promocodes=("SALE",))
+    filtered = shadow.filtered_cases(date(2026, 11, 29), date(2026, 11, 29), values)
+    assert filtered and result["agreed"] == 1170 + len(filtered)
+    assert result["findings"] == [] and result["lists_unread"] is None
+    # Rust was asked every request once; web twice, and its lists.
+    assert rust.count == 1170 + len(filtered)
+    assert python.count == 2 * (1170 + len(filtered)) + 1 + 2 + 2
+
+
+def test_a_day_whose_lists_cannot_be_read_compares_the_rest_and_says_so(journal):
+    refused = _answer({"detail": "The data behind 'lookups' cannot be read"}, 503)
+    python = _Fixed(lambda u: refused if u.startswith("/api/categories") else A)
+    result = _day(python, _Fixed(lambda u: A), filters=None, final=True)
+    assert result["agreed"] == 1170 and result["findings"] == [shadow.UNWATCHED]
+    assert result["lists_unread"] == "/api/categories answered 503"
+    (run,) = journal
+    (issue,) = run["issues"]
+    assert "no filter was asked: /api/categories answered 503" in issue.description
+    assert run["error_message"] is None
 
 
 def test_a_difference_is_journalled_at_once(journal):

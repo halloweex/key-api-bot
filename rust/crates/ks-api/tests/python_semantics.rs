@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use ks_api::params::{lax_bool, lax_int};
 use ks_api::pyrt::{PyNum, py_lower_strip, py_sum, repr_str, round_float};
 use ks_api::strptime::strptime_ymd;
+use ks_api::validate;
 use serde_json::Value;
 
 const FIXTURES: &str = include_str!("fixtures/python_semantics.jsonl");
@@ -60,6 +61,20 @@ fn agrees(case: &Value) -> bool {
             Err(kind) => case["error"].as_str() == Some(kind),
         },
         "bool" => lax_bool(text()) == case["ok"].as_bool(),
+        // `validate_brand_name`: the stripped brand and whether `brand_where`
+        // reads it as the goods with no brand, or the 400's text.
+        "brand" => {
+            let (ok, error) = (case["ok"].as_str(), case["error"].as_str());
+            match validate::brand(Some(text())) {
+                Ok(Some(brand)) => {
+                    ok == Some(brand.as_str())
+                        && error.is_none()
+                        && case["unknown"].as_bool() == Some(validate::unknown_brand(&brand))
+                }
+                Ok(None) => ok.is_none() && error.is_none() && case["unknown"].is_null(),
+                Err(message) => ok.is_none() && error == Some(message.as_str()),
+            }
+        }
         other => panic!("a fixture kind this test does not know: {other}"),
     }
 }
@@ -97,6 +112,7 @@ fn every_case_answers_as_cpython_did() {
         "lower_strip",
         "int",
         "bool",
+        "brand",
     ] {
         assert!(
             seen.get(kind).copied().unwrap_or(0) >= 20,

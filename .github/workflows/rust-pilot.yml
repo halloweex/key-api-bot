@@ -6,8 +6,9 @@
 # errors, and the tests — the CPython fixtures among them. `harness` builds
 # the images Dockerfile.rust describes, starts the harness build beside a
 # throwaway Postgres set up as ci.yml sets one up, and sends the same
-# requests to the Python app and to the pilot — the trend's matrix and the
-# access matrix: any difference, or a skip, fails the job. Then a short
+# requests to the Python app and to the pilot — the trend's matrix, the
+# header's filters among it as nginx will ask them once they are switched,
+# and the access matrix: any difference, or a skip, fails the job. Then a short
 # benchmark on the runner, printed and not judged. `drift` is the trend's
 # drift sensor, and needs no Rust: Python's answers to the same matrix
 # against the ones the pilot was proven against
@@ -143,7 +144,7 @@ jobs:
         run: alembic upgrade head
 
       # The pilot reads as production will run it (docker-compose.yml): its
-      # own role, SELECT on six tables and the role's time limits, so a read
+      # own role, SELECT on nine tables and the role's time limits, so a read
       # it lacks the grant for, or one the limits stop, fails here. After the
       # migrations: the tables must exist to be granted.
       - name: Create the pilot's role
