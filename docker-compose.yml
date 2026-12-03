@@ -531,7 +531,7 @@ services:
   # profiled container alone, and a plain `pull` skips its image.
   #
   # It reads Postgres as `ks_rust_api` (deploy/rust/ks_rust_api.sql): SELECT
-  # on the six tables it reads and nothing else, and a statement or a lock
+  # on the nine tables it reads and nothing else, and a statement or a lock
   # wait past the role's limits handed to Python. So "the pilot writes
   # nothing" is held by the grants and not only by the code. The role is
   # created by hand on the owner's yes; until then, or with no

@@ -1,13 +1,14 @@
-"""The Rust trend in shadow (the Rust plan, revision 3, step 4): once a Kyiv
-day, the requests the dashboard sends to `GET /api/revenue/trend`, asked of
-the Python app and of the Rust pilot on production's own data, and compared
-byte for byte.
+"""The Rust trend against the Python one, once a Kyiv day: the requests the
+dashboard sends to `GET /api/revenue/trend`, asked of the Python app and of
+the Rust pilot on production's own data, and compared byte for byte.
 
-This switches nothing, and Rust answers nobody: `nginx/rust/routes.conf` is
-empty until the owner's yes. Seven days in a row with nothing found is the
-condition for that yes (step 5: the route's line in `routes.conf`). It is
-also the run on production's data that step 4 asked for before the seven
-days: every day of the shadow is one.
+Rust answers the route since the owner's yes of 2026-12-02
+(`nginx/rust/routes.conf`), given after seven evenings of this comparison
+with nothing found, and hands Python what it does not answer — a request
+whose answer it cannot vouch for (`rust/crates/ks-api/src/handover.rs`) and,
+until the owner's next yes, the header's filters. So this keeps comparing
+until the Python route is deleted: on production's data, a Python change
+the drift sensor missed, and the filters before they are switched.
 
 WHAT IS ASKED
 
@@ -17,9 +18,20 @@ into the forecast), with every sales type, every comparison, and no source
 or each source the page offers. That is `PERIODS`, `RANGES`, `SALES_TYPES`,
 `COMPARES` and `SOURCES`, 1 170 requests, built by `page_query` and held to
 the page's own code through `tests/frontend_contract.py` by
-tests/unit/test_rust_trend_shadow.py. The line-level filters (category,
-brand, promocode) are not asked: the pilot hands those to Python by design,
-and its harness proves that on every pull request.
+tests/unit/test_rust_trend_shadow.py.
+
+Then the header's filters — a category, a brand, a promocode — which nginx
+hands back to Python until routes.conf sets `$rust_trend_filters`
+(nginx/rust/). Rust is asked them with the header nginx would then send,
+`X-Pilot-Filters: serve`, and answers them itself. Their values are what the
+header offers that evening, read from web as the page reads them
+(`filter_values`: `/api/categories` and each root's children, `/api/brands`,
+`/api/promocodes`): `PER_FILTER` of each a day, rotating through the lists,
+the brand bucket `Unknown` every day it is offered, and a category with a
+brand and a brand with a promocode together. Each is asked over every view
+at retail, and on the month — the page's default — under every sales type,
+comparison and source (`filtered_cases`). A day whose lists cannot be read
+compares the rest and says so.
 
 HOW TWO ANSWERS ARE COMPARED
 
@@ -34,11 +46,12 @@ answer at that moment, and Rust's is held to it. When they disagree, an
 order or a rebuild landed in between, and the request is asked again, up to
 `ATTEMPTS` times.
 
-A 501 from Rust is a hand-over: nginx would ask Python, and the person would
-read Python's answer. Revision 3 counts its zero on views without a
-line-level filter, so every hand-over here is a finding, by the reason its
-`branch` names. That includes the pilot's own reasons (a revision, the pool,
-a statement its role stopped); `core/rust_api_watch.py` judges their share.
+A 501 from Rust is a hand-over: nginx asks Python, and the person reads
+Python's answer. Every request here is asked of Rust as it will be answered
+once the filters are switched, so every hand-over is a finding, by the
+reason its `branch` names — the pilot's own (a revision, the pool, a
+statement its role stopped; `core/rust_api_watch.py` judges their share of
+the live traffic) and a filter it did not answer.
 
 WHO ASKS, AND AS WHOM
 
@@ -51,6 +64,7 @@ user list is read, and `internal` is allowed. The cookie is signed here, in
 memory and for this attempt only, as web/routes/auth.py signs one; it is
 never logged or stored. Each request carries an `X-Real-IP` of its own, so
 neither side's 30-a-minute limit trips; both key the limit on that header.
+Rust's alone carries `X-Pilot-Filters: serve`.
 These requests do not pass nginx, so the /api request log does not count
 them. Web's own `/api/metrics` and the pilot's `/stats` do count them.
 
@@ -77,7 +91,8 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
+from typing import (Any, AsyncIterator, Dict, List, Optional, Required, Sequence, Tuple,
+                    TypedDict)
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
@@ -119,6 +134,18 @@ DEFAULT_COMPARE = "previous_period"
 # reaching into the forecast.
 RANGES = ((-45, -31), (-400, -300), (-13, 0), (-6, 10))
 
+# The header nginx sends the pilot once the filters are switched
+# (nginx/rust/proxy.conf), and the one value it answers them under.
+FILTERS_HEADER = "X-Pilot-Filters"
+FILTERS_SERVE = "serve"
+# Of each filter's values, how many a day asks, rotating through the list.
+PER_FILTER = 3
+# `UNKNOWN_BRAND`: the bucket of goods with no brand, a query of its own.
+UNKNOWN_BRAND = "Unknown"
+# The page's default view, asked under every sales type, comparison and
+# source for each filter.
+DEFAULT_PERIOD = "month"
+
 DIFFERS = "rust_trend_differs"
 HANDED_OVER = "rust_trend_handed_over"
 UNWATCHED = "rust_trend_unwatched"
@@ -155,42 +182,148 @@ def _form(value: str) -> str:
 
 def page_query(*, period: str, sales_type: str, compare_type: str, today_utc: date,
                source_id: Optional[int] = None, start_date: Optional[str] = None,
-               end_date: Optional[str] = None) -> str:
+               end_date: Optional[str] = None, category_id: Optional[int] = None,
+               brand: Optional[str] = None, promocode: Optional[str] = None) -> str:
     """The query `useRevenueTrend(compare_type)` sends from `/`, as
-    `tests/frontend_contract.trend_query` reads it from the page: no
-    line-level filter. `today_utc` is the browser's UTC day, by which the
-    hook asks a custom range for its forecast."""
+    `tests/frontend_contract.trend_query` reads it from the page. `today_utc`
+    is the browser's UTC day, by which the hook asks a custom range for its
+    forecast; no filter of any kind asks for one."""
     pairs: List[Tuple[str, str]] = []
     if period != "custom":
         pairs.append(("period", period))
     elif start_date and end_date:
         pairs += [("start_date", start_date), ("end_date", end_date)]
     pairs.append(("sales_type", sales_type))
-    if source_id:
-        pairs.append(("source_id", str(source_id)))
+    for param, value in (("source_id", source_id), ("category_id", category_id),
+                         ("brand", brand), ("promocode", promocode)):
+        if value:
+            pairs.append((param, str(value)))
     query = "&".join(f"{_form(k)}={_form(v)}" for k, v in pairs)
     full = f"{query}&compare_type={compare_type}" if compare_type != DEFAULT_COMPARE else query
     future = period == "custom" and bool(end_date) and str(end_date) > today_utc.isoformat()
-    if (period in ("month", "week") or future) and not source_id:
+    filtered = source_id or category_id or brand or promocode
+    if (period in ("month", "week") or future) and not filtered:
         full += "&include_forecast=true"
     if period == "all_time":
         full += "&granularity=monthly"
     return full
 
 
-def views(today: date) -> List[Dict[str, str]]:
+class View(TypedDict, total=False):
+    """One view of the page: a period, or `custom` and its two dates."""
+    period: Required[str]
+    start_date: str
+    end_date: str
+
+
+def views(today: date) -> List[View]:
     """Every period, and the custom ranges around `today`."""
-    return ([{"period": p} for p in PERIODS]
-            + [{"period": "custom", "start_date": (today + timedelta(days=a)).isoformat(),
-                "end_date": (today + timedelta(days=b)).isoformat()} for a, b in RANGES])
+    return ([View(period=p) for p in PERIODS]
+            + [View(period="custom", start_date=(today + timedelta(days=a)).isoformat(),
+                    end_date=(today + timedelta(days=b)).isoformat()) for a, b in RANGES])
 
 
 def cases(today: date, today_utc: date) -> List[str]:
-    """The day's requests, as query strings."""
+    """The day's requests without a header filter, as query strings."""
     return [page_query(today_utc=today_utc, sales_type=sales_type, compare_type=compare,
                        source_id=source, **view)
             for view in views(today) for sales_type in SALES_TYPES
             for compare in COMPARES for source in SOURCES]
+
+
+@dataclass(frozen=True)
+class FilterValues:
+    """What the header's dropdowns offer, in their endpoints' order: the
+    categories (each root, then its children), the brands (`Unknown` among
+    them when goods with no brand exist), the promocodes."""
+    categories: Tuple[int, ...] = ()
+    brands: Tuple[str, ...] = ()
+    promocodes: Tuple[str, ...] = ()
+
+
+def pick(values: Sequence[Any], today: date, n: int = PER_FILTER) -> List[Any]:
+    """`n` of `values` for `today`, consecutive and wrapping round, the start
+    moving by `n` a day: every value is asked within a few days, and a day's
+    attempts ask the same ones."""
+    if len(values) <= n:
+        return list(values)
+    start = (today.toordinal() * n) % len(values)
+    return [values[(start + i) % len(values)] for i in range(n)]
+
+
+def filtered_cases(today: date, today_utc: date, values: FilterValues) -> List[str]:
+    """The day's requests under a header filter, as query strings: each
+    picked value over every view at retail, and on the month under every
+    sales type, comparison and source the page offers."""
+    brands = [b for b in values.brands if b != UNKNOWN_BRAND]
+    chosen: List[Dict[str, Any]] = (
+        [{"category_id": c} for c in pick(values.categories, today)]
+        + [{"brand": b} for b in pick(brands, today)]
+        + ([{"brand": UNKNOWN_BRAND}] if UNKNOWN_BRAND in values.brands else [])
+        + [{"promocode": p} for p in pick(values.promocodes, today)])
+    # The header sets them together too.
+    if values.categories and brands:
+        chosen.append({"category_id": pick(values.categories, today)[0],
+                       "brand": pick(brands, today)[0]})
+    if brands and values.promocodes:
+        chosen.append({"brand": pick(brands, today)[-1],
+                       "promocode": pick(values.promocodes, today)[0]})
+    queries: List[str] = []
+    for filters in chosen:
+        for view in views(today):
+            queries.append(page_query(today_utc=today_utc, sales_type="retail",
+                                      compare_type=DEFAULT_COMPARE, **view, **filters))
+        month: View = {"period": DEFAULT_PERIOD}
+        for sales_type in SALES_TYPES:
+            queries.append(page_query(today_utc=today_utc, sales_type=sales_type,
+                                      compare_type=DEFAULT_COMPARE, **month, **filters))
+        for compare in COMPARES:
+            queries.append(page_query(today_utc=today_utc, sales_type="retail",
+                                      compare_type=compare, **month, **filters))
+        for source in SOURCES:
+            queries.append(page_query(today_utc=today_utc, sales_type="retail",
+                                      compare_type=DEFAULT_COMPARE, source_id=source,
+                                      **month, **filters))
+    return list(dict.fromkeys(queries))
+
+
+class ListsUnreadable(Exception):
+    """The header's lists could not be read, so the filters are not asked."""
+
+
+async def filter_values(python: Any, run: str) -> FilterValues:
+    """What the header offers this evening, asked of web as the page asks
+    it, each request under a client key of its own (the lookups' limit is
+    60 a minute). Raises `ListsUnreadable`."""
+    import httpx
+
+    asked = iter(range(1, 10_000))
+
+    async def get(path: str, key: str) -> List[Dict[str, Any]]:
+        try:
+            response = await python.get(path, headers={
+                "X-Real-IP": f"rust-trend-shadow-{run}-lists-{next(asked)}"})
+        except httpx.HTTPError as e:
+            raise ListsUnreadable(f"{path}: {type(e).__name__}: {e}") from e
+        if response.status_code != 200:
+            raise ListsUnreadable(f"{path} answered {response.status_code}")
+        try:
+            items = response.json()
+        except ValueError as e:
+            raise ListsUnreadable(f"{path}: a body that is not JSON") from e
+        if not isinstance(items, list) or not all(
+                isinstance(i, dict) and key in i for i in items):
+            raise ListsUnreadable(f"{path}: not a list of objects with {key!r}")
+        return items
+
+    roots = await get("/api/categories", "id")
+    categories = [int(c["id"]) for c in roots]
+    for root in roots:
+        categories += [int(c["id"]) for c in
+                       await get(f"/api/categories/{int(root['id'])}/children", "id")]
+    brands = [str(b["name"]) for b in await get("/api/brands", "name")]
+    promocodes = [str(p["name"]) for p in await get("/api/promocodes", "name")]
+    return FilterValues(tuple(dict.fromkeys(categories)), tuple(brands), tuple(promocodes))
 
 
 # ─── How two answers are compared ───────────────────────────────────────────
@@ -269,6 +402,8 @@ class Tally:
     handed_samples: List[Tuple[str, str]] = field(default_factory=list)
     unsettled: List[Tuple[str, str]] = field(default_factory=list)
     stopped: Optional[str] = None
+    # Why the header's lists could not be read, so no filter was asked.
+    lists: Optional[str] = None
 
     @property
     def done(self) -> int:
@@ -276,8 +411,9 @@ class Tally:
 
     @property
     def complete(self) -> bool:
-        """Every request asked, and each settled."""
-        return self.stopped is None and not self.unsettled and self.done == self.asked
+        """Every request asked, the filters among them, and each settled."""
+        return (self.stopped is None and self.lists is None and not self.unsettled
+                and self.done == self.asked)
 
     @property
     def found(self) -> bool:
@@ -288,6 +424,7 @@ class Tally:
             "asked": self.asked, "agreed": self.agreed, "differs": len(self.different),
             "handed_over": dict(sorted(self.handed.items())),
             "unsettled": len(self.unsettled), "stopped": self.stopped,
+            "lists_unread": self.lists,
             "samples": [{"query": q, "difference": d}
                         for q, d in self.different[:MAX_SAMPLES]],
         }
@@ -300,22 +437,24 @@ async def compare_one(python: Any, rust: Any, query: str, key: str) -> Tuple[str
 
     url = f"{ROUTE}?{query}"
     headers = {"X-Real-IP": key}
+    # Rust is asked as nginx will ask it once the filters are switched.
+    rust_headers = {**headers, FILTERS_HEADER: FILTERS_SERVE}
 
-    async def ask(client: Any, side: str) -> Any:
+    async def ask(client: Any, side: str, sent: Dict[str, str]) -> Any:
         try:
-            return await client.get(url, headers=headers)
+            return await client.get(url, headers=sent)
         except httpx.ConnectError as e:
             raise Unreachable(f"{side} did not answer: {type(e).__name__}: {e}") from e
 
     why = f"Python's answer moved on each of {ATTEMPTS} asks"
     for _ in range(ATTEMPTS):
         try:
-            first = await ask(python, "web")
-            theirs = await ask(rust, "ks-rust-api")
+            first = await ask(python, "web", headers)
+            theirs = await ask(rust, "ks-rust-api", rust_headers)
             reason = handover(theirs)
             if reason is not None:
                 return HANDED, reason
-            second = await ask(python, "web")
+            second = await ask(python, "web", headers)
         except httpx.HTTPError as e:
             why = f"{type(e).__name__}: {e}"
             continue
@@ -378,6 +517,9 @@ def judge(tally: Tally) -> List[Any]:
             f"({reasons}); first: {tally.handed_samples[0][0]}")))
     if not tally.complete:
         reasons = []
+        if tally.lists:
+            reasons.append(f"the header's lists could not be read, so no filter was "
+                           f"asked: {tally.lists}")
         if tally.stopped:
             reasons.append(tally.stopped)
         if tally.unsettled:
@@ -433,11 +575,30 @@ async def judged_since(at: datetime) -> bool:
     return last is not None and last >= at
 
 
+async def compare_day(python: Any, rust: Any, today: date, today_utc: date, *, run: str,
+                      deadline: Optional[datetime] = None,
+                      filters: Optional[FilterValues] = None) -> Tally:
+    """The day's requests — without a filter, then under the header's
+    filters, their values read from web unless `filters` gives them — each
+    compared once."""
+    lists = None
+    if filters is None:
+        try:
+            filters = await filter_values(python, run)
+        except ListsUnreadable as e:
+            filters, lists = FilterValues(), str(e)
+    queries = cases(today, today_utc) + filtered_cases(today, today_utc, filters)
+    tally = await compare_all(python, rust, queries, run=run, deadline=deadline)
+    tally.lists = lists
+    return tally
+
+
 async def run_daily(*, now: Optional[datetime] = None, final: Optional[bool] = None,
-                    clients: Optional[Tuple[Any, Any]] = None) -> Dict[str, Any]:
+                    clients: Optional[Tuple[Any, Any]] = None,
+                    filters: Optional[FilterValues] = None) -> Dict[str, Any]:
     """The job: compare the day's trend requests and journal the day once.
     Never raises. `clients` (Python's, Rust's) stand in for the two HTTP
-    clients in a test."""
+    clients in a test, and `filters` for the header's lists."""
     from core import dq_journal
 
     if not configured():
@@ -449,18 +610,20 @@ async def run_daily(*, now: Optional[datetime] = None, final: Optional[bool] = N
         if await judged_since(kyiv_midnight(started)):
             return {"skipped": "today's comparison is journalled"}
         today = started.astimezone(KYIV).date()
-        queries = cases(today, started.astimezone(timezone.utc).date())
+        today_utc = started.astimezone(timezone.utc).date()
         run = secrets.token_hex(3)
         # The budget is wall time, whatever `now` the day is judged as.
         deadline = datetime.now(timezone.utc) + BUDGET
         if clients is not None:
-            tally = await compare_all(*clients, queries, run=run, deadline=deadline)
+            tally = await compare_day(*clients, today, today_utc, run=run, deadline=deadline,
+                                      filters=filters)
         else:
             cookie = session_cookie()
             if cookie is None:
                 return {"skipped": "no signing key or hardcoded admin to ask as"}
             async with _clients(cookie) as (python, rust):
-                tally = await compare_all(python, rust, queries, run=run, deadline=deadline)
+                tally = await compare_day(python, rust, today, today_utc, run=run,
+                                          deadline=deadline, filters=filters)
         result: Dict[str, Any] = tally.summary()
         if not (final or tally.complete or tally.found):
             logger.info("Rust trend shadow: not compared yet: %s", result)

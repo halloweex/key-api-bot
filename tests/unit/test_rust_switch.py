@@ -34,6 +34,11 @@ SERVER = (RUST_DIR / "server.conf").read_text()
 PROXY = (RUST_DIR / "proxy.conf").read_text()
 DOCKERFILE = (REPO / "Dockerfile.rust").read_text()
 RUST_SRC = REPO / "rust" / "crates" / "ks-api" / "src"
+# The trend's filters switch, as proxy.conf sends it to the pilot.
+FILTERS_HEADER = "proxy_set_header X-Pilot-Filters $rust_trend_filters;"
+TREND_LINE = "location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }"
+SWITCHED_TREND_LINE = ("location = /api/revenue/trend { set $rust_trend_filters serve; "
+                       "include /etc/nginx/rust/proxy.conf; }")
 
 
 def _directives(text: str) -> str:
@@ -91,6 +96,41 @@ class TestOnlyTheTrendIsSwitched:
         ]
 
 
+class TestTheTrendFiltersSwitch:
+    """The trend's header filters (a category, a brand, a promocode, source 3)
+    are the pilot's only when nginx says so: proxy.conf sends
+    `X-Pilot-Filters` from a variable server.conf leaves empty, and an empty
+    value sends no header — so a client's own never reaches the pilot. The
+    owner's yes is routes.conf's trend line setting it. Rehearsed with nginx
+    1.31 and the real files: as merged, the pilot saw no header whatever the
+    client sent; switched, exactly one `serve`."""
+
+    def test_proxy_conf_sends_it_from_the_variable_alone(self):
+        assert _headers(PROXY).count(FILTERS_HEADER) == 1
+        assert not [h for h in _headers(PROXY)
+                    if "x-pilot-filters" in h.lower() and h != FILTERS_HEADER]
+
+    def test_server_conf_leaves_it_empty(self):
+        assert 'set $rust_trend_filters "";' in _directives(SERVER)
+
+    def test_as_merged_routes_conf_does_not_switch_it(self):
+        assert "rust_trend_filters" not in _directives(ROUTES)
+
+    def test_routes_conf_documents_the_switched_line(self):
+        assert SWITCHED_TREND_LINE in ROUTES
+        assert SWITCHED_TREND_LINE.replace("set $rust_trend_filters serve; ", "") == TREND_LINE
+
+    def test_the_pilot_reads_the_header_nginx_sends_and_the_value_it_sets(self):
+        http = (RUST_SRC / "http.rs").read_text()
+        assert 'const FILTERS_HEADER: &str = "x-pilot-filters";' in http
+        assert 'value.as_bytes() == b"serve"' in http
+
+    def test_the_shadow_sends_the_same(self):
+        from core import rust_trend_shadow as shadow
+
+        assert (shadow.FILTERS_HEADER.lower(), shadow.FILTERS_SERVE) == ("x-pilot-filters", "serve")
+
+
 class TestNginxStartsWithOrWithoutThePilot:
     def test_the_include_sits_in_the_https_server(self):
         bodies = [_block(NGINX_CONF[m.start():], "server")
@@ -142,7 +182,10 @@ class TestTheFallback:
         would have kept the browser's minute of cache that change removed."""
         api = _block(NGINX_CONF, "location /api/")
         fallback = _block(SERVER, "location @rust_fallback_to_web")
-        assert _headers(PROXY) == _headers(api) == _headers(fallback)
+        # The filters switch is the pilot's alone (TestTheTrendFiltersSwitch):
+        # web never receives it.
+        assert [h for h in _headers(PROXY) if h != FILTERS_HEADER] == _headers(api) \
+            == _headers(fallback)
         expires = re.findall(r"^expires .+;$", _directives(api), re.MULTILINE)
         assert len(expires) == 1, expires
         for text in (fallback, PROXY):
