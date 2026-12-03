@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.384
+
+- feat(rust): the trend's header filters in Rust, behind a switch of their own
+
+
 ## 3.0.383
 
 - fix(k1): judge() reads the copy the switch names; run_nightly decides on the shadow
