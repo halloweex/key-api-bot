@@ -621,15 +621,13 @@ async def _live_history(snap: Snapshot, verdict: Verdict, margin: timedelta) -> 
 
 
 async def judge(*, margin: timedelta = MARGIN) -> Verdict:
-    """Tonight's comparison, once: the live copy while the worker runs
-    `ch_sync`, else the shadow while it is listed. Raises only if Postgres
+    """Tonight's comparison, once, of the copy the switch names: the live
+    copy while the worker runs `ch_sync`, else the shadow. Whether a shadow
+    is wanted at all is `run_nightly`'s to decide. Raises only if Postgres
     cannot be read."""
     snap = await read_snapshot(margin=margin)
     if snap.side is LIVE_SIDE:
         return await judge_live(snap, margin=margin)
-    if not shadow_configured():
-        return Verdict(skipped=f"{SWITCH_KEY} is not {RUST} and {SHADOW_ENV} does not list "
-                               f"{JOB}: the worker has no copy to judge")
     return await judge_shadow(snap, margin=margin)
 
 
@@ -754,13 +752,18 @@ async def run_nightly(*, now: Optional[datetime] = None, final: Optional[bool] =
     started = now or datetime.now(timezone.utc)
     if final is None:
         final = started.astimezone(KYIV).hour >= FINAL_HOUR
+    nothing = (f"{SHADOW_ENV} does not list {JOB} and {SWITCH_KEY} is not {RUST}: the "
+               f"worker has no copy to judge")
     try:
         if not shadow_configured() and not await worker_runs_ch_sync():
-            return {"skipped": f"{SHADOW_ENV} does not list {JOB} and {SWITCH_KEY} is not "
-                               f"{RUST}: the worker has no copy to judge"}
+            return {"skipped": nothing}
         if await judged_since(kyiv_midnight(started)):
             return {"skipped": "tonight's comparison is journalled"}
         verdict = await judge(margin=margin)
+        if verdict.side is SHADOW_SIDE and not shadow_configured():
+            # The switch went back to python between the two reads, and
+            # there is no shadow to judge in its place.
+            return {"skipped": nothing}
         if verdict.skipped:
             return {"skipped": verdict.skipped}
         side = verdict.side

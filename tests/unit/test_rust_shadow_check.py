@@ -414,10 +414,12 @@ def test_a_live_ship_during_the_reads_is_named_and_the_shadows_is_not():
 @pytest.mark.parametrize("switch, listed, expected", [
     ("rust", "", "live"), ("rust", "ch_sync", "live"),
     (None, "ch_sync", "shadow"), ("python", "ch_sync", "shadow"),
-    (None, "", None), ("Rust", "", None),
+    (None, "", "shadow"), ("Rust", "", "shadow"),
 ])
-async def test_the_switch_picks_the_copy_and_only_the_shadow_needs_listing(
+async def test_the_switch_picks_the_copy_whatever_is_listed(
         monkeypatch, switch, listed, expected):
+    """`judge` reads the copy the switch names; whether a shadow is wanted is
+    `run_nightly`'s question, so the harness can judge one directly."""
     snap = _snap(switch=switch)
     monkeypatch.setenv(shadow.SHADOW_ENV, listed)
 
@@ -434,10 +436,7 @@ async def test_the_switch_picks_the_copy_and_only_the_shadow_needs_listing(
     monkeypatch.setattr(shadow, "judge_live", judge_live)
     monkeypatch.setattr(shadow, "judge_shadow", judge_shadow)
     verdict = await shadow.judge()
-    if expected is None:
-        assert verdict.skipped and verdict.compared == []
-    else:
-        assert verdict.skipped is None and verdict.compared == [expected]
+    assert verdict.skipped is None and verdict.compared == [expected]
 
 
 @pytest.fixture
@@ -602,6 +601,19 @@ async def test_the_live_copy_is_judged_without_a_shadow(monkeypatch, night):
     assert run["layer"] == "rust_shadow"
     assert run["issues"] == [] and run["error_message"] is None
     assert result["copy"] == "live" and result["findings"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_switch_back_to_python_with_no_shadow_journals_nothing(monkeypatch, night):
+    """The switch said rust when the night asked, and python by the
+    snapshot: the copy it names is a shadow nobody listed."""
+    journal, state = night
+    monkeypatch.setenv(shadow.SHADOW_ENV, "")
+    state["worker"] = True
+    state["verdict"] = Verdict(compared=["silver", "gold", "archive"])
+    result = await shadow.run_nightly(final=True)
+    assert result["skipped"].startswith(f"{shadow.SHADOW_ENV} does not list")
+    assert journal.runs == [] and state["judge_calls"] == 1
 
 
 @pytest.mark.asyncio
