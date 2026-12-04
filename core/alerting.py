@@ -525,6 +525,14 @@ from core import rust_trend_shadow as _trend_shadow  # noqa: E402
 for _key in _trend_shadow.CONDITIONS:
     REGISTRY[_key] = _c(_trend_shadow.CLEARS[_key])
 
+# К2's shadow judged at night (core/rust_k2_shadow.py): five conditions on its
+# own layer, WARN (what the worker refused INFO), a line in the 09:00 digest
+# and never a page. Read off the module that files them.
+from core import rust_k2_shadow as _k2_shadow  # noqa: E402
+
+for _key in _k2_shadow.CONDITIONS:
+    REGISTRY[_key] = _c(_k2_shadow.CLEARS[_key])
+
 
 # Channel messages that ride the same throttle machinery but are not
 # conditions: the digest is a scheduled report. (canary:recovery lived here

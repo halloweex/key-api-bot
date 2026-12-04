@@ -640,8 +640,11 @@ class SyncService:
         raises (OD-13 (a)). DuckDB's two writers, and the mirror of what they
         wrote, went with step 14's S14-09.
         """
-        from core import pg_orders_write
+        from core import k2_journal, pg_orders_write
 
+        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
+        await k2_journal.record("orders", orders, force_update=force_update,
+                                skip_products=skip_products)
         result, expense_count = await pg_orders_write.upsert_orders_with_expenses(
             orders, force_update=force_update, skip_products=skip_products,
         )
@@ -811,8 +814,11 @@ class SyncService:
             logger.info(f"Fetching {len(missing_ids)} missing buyers from KeyCRM...")
             client = await get_async_client()
             fetch_errors: list = []
+            # KeyCRM's answers as they came, for the К2 journal: the worker's
+            # port reads them the way this step does (`core/k2_journal.py`).
+            answers: list = []
             buyers = await client.fetch_buyers_by_ids(
-                missing_ids, errors_out=fetch_errors)
+                missing_ids, errors_out=fetch_errors, raw_out=answers)
             buyers = sorted(buyers or [], key=lambda b: b.id)
             if not buyers and fetch_errors:
                 # Every fetch failed for a reason other than "no such buyer".
@@ -839,6 +845,9 @@ class SyncService:
                 # portion — the one call site every buyer writer shares. Under
                 # chain 4 it writes Postgres alone, and a buyer Postgres would
                 # refuse is skipped by id rather than failing the batch.
+                from core import k2_journal
+
+                await k2_journal.record("buyers", answers)
                 skipped: list = []
                 count = await self.store.upsert_buyers(buyers, skipped_out=skipped)
                 if not count and skipped:

@@ -43,17 +43,19 @@ def _listed(sql: str):
 
 
 class TestTheRevision:
-    def test_it_follows_0039_and_is_the_head_the_code_requires(self):
-        """Kills: 0040 hung off anything but the promotions calendar, or the
-        pin left at 0039 — web would write a source a database at 0039
-        refuses. `test_pg_plumbing` holds the pin to the directory's head."""
+    def test_it_follows_0039_and_is_in_the_lineage_the_code_requires(self):
+        """Kills: 0040 hung off anything but the promotions calendar, or left
+        out of the line the code requires — web would write a source a
+        database at 0039 refuses. It was the head until 0041, К2's shadow,
+        which follows it (`tests/unit/test_k2_shadow_revision.py`);
+        `test_pg_plumbing` holds the pin to the directory's head."""
         from core import pg
 
         rev = _module()
         assert rev.revision == REV_ID
         assert rev.down_revision == BEFORE
-        assert pg.REQUIRED_REVISION == REV_ID
-        assert [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)][-2:] == [BEFORE, REV_ID]
+        lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
+        assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
     def test_it_replaces_the_one_check_and_comments_the_column(self):
         """Drop, add, comment — nothing else. Kills: a table created or

@@ -109,7 +109,14 @@ VERSION_TABLE = "alembic_version"
 # below it needs `alembic downgrade 0039_promotions` with the 0040 migrate
 # image first, and that downgrade refuses while any version says 'sms_auto' —
 # what those rows become is a person's decision (the revision's docstring).
-REQUIRED_REVISION = "0040_promotion_source_sms_auto"
+#
+# 0041 adds К2's shadow (the Rust plan, revision 4): thirteen `*_rust` tables
+# beside the landing tables and the journal the Rust worker replays into them
+# (`meta.k2_journal`, `meta.k2_payloads`). No image before it names any of
+# them, so an image-only rollback below it needs only `alembic downgrade
+# 0040_promotion_source_sms_auto` with the 0041 migrate image, which drops
+# them.
+REQUIRED_REVISION = "0041_k2_shadow"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()
