@@ -77,6 +77,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
 use super::offers;
+use crate::py::{self, DecimalText};
 
 /// The live tables, Python's (chain 1). Named for the contract test alone.
 pub const LIVE_TABLE: &str = "bronze.offer_stocks";
@@ -430,58 +431,25 @@ pub fn money(value: Option<&Value>) -> Result<Option<Decimal>, Reason> {
     Ok(Some(cents))
 }
 
-/// `Decimal(text)` as Python 3.14's C decimal reads it (measured, not read
-/// off the PEP): the spaces around stripped, then every underscore dropped
-/// wherever it stands, inside `NaN` and the exponent included, then a sign
-/// and digits with a point and an exponent, or `Inf`, `Infinity`, `NaN`,
-/// `sNaN` in any case. Then `_money_refusal`'s verdict, then asyncpg's
-/// limit on decimal places. NaN, a value past that limit, and text outside
-/// ASCII are not ported.
+/// `Decimal(text)` as Python 3.14's C decimal reads it: the shared parse,
+/// [`py::decimal_text`] (the spaces around stripped, every underscore
+/// dropped wherever it stands, measured on the interpreter). Then
+/// `_money_refusal`'s verdict, then asyncpg's limit on decimal places. NaN,
+/// a value past that limit, and text outside ASCII are not ported.
 fn python_decimal(text: &str) -> Result<Decimal, Reason> {
-    if !text.is_ascii() {
-        return Err(Reason::NotPorted);
-    }
-    // Python's whitespace within ASCII: the five controls, the four
-    // separators and the space.
-    let stripped = text.trim_matches(|c: char| {
-        c.is_ascii_whitespace() || matches!(c, '\u{b}' | '\u{1c}'..='\u{1f}')
-    });
-    let body: String = stripped
-        .chars()
-        .filter(|c| *c != '_')
-        .collect::<String>()
-        .to_ascii_lowercase();
-    let negative = body.starts_with('-');
-    let unsigned = body.strip_prefix(['+', '-']).unwrap_or(&body);
-    for nan in ["snan", "nan"] {
-        if let Some(payload) = unsigned.strip_prefix(nan) {
-            return Err(if payload.bytes().all(|b| b.is_ascii_digit()) {
-                Reason::NotPorted
-            } else {
-                Reason::NotANumber
-            });
-        }
-    }
-    if unsigned == "inf" || unsigned == "infinity" {
-        return Err(Reason::TooLarge);
-    }
-    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    let (mantissa, exponent) = match unsigned.split_once('e') {
-        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
-        None => (unsigned, None),
+    let number = match py::decimal_text(text) {
+        DecimalText::Number(number) => number,
+        // NaN is a price Python stores and rust_decimal cannot hold.
+        DecimalText::NaN { .. } | DecimalText::NotPorted => return Err(Reason::NotPorted),
+        DecimalText::Infinity { .. } => return Err(Reason::TooLarge),
+        DecimalText::Invalid => return Err(Reason::NotANumber),
     };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if !digits(whole) || !digits(fraction) || (whole.is_empty() && fraction.is_empty()) {
-        return Err(Reason::NotANumber);
-    }
-    let exponent: i64 = match exponent {
+    let (negative, whole, fraction) = (number.negative, &number.whole, &number.fraction);
+    let exponent: i64 = match &number.exponent {
         None => 0,
         Some(exponent) => {
             let negative = exponent.starts_with('-');
             let magnitude = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-            if magnitude.is_empty() || !digits(magnitude) {
-                return Err(Reason::NotANumber);
-            }
             // Past i64 is past anything Python's context holds, either way.
             let magnitude: i64 = magnitude.parse().unwrap_or(i64::MAX / 4);
             if negative { -magnitude } else { magnitude }

@@ -14,8 +14,9 @@
 use ks_core::watermark;
 use ks_worker::landing::orders::{
     self, COLUMNS, Header, LINE_COLUMNS, LINE_DISCOUNTS, LINE_ITEM_ID_STRIDE, LIVE_LINES,
-    LIVE_TABLE, Line, LineId, MONEY, ORDER_DISCOUNTS, Parse, UNKNOWN_NAME, iso, py,
+    LIVE_TABLE, Line, LineId, MONEY, ORDER_DISCOUNTS, Parse, UNKNOWN_NAME, py,
 };
+use ks_worker::py::{self as shared, PyDateTime};
 use serde_json::{Value, json};
 
 /// What Python's write sends besides the decider's read, the upsert, the
@@ -59,13 +60,7 @@ fn words(statement: &str) -> String {
 
 /// `repr(f)`, the infinities and NaN included.
 fn repr(f: f64) -> String {
-    if f.is_nan() {
-        "nan".to_owned()
-    } else if f.is_infinite() {
-        if f < 0.0 { "-inf" } else { "inf" }.to_owned()
-    } else {
-        py::float_repr(f)
-    }
+    shared::float_repr(f)
 }
 
 fn numerics(pairs: &[(&str, (u32, u32))]) -> Value {
@@ -90,7 +85,7 @@ fn decimals(values: &[Option<py::Dec>]) -> Value {
     )
 }
 
-fn stamp(value: &Option<iso::Parsed>) -> Value {
+fn stamp(value: &Option<PyDateTime>) -> Value {
     value.map_or(Value::Null, |parsed| json!(parsed.isoformat()))
 }
 
@@ -309,7 +304,7 @@ fn fromisoformat_is_cpythons() {
     assert!(cases.len() >= 400, "the contract lost its timestamps");
     for case in cases {
         let text = text(&case["text"]);
-        let mine = iso::fromisoformat(text).map(|parsed| parsed.isoformat());
+        let mine = shared::fromisoformat(text).map(|parsed| parsed.isoformat());
         assert_eq!(mine.as_deref(), case["python"].as_str(), "{text:?}");
     }
 }
