@@ -100,8 +100,10 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
         "GRANT SELECT, INSERT, UPDATE ON bronze.offers_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.orders_rust TO ks_rust_worker",
         # A line's id is positional: an order's lines are deleted and laid
-        # down again, so the lines' shadow is the one К2 shadow deleted from.
+        # down again, so the lines' shadow is deleted from.
         "GRANT SELECT, INSERT, UPDATE, DELETE ON bronze.order_products_rust TO ks_rust_worker",
+        # What KeyCRM no longer lists under an order is deleted (O2 (a)).
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON bronze.expenses_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.products_rust TO ks_rust_worker",
         "GRANT SELECT, INSERT, UPDATE ON bronze.offer_stocks_rust TO ks_rust_worker",
         # The baseline is only ever inserted: ON CONFLICT DO NOTHING.
@@ -123,7 +125,9 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
     assert "LazyLock::new(|| insert_contact_sql(SHADOW_CONTACTS))" in buyers
     orders = (LANDING / "orders.rs").read_text()
     for rendered in ("stored_sql(SHADOW_TABLE)", "lines_delete_sql(SHADOW_LINES)",
-                     "lines_insert_sql(SHADOW_LINES)"):
+                     "lines_insert_sql(SHADOW_LINES)", "expenses::stored_sql(SHADOW_EXPENSES)",
+                     "expenses::delete_sql(SHADOW_EXPENSES)",
+                     "expenses::upsert_sql(SHADOW_EXPENSES)"):
         assert f"LazyLock::new(|| {rendered})" in orders, rendered
     stocks = (LANDING / "stocks.rs").read_text()
     for rendered in ("levels_sql(SHADOW_TABLE)", "products_sql(offers::SHADOW_TABLE)",
@@ -133,7 +137,8 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
     for rendered_live in ("upsert_sql(LIVE_TABLE)", "baseline_sql(LIVE_TABLE",
                           "delete_contacts_sql(LIVE", "insert_contact_sql(LIVE",
                           "stored_sql(LIVE_TABLE)", "lines_delete_sql(LIVE_LINES)",
-                          "lines_insert_sql(LIVE_LINES)",
+                          "lines_insert_sql(LIVE_LINES)", "stored_sql(LIVE_EXPENSES)",
+                          "delete_sql(LIVE_EXPENSES)", "upsert_sql(LIVE_EXPENSES)",
                           "levels_sql(LIVE_", "products_sql(offers::LIVE_",
                           "movements_sql(LIVE_", "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
         assert rendered_live not in SOURCES, rendered_live

@@ -2,29 +2,37 @@
 worker from the same bytes, compared with tolerance zero (the plan, revision
 4).
 
-Python writes what it writes in production, `bronze.orders` and
-`bronze.order_products`, through `pg_orders_write.upsert_orders_with_expenses`,
-the writer every order step calls, with the minute sync's flags, the
-repairs' (`force_update`) or the 05:15 refresh's (both). It also claims the
-chain's owner rows, archives the versions and raises the derivation signal,
+Python writes what it writes in production, `bronze.orders`,
+`bronze.order_products` and `bronze.expenses`, through
+`pg_orders_write.upsert_orders_with_expenses`, the writer every order step
+calls, with the minute sync's flags, the repairs' (`force_update`) or the
+05:15 refresh's (both). It also claims the chain's owner rows, archives the
+versions, keeps the expenses it deletes and raises the derivation signal,
 which the worker leaves to the switch. The worker writes the shadows,
-`bronze.orders_rust` and `bronze.order_products_rust`, and stamps
-`rust_shadow.bronze.orders` and `rust_shadow.bronze.order_products` with the
-same statement, as its own login where the harness made one
+`bronze.orders_rust`, `bronze.order_products_rust` and
+`bronze.expenses_rust`, and stamps `rust_shadow.bronze.orders`,
+`rust_shadow.bronze.order_products` and `rust_shadow.bronze.expenses` with
+the same statement, as its own login where the harness made one
 (`deploy/rust/ks_rust_worker.sql`). Each batch is one file, read by Python's
 `json` and by serde_json, written over the same seeded tables. Then the
 tables are compared row for row, with which rows each batch touched and in
-how many transactions, the state rows, and `UpsertResult`'s counts.
+how many transactions, the state rows, and `UpsertResult`'s counts with the
+expenses in their state and those deleted.
 
 The money is where this table parts from the products: an order's total and
 a line's price are sent as the float's shortest text, so 2.675 is stored as
-2.68, where a product's price is stored as 2.67.
+2.68, where a product's price is stored as 2.67. So is an expense's amount:
+Python judges it by its shortest text and asyncpg sends its binary value.
 
-Seven batches are expected to differ, and are named: a timestamp without an
-offset, `-0` as an id, a quantity with an underscore, a grand total in digits
-outside ASCII, a discount written outside ASCII, `discount_data` past 2^63
-and a `NaN` in a field nothing reads. Python writes each, and the worker
-refuses it. A total or a discount with underscores, or with whitespace
+Twelve batches are expected to differ, and are named: a timestamp without
+an offset, `-0` as an id, a quantity with an underscore, a grand total in
+digits outside ASCII, a discount written outside ASCII, `discount_data` past
+2^63, a `NaN` in a field nothing reads, and of the expenses `-0` as an id, a
+timestamp without an offset, an amount in digits outside ASCII, a listed id
+with an underscore and a listing under an order id past int4. Python writes
+each, and the worker refuses it. Two more Python's write raises on, and the
+worker refuses too: an expense id that is a list, and that listing past
+int4 with nothing else in the batch. A total or a discount with underscores, or with whitespace
 outside ASCII around a total, is read as Python reads it, through the shared
 `ks_worker::py`, and so is a float on a tie in `discount_data`.
 
@@ -61,9 +69,11 @@ pytestmark = [
 
 LIVE, LIVE_LINES = "bronze.orders", "bronze.order_products"
 SHADOW, SHADOW_LINES = "bronze.orders_rust", "bronze.order_products_rust"
+LIVE_EXPENSES, SHADOW_EXPENSES = "bronze.expenses", "bronze.expenses_rust"
 # Each shadow, and the live table it stands beside.
-SHADOWS = {SHADOW: LIVE, SHADOW_LINES: LIVE_LINES}
+SHADOWS = {SHADOW: LIVE, SHADOW_LINES: LIVE_LINES, SHADOW_EXPENSES: LIVE_EXPENSES}
 STATE, LINES_STATE = "rust_shadow.bronze.orders", "rust_shadow.bronze.order_products"
+EXPENSES_STATE = "rust_shadow.bronze.expenses"
 WORKER = "ks_rust_worker"
 ANSWER, ERROR = "orders", "orders_error"
 COLUMNS = ("id, source_id, status_id, status_group_id, grand_total, ordered_at, created_at, "
@@ -71,6 +81,8 @@ COLUMNS = ("id, source_id, status_id, status_group_id, grand_total, ordered_at, 
            "total_discount, discount_amount, discount_percent, discount_data")
 LINE_COLUMNS = ("id, order_id, product_id, name, quantity, price_sold, price, total_discount, "
                 "discount_percent, discount_amount, loyalty_discount, individual_discount")
+EXPENSE_COLUMNS = ("id, order_id, expense_type_id, amount, description, status, payment_date, "
+                   "created_at")
 
 SHADOW_DDL = tuple(f"CREATE TABLE IF NOT EXISTS {shadow} (LIKE {live} INCLUDING ALL)"
                    for shadow, live in SHADOWS.items())
@@ -80,6 +92,8 @@ SHADOW_GRANTS = (
     # A line's id is positional: an order's lines are deleted and laid down
     # again, never upserted.
     f"GRANT SELECT, INSERT, UPDATE, DELETE ON {SHADOW_LINES} TO {WORKER}",
+    # What KeyCRM no longer lists under an order is deleted (O2 (a)).
+    f"GRANT SELECT, INSERT, UPDATE, DELETE ON {SHADOW_EXPENSES} TO {WORKER}",
 )
 
 SEEDED_AT = "2001-01-01 00:00:00+00"
@@ -108,6 +122,14 @@ SEEDED_LINES = [
     (2000, 2, None, "Old C", 1, Decimal("50.00")) + (None,) * 6,
     (900000, 900, 1, "Kept", 1, Decimal("10.00")) + (None,) * 6,
 ]
+SEEDED_EXPENSES = [
+    (9001, 1, 1, Decimal("70.00"), "Доставка", "paid", _at("2026-01-01T12:00:00+00:00"),
+     _at("2026-01-01T11:00:00+00:00")),
+    (9002, 1, 2, Decimal("15.50"), None, None, None, None),
+    (9003, 2, 1, Decimal("40.00"), "Комісія", None, None, None),
+    (9004, 2, 3, Decimal("5.00"), None, None, None, None),
+    (9900, 900, 1, Decimal("10.00"), "kept, no longer served", None, None, None),
+]
 
 
 def _text(payloads: Any) -> str:
@@ -119,6 +141,18 @@ def _line(n: int, **changes: Any) -> Dict[str, Any]:
             "offer": {"product_id": n, "sku": f"SKU-{n}"}}
     line.update(changes)
     return line
+
+
+def _cost(eid: Any, amount: Any = 1, **fields: Any) -> Dict[str, Any]:
+    cost = {"id": eid, "amount": amount}
+    cost.update(fields)
+    return cost
+
+
+# Order 1's two expenses as KeyCRM lists them, in their state.
+STORED_9001 = _cost(9001, 70, expense_type_id=1, description="Доставка", status="paid",
+                    payment_date="2026-01-01T15:00:00+03:00", created_at="2026-01-01T11:00:00Z")
+STORED_9002 = _cost(9002, 15.5, expense_type_id=2)
 
 
 def _order(oid: Any, **changes: Any) -> Dict[str, Any]:
@@ -154,7 +188,7 @@ def _shop() -> List[Dict[str, Any]]:
     return orders
 
 
-WRITES, GAP = "writes", "gap"
+WRITES, GAP, RAISES = "writes", "gap", "raises"
 PLAIN, FORCED, REFRESH = (), ("--force-update",), ("--force-update", "--skip-products")
 BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
     ("the production shape", _text(_shop()), PLAIN, WRITES),
@@ -230,6 +264,59 @@ BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
      _text([_order(83, discount_data={"a": 27595006953357.3125,
                                       "b": [1767992716437333.25, -152485417165623.625]})]),
      PLAIN, WRITES),
+    ("expenses: the new written, those in their state left, their cents compared",
+     _text([_order(1, updated_at="2026-01-02T00:00:00Z",
+                   expenses=[dict(STORED_9001, amount=70.004), STORED_9002,
+                             _cost(9101, "120.00", expense_type_id=4, description="Пакування",
+                                   status="new", payment_date="2026-02-01 10:00:00+04:00")]),
+            _order(61, expenses=[_cost(9102, 0.5), {"id": 9103}])]), PLAIN, WRITES),
+    ("expenses KeyCRM no longer lists are deleted, all for an empty list, none without the key",
+     _text([_order(1, expenses=[STORED_9001]), _order(2, expenses=[]), _order(3)]),
+     PLAIN, WRITES),
+    ("an expense any payload lists is never deleted: one moved is rewritten under its order",
+     _text([_order(1, expenses=[]), _order(2, expenses=[STORED_9002])]), PLAIN, WRITES),
+    ("a refused header writes its expenses and deletes none, an undated payload does both",
+     _text([_order(1, grand_total=1e10, expenses=[_cost(9105, 3)]),
+            _order(2, ordered_at=None, expenses=[_cost(9003, 41)]),
+            _order(3, products=None, expenses=[_cost(9106)])]), PLAIN, WRITES),
+    ("expenses Postgres would refuse are skipped, the rest written",
+     _text([_order(62, expenses=[
+         {"amount": 1}, _cost(None), _cost("9201"), _cost(9202.5), _cost(9203, None),
+         _cost(9204, True), _cost(9205, "abc"), _cost(9206, 1e10), _cost(9207, "9999999999.995"),
+         _cost(9208, description=5), _cost(9209, status="a\x00b"),
+         _cost(9210, expense_type_id=2 ** 31), _cost(2 ** 31), _cost(9211, [1, 2, 3]),
+         _cost(9212, "NaN"), _cost(9213, expense_type_id="1"),
+         _cost(9214, 9999999999.99, description="the largest")])]), PLAIN, WRITES),
+    ("one expense per id, the last given: 5 and 5.0 are one key, and so are true and 1",
+     _text([_order(63, expenses=[_cost(9301), _cost(9302, 2), _cost(9301.0, 3)]),
+            _order(64, expenses=[_cost(9302, 4), _cost(9303, 5), _cost(True, 6), _cost(1, 7)])]),
+     PLAIN, WRITES),
+    ("an expense's money: its binary value, half away from zero",
+     _text([_order(65, expenses=[_cost(9401, 2.675), _cost(9402, "2.675"), _cost(9403, 0.125),
+                                 _cost(9404, -0.125), _cost(9405, " 1_0 "), _cost(9406, "1e-50"),
+                                 _cost(9407, 1.005), _cost(9408, -0.0)])]), PLAIN, WRITES),
+    ("expense timestamps: offsets, numbers and what nobody reads",
+     _text([_order(66, expenses=[
+         _cost(9501, payment_date="2026-02-01T10:00:00.123456789+05:30",
+               created_at="20260201T100000Z"),
+         _cost(9502, payment_date="soon", created_at=True),
+         _cost(9503, payment_date=[1], created_at={"a": 1}),
+         _cost(9504, payment_date=2026.5, created_at=""),
+         _cost(9505, payment_date="2026-02-30T00:00:00Z", created_at=False)])]), PLAIN, WRITES),
+    ("an expense instant past year 9999 is written order by order; one under no order is left",
+     _text([_order(67, expenses=[_cost(9601)]),
+            _order(68, expenses=[_cost(9602, payment_date="9999-12-31T23:00:00-02:00")]),
+            _order(69, expenses=[_cost(9603)]),
+            _order(70, ordered_at=None,
+                   expenses=[_cost(9604, created_at="0001-01-01T00:00:00+01:00")])]),
+     PLAIN, WRITES),
+    ("the 05:15 refresh writes expenses, an order it defers included",
+     _text([_order(1, updated_at="2026-01-02T00:00:00Z", status_id=19, products=[],
+                   expenses=[dict(STORED_9001, amount=71)]),
+            _order(50, expenses=[_cost(9701)])]), REFRESH, WRITES),
+    ("orders and expenses in their state write nothing",
+     _text([_order(1, updated_at="2026-01-01T10:00:00+00:00",
+                   expenses=[STORED_9001, STORED_9002])]), PLAIN, WRITES),
     ("an empty batch writes nothing, the clocks included", "[]", PLAIN, WRITES),
     ("a batch of refusals writes nothing", _text([_order(60, source_id=None)]), PLAIN, WRITES),
     ("gap: a timestamp without an offset",
@@ -247,6 +334,22 @@ BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
     ("gap: NaN where nothing reads it",
      '[{"id": 74, "source_id": 4, "status_id": 1, "ordered_at": "2026-02-01T10:00:00Z", '
      '"extra": NaN}]', PLAIN, GAP),
+    ("gap: -0 as an expense id",
+     '[{"id": 91, "source_id": 4, "status_id": 1, "ordered_at": "2026-02-01T10:00:00Z", '
+     '"expenses": [{"id": -0, "amount": 1}]}]', PLAIN, GAP),
+    ("gap: an expense timestamp without an offset",
+     _text([_order(92, expenses=[_cost(9801, payment_date="2026-02-01T10:00:00")])]),
+     PLAIN, GAP),
+    ("gap: an amount in digits outside ASCII", _text([_order(93, expenses=[_cost(9802, "١٢")])]),
+     PLAIN, GAP),
+    ("gap: a listed expense id with an underscore",
+     _text([_order(94, expenses=[_cost("9_803")])]), PLAIN, GAP),
+    ("gap: a listing under an order id past int4, beside an order to write",
+     _text([_order(95), _order(2 ** 31, ordered_at=None, expenses=[])]), PLAIN, GAP),
+    ("raises: an expense id that is a list", _text([_order(96, expenses=[_cost([1])])]),
+     PLAIN, RAISES),
+    ("raises: a listing under an order id past int4, and nothing else to write",
+     _text([_order(2 ** 31, ordered_at=None, expenses=[])]), PLAIN, RAISES),
 ]
 
 
@@ -255,11 +358,11 @@ async def _clean(pool) -> None:
 
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM app.order_versions")
-        for table in (LIVE_LINES, SHADOW_LINES, LIVE, SHADOW, "bronze.expenses"):
+        for table in (LIVE_LINES, SHADOW_LINES, LIVE, SHADOW, LIVE_EXPENSES, SHADOW_EXPENSES):
             await conn.execute(f"DELETE FROM {table}")
         await conn.execute(
             "DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
-            [LIVE, LIVE_LINES, "bronze.expenses", STATE, LINES_STATE])
+            [LIVE, LIVE_LINES, LIVE_EXPENSES, STATE, LINES_STATE, EXPENSES_STATE])
         await conn.execute(
             "DELETE FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
             [f"owner:{table}" for table in CHAIN_TABLES])
@@ -277,6 +380,11 @@ async def _seed(pool) -> None:
                 f"INSERT INTO {lines} ({LINE_COLUMNS}, mirrored_at) VALUES "
                 f"({', '.join(f'${i}' for i in range(1, 13))}, TIMESTAMPTZ '{SEEDED_AT}')",
                 SEEDED_LINES)
+        for costs in (LIVE_EXPENSES, SHADOW_EXPENSES):
+            await conn.executemany(
+                f"INSERT INTO {costs} ({EXPENSE_COLUMNS}, mirrored_at) VALUES "
+                f"({', '.join(f'${i}' for i in range(1, 9))}, TIMESTAMPTZ '{SEEDED_AT}')",
+                SEEDED_EXPENSES)
 
 
 @pytest_asyncio.fixture
@@ -303,7 +411,7 @@ async def _python(path, flags: Tuple[str, ...]) -> Dict[str, Any]:
 
     try:
         payloads = json.loads(path.read_text(encoding="utf-8"))
-        result, _ = await pg_orders_write.upsert_orders_with_expenses(
+        result, expenses = await pg_orders_write.upsert_orders_with_expenses(
             payloads, force_update="--force-update" in flags,
             skip_products="--skip-products" in flags)
     except Exception as exc:  # the order step's failure
@@ -312,7 +420,8 @@ async def _python(path, flags: Tuple[str, ...]) -> Dict[str, Any]:
             "skipped_unchanged": result.skipped_unchanged,
             "deferred_to_full_sync": result.deferred_to_full_sync, "failed": result.failed,
             "unparseable": result.unparseable,
-            "refused": sorted(oid for oid, _ in result.refused)}
+            "refused": sorted(oid for oid, _ in result.refused),
+            "expenses": expenses, "expenses_deleted": result.expenses_deleted}
 
 
 def _rust(path, flags: Tuple[str, ...] = ()) -> Tuple[Dict[str, Any], int, str]:
@@ -335,6 +444,11 @@ async def _rows(pool, table: str, columns: str) -> List[Tuple[Any, ...]]:
     columns = columns.replace("discount_data", "discount_data::text")
     async with pool.acquire() as conn:
         return [tuple(r) for r in await conn.fetch(f"SELECT {columns} FROM {table} ORDER BY id")]
+
+
+async def _tables(pool, headers: str, lines: str, costs: str) -> Tuple[List[Any], ...]:
+    return (await _rows(pool, headers, COLUMNS), await _rows(pool, lines, LINE_COLUMNS),
+            await _rows(pool, costs, EXPENSE_COLUMNS))
 
 
 async def _touched(pool, table: str) -> Tuple[List[int], int]:
@@ -361,18 +475,18 @@ async def test_python_and_rust_write_the_same_orders(stores, tmp_path, label, te
                                                      expected):
     pool = stores
     await _seed(pool)
-    seeded = (await _rows(pool, SHADOW, COLUMNS), await _rows(pool, SHADOW_LINES, LINE_COLUMNS))
+    seeded = await _tables(pool, SHADOW, SHADOW_LINES, SHADOW_EXPENSES)
     path = tmp_path / "payloads.json"
     path.write_text(text, encoding="utf-8")
 
     python = await _python(path, flags)
     rust, code, stderr = _rust(path, flags)
-    live = (await _rows(pool, LIVE, COLUMNS), await _rows(pool, LIVE_LINES, LINE_COLUMNS))
-    shadow = (await _rows(pool, SHADOW, COLUMNS),
-              await _rows(pool, SHADOW_LINES, LINE_COLUMNS))
+    live = await _tables(pool, LIVE, LIVE_LINES, LIVE_EXPENSES)
+    shadow = await _tables(pool, SHADOW, SHADOW_LINES, SHADOW_EXPENSES)
 
-    if expected == GAP:
-        assert "error" not in python, python
+    if expected in (GAP, RAISES):
+        # A gap is a batch Python writes; the other one its write raises on.
+        assert ("error" in python) == (expected == RAISES), python
         assert ERROR in rust and code == 1, (rust, stderr[-2000:])
         assert shadow == seeded, f"{label}: a refused batch wrote the shadows"
         assert (await _state(pool, STATE))[:2] == (1, True), label
@@ -383,11 +497,14 @@ async def test_python_and_rust_write_the_same_orders(stores, tmp_path, label, te
     assert rust == python, f"{label}: the counts differ"
     assert shadow[0] == live[0], f"{label}: the headers differ"
     assert shadow[1] == live[1], f"{label}: the lines differ"
-    for mine, theirs in ((SHADOW, LIVE), (SHADOW_LINES, LIVE_LINES)):
+    assert shadow[2] == live[2], f"{label}: the expenses differ"
+    for mine, theirs in ((SHADOW, LIVE), (SHADOW_LINES, LIVE_LINES),
+                         (SHADOW_EXPENSES, LIVE_EXPENSES)):
         assert await _touched(pool, mine) == await _touched(pool, theirs), (
             f"{label}: {mine} was written in other rows or other transactions")
     assert await _state(pool, STATE) == await _state(pool, LIVE), label
     assert await _state(pool, LINES_STATE) == await _state(pool, LIVE_LINES), label
+    assert await _state(pool, EXPENSES_STATE) == await _state(pool, LIVE_EXPENSES), label
 
 
 @pytest.mark.asyncio
@@ -406,6 +523,24 @@ async def test_money_is_the_shortest_text_rounded_half_away_from_zero(stores, tm
         totals = {row[0]: row[4] for row in await _rows(pool, table, COLUMNS)}
         prices = {row[0]: row[5] for row in await _rows(pool, lines, LINE_COLUMNS)}
         assert (totals[20], prices[20000]) == (Decimal("2.68"), Decimal("0.13")), table
+
+
+@pytest.mark.asyncio
+async def test_an_expense_is_stored_by_its_binary_value(stores, tmp_path):
+    """An expense's 2.675 is stored as 2.67 and its "2.675" as 2.68: Python
+    judges an amount by its shortest text, and asyncpg sends a float by its
+    binary value. An order's total of 2.675 beside them is 2.68."""
+    pool = stores
+    await _seed(pool)
+    path = tmp_path / "payloads.json"
+    path.write_text(_text([_order(20, grand_total=2.675,
+                                  expenses=[_cost(9401, 2.675), _cost(9402, "2.675")])]),
+                    encoding="utf-8")
+    assert (await _python(path, PLAIN))["expenses"] == 2
+    assert _rust(path)[0]["expenses"] == 2
+    for table in (LIVE_EXPENSES, SHADOW_EXPENSES):
+        amounts = {row[0]: row[3] for row in await _rows(pool, table, EXPENSE_COLUMNS)}
+        assert (amounts[9401], amounts[9402]) == (Decimal("2.67"), Decimal("2.68")), table
 
 
 @pytest.mark.asyncio
@@ -434,10 +569,11 @@ async def test_the_worker_writes_the_shadows_and_cannot_touch_the_orders(stores)
         can = {
             (table, privilege): await conn.fetchval(
                 "SELECT has_table_privilege($1, $2, $3)", WORKER, table, privilege)
-            for table in (LIVE, LIVE_LINES, SHADOW, SHADOW_LINES)
+            for table in (LIVE, LIVE_LINES, LIVE_EXPENSES, SHADOW, SHADOW_LINES, SHADOW_EXPENSES)
             for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
         }
     assert {key for key, granted in can.items() if granted} == {
         (SHADOW, "SELECT"), (SHADOW, "INSERT"), (SHADOW, "UPDATE"),
         (SHADOW_LINES, "SELECT"), (SHADOW_LINES, "INSERT"), (SHADOW_LINES, "UPDATE"),
-        (SHADOW_LINES, "DELETE")}
+        (SHADOW_LINES, "DELETE"), (SHADOW_EXPENSES, "SELECT"), (SHADOW_EXPENSES, "INSERT"),
+        (SHADOW_EXPENSES, "UPDATE"), (SHADOW_EXPENSES, "DELETE")}

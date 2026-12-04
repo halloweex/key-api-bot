@@ -37,9 +37,10 @@
 //! `upsert_stocks` and the movements they imply, `{"stocks": n}` or
 //! `{"stocks_error": …}`.
 //! `orders` opens chain 3 (`ks_worker::landing::orders`): a page of orders as
-//! the sync hands it to `upsert_orders_with_expenses`, headers and lines into
-//! the shadows beside chain 3's two order tables, with that function's two
-//! flags; its answer carries `UpsertResult`'s counts, `{"orders": n, …}`, or
+//! the sync hands it to `upsert_orders_with_expenses`, headers, lines and
+//! expenses into the shadows beside chain 3's three tables, with that
+//! function's two flags; its answer carries `UpsertResult`'s counts and the
+//! expenses', `{"orders": n, …, "expenses": n, "expenses_deleted": n}`, or
 //! `{"orders_error": …}`.
 //! `buyers` is chain 4's (`ks_worker::landing::buyers`): the buyers the
 //! buyers step fetches by id and hands to `upsert_buyers`, into the shadows

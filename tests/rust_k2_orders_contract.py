@@ -1,8 +1,8 @@
 """The contract the Rust order load (rust/crates/ks-worker) is held to.
 
-The plan's К2 (revision 4): chain 3's order headers and their line items
-ported to Rust and written beside `bronze.orders` and
-`bronze.order_products` before they ever write them. What the load does that
+The plan's К2 (revision 4): chain 3's order headers, their line items and
+their expenses ported to Rust and written beside `bronze.orders`,
+`bronze.order_products` and `bronze.expenses` before they ever write them. What the load does that
 is a text or a rule is exported here, from the Python modules that own it,
 into `rust/contract/orders.json`:
 
@@ -12,9 +12,14 @@ into `rust/contract/orders.json`:
   in order, for the minute sync and for the 05:15 refresh: the decider's
   read, the header upsert, the lines' delete and insert and the two
   watermarks, which the port sends into its shadows, and the rest, which it
-  leaves to the switch;
+  leaves to the switch; and, for a batch whose expenses moved, the
+  expenses' read, delete, upsert and watermark, with the capture of what
+  was deleted, which it leaves to the switch too;
 * what `core.landing_rows.landed_orders` makes of every payload below, and
-  the column `order_refusal` and `product_refusal` refuse it on;
+  the column `order_refusal` and `product_refusal` refuse it on; what
+  `expense_row` makes of every expense below, the column `expense_refusal`
+  refuses it on and the cents it is compared in; `_keycrm_datetime`'s and
+  `listed_expense_ids`' answers;
 * CPython's own answers for the builtins the parse calls: `datetime.fromisoformat`,
   `int()`, `float()`, `core.landing_rows._discount` and `discount_data_json`.
 
@@ -37,6 +42,7 @@ import pathlib
 import re
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, patch
 
@@ -45,6 +51,7 @@ PATH = ROOT / "rust" / "contract" / "orders.json"
 
 # What the write does that is not a statement, named in its place.
 CLAIM = "<chain_latch.claim>"
+CAPTURE = "<analytics_captures.capture_in_transaction app.expense_deletions>"
 
 # A KeyCRM order as the list serves it, with every field the parse reads.
 ORDER: Dict[str, Any] = {
@@ -321,6 +328,129 @@ def _case(label: str, payload: Any, with_products: bool, gap: bool) -> Dict[str,
             "python": python}
 
 
+# An expense as an order serves it, with every field the parse reads.
+EXPENSE: Dict[str, Any] = {
+    "id": 9001, "amount": 70, "expense_type_id": 1, "description": "Доставка",
+    "status": "paid", "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z",
+}
+
+
+def _expense(**changes: Any) -> Dict[str, Any]:
+    entry = dict(EXPENSE)
+    for key, value in changes.items():
+        if value is _DROP:
+            entry.pop(key, None)
+        else:
+            entry[key] = value
+    return entry
+
+
+# `(label, order id, entry, gap)`: what `expense_row` makes of an entry under
+# the order that carried it, and what `expense_refusal` says of it.
+EXPENSE_ROW_CASES: List[Tuple[str, Any, Dict[str, Any], bool]] = [
+    ("an expense as the order serves it", 1001, EXPENSE, False),
+    ("the smallest expense", 1001, {"id": 1}, False),
+    ("no amount is 0", 1001, _expense(amount=_DROP), False),
+    ("a null amount is refused", 1001, _expense(amount=None), False),
+    ("no id is refused", 1001, _expense(id=_DROP), False),
+    ("no order is refused", None, EXPENSE, False),
+    ("a text order is refused", "1001", EXPENSE, False),
+    ("a float id is refused", 1001, _expense(id=9001.0), False),
+    ("true for an id is refused", 1001, _expense(id=True), False),
+    ("an id past int4", 1001, _expense(id=2 ** 31), False),
+    ("a type as text is refused", 1001, _expense(expense_type_id="1"), False),
+    ("no type", 1001, _expense(expense_type_id=None), False),
+    ("a description that is a number is refused", 1001, _expense(description=5), False),
+    ("a status with NUL is refused", 1001, _expense(status="a\x00b"), False),
+    ("an amount as text", 1001, _expense(amount="120.50"), False),
+    ("an amount as text with spaces and underscores", 1001, _expense(amount=" 1_000.5 "),
+     False),
+    ("a float with a half cent is its binary value", 1001, _expense(amount=2.675), False),
+    ("text with a half cent is its number", 1001, _expense(amount="2.675"), False),
+    ("a float on a cent's tie", 1001, _expense(amount=0.125), False),
+    ("a negative tie", 1001, _expense(amount=-0.125), False),
+    ("1.005 is 1.00", 1001, _expense(amount=1.005), False),
+    ("the largest amount", 1001, _expense(amount=9999999999.99), False),
+    ("an amount past the column", 1001, _expense(amount=1e10), False),
+    ("text that rounds past the column", 1001, _expense(amount="9999999999.995"), False),
+    ("a float that rounds past the column", 1001, _expense(amount=9999999999.995), False),
+    ("true for an amount is refused", 1001, _expense(amount=True), False),
+    ("a list for an amount is refused", 1001, _expense(amount=[1, 2, 3]), False),
+    ("text that is no number", 1001, _expense(amount="12,50"), False),
+    ("NaN as text", 1001, _expense(amount="NaN"), False),
+    ("sNaN as text", 1001, _expense(amount="sNaN"), False),
+    ("infinity as text", 1001, _expense(amount="-Infinity"), False),
+    ("a tiny amount", 1001, _expense(amount="1e-50"), False),
+    ("a huge exponent", 1001, _expense(amount="1e999999999"), False),
+    ("-0.0 as an amount", 1001, _expense(amount=-0.0), False),
+    ("timestamps nobody reads", 1001, _expense(payment_date="soon", created_at=True), False),
+    ("timestamps that are false", 1001, _expense(payment_date=False, created_at=""), False),
+    ("timestamps that are a list and a dict", 1001,
+     _expense(payment_date=[1], created_at={"a": 1}), False),
+    ("a Z in the middle", 1001, _expense(payment_date="2026-01-02TZ12:00"), False),
+    ("a timestamp in a basic form", 1001, _expense(payment_date="20260102T120000+0400"), False),
+    # What the port does not read.
+    ("-0 as an id", 1001, _expense(id=-0.0), True),
+    ("a timestamp with no offset", 1001, _expense(payment_date="2026-01-02T12:00:00"), True),
+    ("a timestamp that is an int is naive", 1001, _expense(created_at=20260102), True),
+    ("an amount in other digits", 1001, _expense(amount="١٢"), True),
+    ("an amount past 16 383 places", 1001, _expense(amount="1e-20000"), True),
+]
+
+# `_keycrm_datetime`'s values: a timestamp is the `str()` of a true value.
+KEYCRM_DATETIME_CASES: List[Any] = [
+    "2026-01-02T12:00:00+04:00", "2026-01-02 12:00:00Z", "20260102T120000Z", "2026-01-02",
+    "2026-01-02T12:00:00", "2026-01-02TZ12:00", "2026-01-02T12:00:00.123456789+05:30",
+    "2026-W01-1T10:00+00:00", "2026-02-30T00:00:00Z", "9999-12-31T23:00:00-02:00", "soon",
+    "", True, False, None, 0, 20260102, 202601021, 20260101112, 202601021123456,
+    2026010211234567, -20260102, 20260101112.5, 2026.5, 1e20, 2 ** 64, [1], [], {"a": 1}, {},
+]
+
+# `listed_expense_ids`' lists, and the ones whose ids the port does not read.
+LISTED_CASES: List[Any] = [
+    None, [], {}, "x", 5, {"id": 1},
+    [{"id": 1}, {"id": "2"}, {"id": 3.7}, {"id": True}, {"id": None}, {"id": [1]},
+     {"id": "abc"}, "x", 5, {"id": " 7 "}, {"id": 2 ** 40}, {"id": -0.0}, {}, {"id": "-8"},
+     {"id": 1e20}, {"id": "1.5"}, {"id": False}],
+]
+LISTED_GAPS: List[Any] = [[{"id": "1_0"}], [{"id": "٧"}]]
+
+
+def _expense_case(label: str, order_id: Any, entry: Dict[str, Any], gap: bool) -> Dict[str, Any]:
+    from core.landing_rows import expense_row
+    from core.pg_orders_write import _cents, expense_refusal
+
+    row = expense_row(order_id, entry)
+    why = expense_refusal(row)
+    return {
+        "label": label, "order_id": order_id, "entry": entry, "gap": gap,
+        "python": {
+            "row": {"id": row.id, "order_id": row.order_id,
+                    "expense_type_id": row.expense_type_id, "amount": row.amount,
+                    "description": row.description, "status": row.status,
+                    "payment_date": _stamp(row.payment_date),
+                    "created_at": _stamp(row.created_at)},
+            "refused": _column(why),
+            "cents": None if why else str(_cents(row.amount)),
+        },
+    }
+
+
+def _expense_answers() -> Dict[str, Any]:
+    from core.landing_rows import _keycrm_datetime
+    from core.pg_orders_write import listed_expense_ids
+
+    return {
+        "expense_row_cases": [_expense_case(*case) for case in EXPENSE_ROW_CASES],
+        "keycrm_datetime_cases": [{"value": v, "python": _stamp(_keycrm_datetime(v))}
+                                  for v in KEYCRM_DATETIME_CASES],
+        "listed_cases": [{"expenses": v, "python": sorted(str(i) for i in listed_expense_ids(v))}
+                         for v in LISTED_CASES],
+        "listed_gaps": LISTED_GAPS,
+    }
+
+
 # Expense lists: the one rule of theirs that refuses an order.
 EXPENSE_CASES: List[Any] = [
     None, [], {}, "", 0, False, [{"id": 1}], [{"id": 1}, "x"], [None], {"id": 1}, "x", 5,
@@ -434,16 +564,26 @@ def _builtins() -> Dict[str, Any]:
 
 # ─── The write ───────────────────────────────────────────────────────────────
 
-def _transaction(*, force_update: bool, skip_products: bool) -> List[str]:
+def _transaction(*, force_update: bool, skip_products: bool,
+                 expenses: bool = False) -> List[str]:
     """Every statement `upsert_orders_with_expenses` sends for one order and
     its lines, in order, through a pool that records them. For the refresh
     the order is stored, older, so that it is written. The latch is not
-    taken, and the claim is named rather than run."""
+    taken, and the claim is named rather than run.
+
+    With `expenses` the order is stored and newer, so it is skipped, and its
+    payload lists one expense that is new while a stored one it no longer
+    lists is deleted: every statement of the expenses' write, the capture of
+    what it deleted named rather than run."""
     from core import pg_orders_write as chain
 
     sent: List[str] = []
     stored = ([{"id": 1001, "updated_at": datetime(2000, 1, 1, tzinfo=timezone.utc)}]
               if skip_products else [])
+    if expenses:
+        stored = [{"id": 1001, "updated_at": datetime(2030, 1, 1, tzinfo=timezone.utc)}]
+    stale = {"id": 9002, "order_id": 1001, "expense_type_id": 1, "amount": Decimal("5.00"),
+             "description": None, "status": None, "payment_date": None, "created_at": None}
 
     class _Transaction:
         async def __aenter__(self):
@@ -465,7 +605,9 @@ def _transaction(*, force_update: bool, skip_products: bool) -> List[str]:
 
         async def fetch(self, sql, *args):
             sent.append(sql)
-            return stored if "updated_at FROM bronze.orders" in sql else []
+            if "updated_at FROM bronze.orders" in sql:
+                return stored
+            return [stale] if expenses and "bronze.expenses" in sql else []
 
         async def fetchval(self, sql, *args):
             sent.append(sql)
@@ -485,27 +627,43 @@ def _transaction(*, force_update: bool, skip_products: bool) -> List[str]:
     async def _claim(conn, tables, stamp):
         sent.append(CLAIM)
 
-    payload = _with(expenses=_DROP)
+    async def _capture(conn, table, sql, *args):
+        assert table == "app.expense_deletions", table
+        sent.append(CAPTURE)
+        return True
+
+    payload = ORDER if expenses else _with(expenses=_DROP)
     with patch.object(chain, "_pool", AsyncMock(return_value=_Pool())), \
             patch.object(chain, "_latch", return_value="stamp"), \
-            patch.object(chain.chain_latch, "claim", new=_claim):
+            patch.object(chain.chain_latch, "claim", new=_claim), \
+            patch("core.analytics_captures.capture_in_transaction", new=_capture):
         result, _ = asyncio.run(chain.upsert_orders_with_expenses(
             [payload], force_update=force_update, skip_products=skip_products))
-    assert result.changed_ids == [1001], (result, sent)
+    if expenses:
+        assert (result.changed_ids, result.expenses_deleted) == ([], 1), (result, sent)
+    else:
+        assert result.changed_ids == [1001], (result, sent)
     return sent
 
 
 def render() -> str:
     from core import pg_landing
+    from core import pg_orders_write as chain
     from core.landing_rows import (
-        LINE_DISCOUNT_NUMERICS, LINE_ITEM_ID_STRIDE, ORDER_COLUMNS, ORDER_DISCOUNT_NUMERICS,
-        ORDER_PRODUCT_COLUMNS,
+        EXPENSE_COLUMNS, LINE_DISCOUNT_NUMERICS, LINE_ITEM_ID_STRIDE, ORDER_COLUMNS,
+        ORDER_DISCOUNT_NUMERICS, ORDER_PRODUCT_COLUMNS,
     )
     from core.models import OrderProduct
     from core.pg_orders_write import _MONEY
 
     transaction = _transaction(force_update=False, skip_products=False)
     refresh = _transaction(force_update=True, skip_products=True)
+    with_expenses = _transaction(force_update=False, skip_products=False, expenses=True)
+    expenses_upsert = pg_landing._statement("bronze.expenses", EXPENSE_COLUMNS)
+    expenses_stored = chain._EXPENSES_STORED_SQL.format(cols=", ".join(EXPENSE_COLUMNS))
+    for statement in (expenses_upsert, expenses_stored, expenses_stored + " FOR UPDATE",
+                      chain._EXPENSES_DELETE_SQL, CAPTURE):
+        assert statement in with_expenses, (statement, with_expenses)
     upserts = [s for s in transaction if s == pg_landing._ORDER_UPSERT]
     inserts = [s for s in transaction if s == pg_landing._ORDER_PRODUCT_INSERT]
     stamps = [s for s in transaction if s == pg_landing.WATERMARK_OK_SQL]
@@ -526,9 +684,15 @@ def render() -> str:
         "watermark_sql": pg_landing.WATERMARK_OK_SQL,
         "transaction": transaction,
         "transaction_refresh": refresh,
+        "expense_columns": list(EXPENSE_COLUMNS),
+        "expenses_upsert_sql": expenses_upsert,
+        "expenses_stored_sql": expenses_stored,
+        "expenses_delete_sql": chain._EXPENSES_DELETE_SQL,
+        "transaction_expenses": with_expenses,
         "parse_cases": [_case(*case) for case in CASES],
         "expense_cases": [{"expenses": e, "python": _expenses_raise(_with(expenses=e))}
                           for e in EXPENSE_CASES],
+        **_expense_answers(),
         **_builtins(),
     }
     return json.dumps(contract, ensure_ascii=False, indent=1) + "\n"

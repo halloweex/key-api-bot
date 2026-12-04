@@ -1,24 +1,25 @@
 //! Chain 3's orders in Rust (the plan, revision 4, К2): the order headers
-//! KeyCRM serves, `bronze.orders`, and their line items,
-//! `bronze.order_products`. A batch is parsed as
-//! `core.landing_rows.landed_orders` parses it, judged as
-//! `core.pg_orders_write` judges it, decided as `decide` decides it, and
+//! KeyCRM serves, `bronze.orders`, their line items,
+//! `bronze.order_products`, and the expenses they carry, `bronze.expenses`.
+//! A batch is parsed as `core.landing_rows.landed_orders` parses it, judged
+//! as `core.pg_orders_write` judges it, decided as `decide` decides it, and
 //! written as `pg_landing._write_order_rows` writes it: into the shadows
-//! beside the live tables, [`SHADOW_TABLE`] and [`SHADOW_LINES`]. The live
-//! tables stay Python's. Nothing here writes them, and only the contract
-//! test names them.
+//! beside the live tables, [`SHADOW_TABLE`], [`SHADOW_LINES`] and
+//! [`SHADOW_EXPENSES`]. The live tables stay Python's. Nothing here writes
+//! them, and only the contract test names them.
 //!
-//! THE HEADERS AND THEIR LINES ARE ONE UNIT
+//! THE HEADERS, THEIR LINES AND THEIR EXPENSES ARE ONE UNIT
 //!
 //! As in Python (DN-22a): a line Postgres would refuse refuses its order,
 //! and an order's lines are replaced in the transaction that writes its
 //! header. A line's id is `order_id * 1000 + position`, so the lines are
 //! deleted and laid down again, never upserted, and the shadow of the lines
 //! is the first К2 shadow this worker deletes from. The order-level
-//! expenses, `bronze.expenses`, are the next step: their write is a rule
-//! set of its own. What this port takes from them is the one rule that
-//! refuses an order: an `expenses` that is true and not a list of objects
-//! raises in the parse.
+//! expenses land in the same transactions, by rules of their own
+//! ([`expenses`]): an `expenses` that is true and not a list of objects
+//! raises in the parse and refuses its order, an expense is written when it
+//! is new or has moved, and what KeyCRM no longer lists under an order is
+//! deleted (owner decision O2 (a)).
 //!
 //! WHAT PYTHON DOES, AND THIS DOES
 //!
@@ -43,10 +44,12 @@
 //! - **The write.** The header upsert keeps a stored `manager_comment`
 //!   where the payload has none. Money is the float's shortest text, as
 //!   `pg_landing._numeric` sends it, rounded half away from zero to the
-//!   cent here rather than by Postgres: 2.675 is stored as 2.68. The two
-//!   state rows are stamped as Python stamps its two watermarks: the
+//!   cent here rather than by Postgres: 2.675 is stored as 2.68. The three
+//!   state rows are stamped as Python stamps its three watermarks: the
 //!   headers' with the orders written, the lines' only when lines are
-//!   replaced, with the lines handed over before one per id is kept.
+//!   replaced, with the lines handed over before one per id is kept, and
+//!   the expenses' with the expenses written whenever one is written or
+//!   deleted.
 //! - **What Postgres refuses.** Python retries a batch Postgres refuses
 //!   with a value error order by order, each in a transaction of its own,
 //!   and refuses the orders that fail alone. So does this. Every row it
@@ -77,17 +80,22 @@
 //! id either is refused, though where two such ids collide in a float and
 //! not in Python, the count of refused orders differs.
 //!
+//! The expenses' own gaps, and the one batch Python's write raises on that
+//! this port refuses too ([`Refused::Raises`]), are [`expenses`]'.
+//!
 //! LEFT TO THE SWITCH
 //!
 //! Python's transaction also claims the chain's owner rows, archives a
-//! version of every header that moved (`app.order_versions`) and raises the
-//! derivation signal, which Silver needs; before it, it reads whether the
-//! batch would write anything, so that an idle tick takes no latch. All of
-//! these belong to the live write; the contract test names each.
+//! version of every header that moved (`app.order_versions`), keeps the
+//! expenses it deletes (`app.expense_deletions`) and raises the derivation
+//! signal, which Silver needs; before it, it reads whether the batch would
+//! write anything, so that an idle tick takes no latch. All of these belong
+//! to the live write; the contract test names each.
 
+pub mod expenses;
 pub mod py;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -101,6 +109,7 @@ use sqlx::PgPool;
 
 use super::{got, truthy};
 use crate::py::{PyDateTime, fromisoformat};
+use expenses::{Expense, ExpenseRow};
 use py::{Dec, Int, Raise};
 
 /// The live tables, Python's (chain 3). Named for the contract test alone.
@@ -113,6 +122,22 @@ pub const SHADOW_LINES: &str = "bronze.order_products_rust";
 /// is counted too, and the lines'.
 pub const SHADOW_STATE: &str = "rust_shadow.bronze.orders";
 pub const SHADOW_LINES_STATE: &str = "rust_shadow.bronze.order_products";
+/// The order expenses: Python's table, its shadow, which [`expenses`] judges
+/// and the orders' transactions write, and the shadow's state row.
+pub const LIVE_EXPENSES: &str = "bronze.expenses";
+pub const SHADOW_EXPENSES: &str = "bronze.expenses_rust";
+pub const SHADOW_EXPENSES_STATE: &str = "rust_shadow.bronze.expenses";
+/// `core.landing_rows.EXPENSE_COLUMNS`.
+pub const EXPENSE_COLUMNS: [&str; 8] = [
+    "id",
+    "order_id",
+    "expense_type_id",
+    "amount",
+    "description",
+    "status",
+    "payment_date",
+    "created_at",
+];
 /// `core.landing_rows.ORDER_COLUMNS` and `ORDER_PRODUCT_COLUMNS`.
 pub const COLUMNS: [&str; 17] = [
     "id",
@@ -200,6 +225,34 @@ impl fmt::Display for Gap {
     }
 }
 
+/// Why [`plan`] refuses a batch whole: nothing is written, and the failure
+/// is counted on [`SHADOW_STATE`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A value this port does not read; Python writes the batch.
+    Gap(Gap),
+    /// A value Python's write raises on too, before it writes anything.
+    Raises { index: usize, why: &'static str },
+}
+
+impl From<Gap> for Refused {
+    fn from(gap: Gap) -> Refused {
+        Refused::Gap(gap)
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::Gap(gap) => gap.fmt(f),
+            Refused::Raises { index, why } => write!(
+                f,
+                "order payload {index}: {why}: Python's write raises there too (the batch is refused)"
+            ),
+        }
+    }
+}
+
 /// How a payload's reading ends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parse {
@@ -268,6 +321,10 @@ pub enum Field {
     Name,
     Quantity,
     PriceSold,
+    ExpenseTypeId,
+    Amount,
+    Description,
+    Status,
 }
 
 impl Field {
@@ -288,6 +345,10 @@ impl Field {
             Field::Name => "name",
             Field::Quantity => "quantity",
             Field::PriceSold => "price_sold",
+            Field::ExpenseTypeId => "expense_type_id",
+            Field::Amount => "amount",
+            Field::Description => "description",
+            Field::Status => "status",
         }
     }
 }
@@ -303,6 +364,8 @@ pub enum Reason {
     Nul,
     NotFinite,
     TooLarge,
+    /// Not a number: a boolean, a list, an object, or text that spells none.
+    NotANumber,
 }
 
 /// What a judgement says: the column and why, or a gap.
@@ -324,6 +387,7 @@ impl Judged {
                     Reason::Nul => "carries a NUL byte",
                     Reason::NotFinite => "is not a finite number",
                     Reason::TooLarge => "does not fit NUMERIC(12,2)",
+                    Reason::NotANumber => "is not a number",
                 };
                 format!("{} {reason}", field.name())
             }
@@ -828,6 +892,15 @@ pub struct Plan {
     pub unparsed: BTreeSet<Int>,
     /// Payloads refused with no id an integer can be made of.
     pub unidentified: usize,
+    /// The expenses to decide on, one per id, each one the judgement lets
+    /// through: Python's `kept_expenses`.
+    pub expenses: Vec<ExpenseRow>,
+    /// The orders whose payload lists their expenses and which nothing
+    /// refused: what their list no longer names is deleted.
+    pub listed: BTreeSet<i32>,
+    /// Every expense id any payload of the batch lists, its order refused
+    /// or not, within int4, where every stored id lies.
+    pub all_listed: BTreeSet<i32>,
 }
 
 fn gap_at(index: usize, why: &'static str) -> Gap {
@@ -842,8 +915,9 @@ fn key_of(value: &Value, index: usize) -> Result<Option<Int>, Gap> {
     })
 }
 
-/// The batch as Python handles it, up to its transaction. `Err` is a gap.
-pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Gap> {
+/// The batch as Python handles it, up to its transaction. `Err` refuses
+/// the batch.
+pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Refused> {
     let mut plan = Plan::default();
     // `landed_orders`: every payload on its own.
     let mut landed: Vec<(usize, Header)> = Vec::new();
@@ -889,16 +963,31 @@ pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Gap> {
             Some(_) => {}
         }
     }
-    // An expense list the parse cannot read refuses its order.
+    // An expense list the parse cannot read refuses its order. The rest is
+    // read, beside what each payload lists, every payload's ids counted.
+    let mut listing: BTreeMap<Int, usize> = BTreeMap::new();
+    let mut read: Vec<(usize, Expense)> = Vec::new();
     for (index, payload) in payloads.iter().enumerate() {
         let Value::Object(fields) = payload else {
             continue;
         };
+        let carried = fields.get("expenses");
+        for id in expenses::listed_ids(carried).map_err(|why| gap_at(index, why))? {
+            if let Some(id) = id.as_i64().and_then(|id| i32::try_from(id).ok()) {
+                plan.all_listed.insert(id);
+            }
+        }
         let key = key_of(&got(fields, "id", Value::Null), index)?;
         if key
             .as_ref()
             .is_some_and(|key| plan.refusals.contains_key(key))
         {
+            continue;
+        }
+        if let (Some(Value::Array(_)), Some(key)) = (carried, &key) {
+            listing.entry(key.clone()).or_insert(index);
+        }
+        if !carried.is_some_and(truthy) {
             continue;
         }
         if expenses_raise(payload) {
@@ -911,7 +1000,24 @@ pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Gap> {
                 }
                 None => plan.unidentified += 1,
             }
+            continue;
         }
+        read.extend(
+            expenses::rows(fields)
+                .into_iter()
+                .map(|expense| (index, expense)),
+        );
+    }
+    // The expenses of every order the parse did not refuse: one refused
+    // later, by its header or its lines, keeps them.
+    let mut parsed: Vec<(usize, Expense)> = Vec::new();
+    for (index, expense) in read {
+        if let Some(key) = key_of(&expense.order_id, index)?
+            && plan.refusals.contains_key(&key)
+        {
+            continue;
+        }
+        parsed.push((index, expense));
     }
     // Every copy's lines, by the order's id as an int.
     let mut by_order: HashMap<Int, Vec<&Line>> = HashMap::new();
@@ -934,7 +1040,7 @@ pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Gap> {
         });
         match judged {
             Ok(order) => plan.orders.push(order),
-            Err(Judged::Gap(why)) => return Err(gap_at(index, why)),
+            Err(Judged::Gap(why)) => return Err(gap_at(index, why).into()),
             Err(refused) => {
                 tracing::error!(
                     "orders: order {} not written to the shadow: {}",
@@ -944,6 +1050,31 @@ pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Gap> {
                 plan.refusals.insert(key, refused.text());
             }
         }
+    }
+    // One expense per id, the last one given, then judged.
+    let kept =
+        expenses::deduplicated(parsed).map_err(|(index, why)| Refused::Raises { index, why })?;
+    for (index, expense) in kept {
+        match expenses::judge(&expense) {
+            Ok(row) => plan.expenses.push(row),
+            Err(Judged::Gap(why)) => return Err(gap_at(index, why).into()),
+            Err(refused) => tracing::error!(
+                "orders: expense {} not written to the shadow: {}",
+                expense.id,
+                refused.text()
+            ),
+        }
+    }
+    // The listings acted on: their order refused nowhere.
+    for (key, index) in listing {
+        if plan.refusals.contains_key(&key) {
+            continue;
+        }
+        let id = key
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .ok_or_else(|| gap_at(index, "an expense listing under an order id outside int4"))?;
+        plan.listed.insert(id);
     }
     Ok(plan)
 }
@@ -1061,6 +1192,12 @@ static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABL
 static SHADOW_STORED: LazyLock<String> = LazyLock::new(|| stored_sql(SHADOW_TABLE));
 static SHADOW_LINES_DELETE: LazyLock<String> = LazyLock::new(|| lines_delete_sql(SHADOW_LINES));
 static SHADOW_LINES_INSERT: LazyLock<String> = LazyLock::new(|| lines_insert_sql(SHADOW_LINES));
+static SHADOW_EXPENSES_STORED: LazyLock<String> =
+    LazyLock::new(|| expenses::stored_sql(SHADOW_EXPENSES));
+static SHADOW_EXPENSES_DELETE: LazyLock<String> =
+    LazyLock::new(|| expenses::delete_sql(SHADOW_EXPENSES));
+static SHADOW_EXPENSES_UPSERT: LazyLock<String> =
+    LazyLock::new(|| expenses::upsert_sql(SHADOW_EXPENSES));
 
 /// The batch into the shadows. The answer carries `UpsertResult`'s counts:
 /// `{"orders": n, …}`, or `{"orders_error": why}` with the failure counted.
@@ -1113,132 +1250,331 @@ fn in_range(row: &OrderRow) -> bool {
         .all(|instant| (1..=9999).contains(&instant.year()))
 }
 
-/// One transaction of the batch: the decision under lock, then the rows
-/// and the stamps. `(written, skipped, deferred)`.
+/// Whether asyncpg's encoder takes an expense's instants: years 1..9999.
+fn expense_in_range(row: &ExpenseRow) -> bool {
+    [row.payment_date, row.created_at]
+        .into_iter()
+        .flatten()
+        .all(|instant| (1..=9999).contains(&instant.year()))
+}
+
+/// An expense as the shadow returns it.
+type StoredExpense = (
+    i32,
+    i32,
+    Option<i32>,
+    Decimal,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
+
+fn stored_expense(row: StoredExpense) -> ExpenseRow {
+    let (id, order_id, expense_type_id, amount, description, status, payment_date, created_at) =
+        row;
+    ExpenseRow {
+        id,
+        order_id,
+        expense_type_id,
+        amount,
+        description,
+        status,
+        payment_date: payment_date.map(|at| at.naive_utc()),
+        created_at: created_at.map(|at| at.naive_utc()),
+    }
+}
+
+/// An expense the delete returned: its id, order, type and amount.
+type Deleted = (i32, i32, Option<i32>, Decimal);
+
+/// What one transaction is given, by place in the [`Plan`]: orders,
+/// expenses, and the orders whose listing it acts on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Group {
+    orders: Vec<usize>,
+    expenses: Vec<usize>,
+    listed: BTreeSet<i32>,
+}
+
+impl Group {
+    /// The whole batch.
+    fn all(plan: &Plan) -> Group {
+        Group {
+            orders: (0..plan.orders.len()).collect(),
+            expenses: (0..plan.expenses.len()).collect(),
+            listed: plan.listed.clone(),
+        }
+    }
+
+    /// `_one_by_one`: each order with its own expenses and its own
+    /// listing, then the expenses and the listings of no order in the
+    /// batch, together.
+    fn one_by_one(plan: &Plan) -> VecDeque<Group> {
+        let mut by_order: Vec<Vec<usize>> = Vec::new();
+        let mut slot_of: HashMap<i32, usize> = HashMap::new();
+        for (i, expense) in plan.expenses.iter().enumerate() {
+            let slot = *slot_of.entry(expense.order_id).or_insert_with(|| {
+                by_order.push(Vec::new());
+                by_order.len() - 1
+            });
+            by_order[slot].push(i);
+        }
+        let mut groups: VecDeque<Group> = VecDeque::new();
+        let mut ids: HashSet<i32> = HashSet::new();
+        for (i, (row, _)) in plan.orders.iter().enumerate() {
+            ids.insert(row.id);
+            let expenses = slot_of
+                .get(&row.id)
+                .map(|&slot| std::mem::take(&mut by_order[slot]))
+                .unwrap_or_default();
+            let listed = plan
+                .listed
+                .iter()
+                .copied()
+                .filter(|id| *id == row.id)
+                .collect();
+            groups.push_back(Group {
+                orders: vec![i],
+                expenses,
+                listed,
+            });
+        }
+        let leftover: Vec<usize> = by_order.into_iter().flatten().collect();
+        let rest: BTreeSet<i32> = plan
+            .listed
+            .iter()
+            .copied()
+            .filter(|id| !ids.contains(id))
+            .collect();
+        if !leftover.is_empty() || !rest.is_empty() {
+            groups.push_back(Group {
+                orders: Vec::new(),
+                expenses: leftover,
+                listed: rest,
+            });
+        }
+        groups
+    }
+}
+
+/// What one transaction did.
+#[derive(Default)]
+struct Done {
+    written: Vec<i32>,
+    skipped: Vec<i32>,
+    deferred: usize,
+    /// The expenses it was given, in their state once it committed.
+    expenses: usize,
+    deleted: Vec<Deleted>,
+}
+
+/// One transaction of the batch: the decisions under lock, then the rows
+/// and the stamps.
 async fn write_group(
     pool: &PgPool,
     timeout: Duration,
-    orders: &[&(OrderRow, Vec<LineRow>)],
+    plan: &Plan,
+    group: &Group,
     mode: Mode,
-) -> Result<(Vec<i32>, Vec<i32>, usize), Failure> {
+) -> Result<Done, Failure> {
+    let orders: Vec<&(OrderRow, Vec<LineRow>)> =
+        group.orders.iter().map(|&i| &plan.orders[i]).collect();
+    let costs: Vec<&ExpenseRow> = group.expenses.iter().map(|&i| &plan.expenses[i]).collect();
     let mut tx = within(timeout, pool.begin()).await.map_err(failure)?;
+    // The orders' decision; `_stored_stamps` reads nothing for no ids.
     let mut ids: Vec<i32> = orders.iter().map(|(row, _)| row.id).collect();
     ids.sort_unstable();
     ids.dedup();
-    let held: Vec<(i32, Option<DateTime<Utc>>)> = within(
-        timeout,
-        sqlx::query_as(SHADOW_STORED.as_str())
-            .bind(&ids)
-            .fetch_all(&mut *tx),
-    )
-    .await
-    .map_err(failure)?;
-    let stored: HashMap<i32, Option<NaiveDateTime>> = held
-        .into_iter()
-        .map(|(id, at)| (id, at.map(|at| at.naive_utc())))
-        .collect();
+    let mut stored: HashMap<i32, Option<NaiveDateTime>> = HashMap::new();
+    if !ids.is_empty() {
+        let held: Vec<(i32, Option<DateTime<Utc>>)> = within(
+            timeout,
+            sqlx::query_as(SHADOW_STORED.as_str())
+                .bind(&ids)
+                .fetch_all(&mut *tx),
+        )
+        .await
+        .map_err(failure)?;
+        stored = held
+            .into_iter()
+            .map(|(id, at)| (id, at.map(|at| at.naive_utc())))
+            .collect();
+    }
     let rows: Vec<&OrderRow> = orders.iter().map(|(row, _)| row).collect();
     let (write, skipped, deferred) = decide(&rows, &stored, mode);
-    if write.is_empty() {
-        within(timeout, tx.commit()).await.map_err(failure)?;
-        return Ok((Vec::new(), skipped, deferred));
-    }
+    // The expenses' decision, read under lock too when the transaction has
+    // expenses or listings.
+    let (changed, stale) = if costs.is_empty() && group.listed.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let listed: Vec<i32> = group.listed.iter().copied().collect();
+        let mut expense_ids: Vec<i32> = costs.iter().map(|cost| cost.id).collect();
+        expense_ids.sort_unstable();
+        expense_ids.dedup();
+        let held: Vec<StoredExpense> = within(
+            timeout,
+            sqlx::query_as(SHADOW_EXPENSES_STORED.as_str())
+                .bind(&listed)
+                .bind(&expense_ids)
+                .fetch_all(&mut *tx),
+        )
+        .await
+        .map_err(failure)?;
+        let held: Vec<ExpenseRow> = held.into_iter().map(stored_expense).collect();
+        expenses::changes(&costs, &group.listed, &plan.all_listed, &held)
+    };
     if let Some(&bad) = write.iter().find(|&&i| !in_range(&orders[i].0)) {
         return Err(Failure::Data(format!(
             "order {}: a timestamp whose instant is outside years 1..9999",
             orders[bad].0.id
         )));
     }
-    for &i in &write {
-        let row = &orders[i].0;
+    if let Some(bad) = changed.iter().find(|cost| !expense_in_range(cost)) {
+        return Err(Failure::Data(format!(
+            "expense {}: a timestamp whose instant is outside years 1..9999",
+            bad.id
+        )));
+    }
+    // The expenses first, as Python writes them: the stale deleted, the
+    // rest written, and the state row stamped with what was written.
+    let mut deleted: Vec<Deleted> = Vec::new();
+    if !stale.is_empty() {
+        deleted = within(
+            timeout,
+            sqlx::query_as(SHADOW_EXPENSES_DELETE.as_str())
+                .bind(&stale)
+                .fetch_all(&mut *tx),
+        )
+        .await
+        .map_err(failure)?;
+    }
+    if !changed.is_empty() || !stale.is_empty() {
+        for cost in &changed {
+            within(
+                timeout,
+                sqlx::query(SHADOW_EXPENSES_UPSERT.as_str())
+                    .bind(cost.id)
+                    .bind(cost.order_id)
+                    .bind(cost.expense_type_id)
+                    .bind(cost.amount)
+                    .bind(&cost.description)
+                    .bind(&cost.status)
+                    .bind(utc(cost.payment_date))
+                    .bind(utc(cost.created_at))
+                    .execute(&mut *tx),
+            )
+            .await
+            .map_err(failure)?;
+        }
         within(
             timeout,
-            sqlx::query(SHADOW_UPSERT.as_str())
-                .bind(row.id)
-                .bind(row.source_id)
-                .bind(row.status_id)
-                .bind(row.status_group_id)
-                .bind(row.grand_total)
-                .bind(utc(row.ordered_at))
-                .bind(utc(row.created_at))
-                .bind(utc(row.updated_at))
-                .bind(row.buyer_id)
-                .bind(row.manager_id)
-                .bind(&row.manager_comment)
-                .bind(&row.promocode)
-                .bind(row.discounts[0])
-                .bind(row.discounts[1])
-                .bind(row.discounts[2])
-                .bind(row.discounts[3])
-                .bind(&row.discount_data)
+            sqlx::query(watermark::MARK_OK_SQL)
+                .bind(SHADOW_EXPENSES_STATE)
+                .bind(i64::try_from(changed.len()).unwrap_or(i64::MAX))
                 .execute(&mut *tx),
         )
         .await
         .map_err(failure)?;
     }
     let written: Vec<i32> = write.iter().map(|&i| orders[i].0.id).collect();
-    let mut handed = 0usize;
-    if !mode.skip_products {
-        within(
-            timeout,
-            sqlx::query(SHADOW_LINES_DELETE.as_str())
-                .bind(&written)
-                .execute(&mut *tx),
-        )
-        .await
-        .map_err(failure)?;
-        // One row per line id, the later one's, where the first stood.
-        let mut kept: Vec<&LineRow> = Vec::new();
-        let mut at: HashMap<i64, usize> = HashMap::new();
-        for line in write.iter().flat_map(|&i| &orders[i].1) {
-            handed += 1;
-            match at.get(&line.id) {
-                Some(&slot) => kept[slot] = line,
-                None => {
-                    at.insert(line.id, kept.len());
-                    kept.push(line);
-                }
-            }
-        }
-        for line in kept {
+    if !write.is_empty() {
+        for &i in &write {
+            let row = &orders[i].0;
             within(
                 timeout,
-                sqlx::query(SHADOW_LINES_INSERT.as_str())
-                    .bind(line.id)
-                    .bind(line.order_id)
-                    .bind(line.product_id)
-                    .bind(&line.name)
-                    .bind(line.quantity)
-                    .bind(line.price_sold)
-                    .bind(line.discounts[0])
-                    .bind(line.discounts[1])
-                    .bind(line.discounts[2])
-                    .bind(line.discounts[3])
-                    .bind(line.discounts[4])
-                    .bind(line.discounts[5])
+                sqlx::query(SHADOW_UPSERT.as_str())
+                    .bind(row.id)
+                    .bind(row.source_id)
+                    .bind(row.status_id)
+                    .bind(row.status_group_id)
+                    .bind(row.grand_total)
+                    .bind(utc(row.ordered_at))
+                    .bind(utc(row.created_at))
+                    .bind(utc(row.updated_at))
+                    .bind(row.buyer_id)
+                    .bind(row.manager_id)
+                    .bind(&row.manager_comment)
+                    .bind(&row.promocode)
+                    .bind(row.discounts[0])
+                    .bind(row.discounts[1])
+                    .bind(row.discounts[2])
+                    .bind(row.discounts[3])
+                    .bind(&row.discount_data)
+                    .execute(&mut *tx),
+            )
+            .await
+            .map_err(failure)?;
+        }
+        let mut handed = 0usize;
+        if !mode.skip_products {
+            within(
+                timeout,
+                sqlx::query(SHADOW_LINES_DELETE.as_str())
+                    .bind(&written)
+                    .execute(&mut *tx),
+            )
+            .await
+            .map_err(failure)?;
+            // One row per line id, the later one's, where the first stood.
+            let mut kept: Vec<&LineRow> = Vec::new();
+            let mut at: HashMap<i64, usize> = HashMap::new();
+            for line in write.iter().flat_map(|&i| &orders[i].1) {
+                handed += 1;
+                match at.get(&line.id) {
+                    Some(&slot) => kept[slot] = line,
+                    None => {
+                        at.insert(line.id, kept.len());
+                        kept.push(line);
+                    }
+                }
+            }
+            for line in kept {
+                within(
+                    timeout,
+                    sqlx::query(SHADOW_LINES_INSERT.as_str())
+                        .bind(line.id)
+                        .bind(line.order_id)
+                        .bind(line.product_id)
+                        .bind(&line.name)
+                        .bind(line.quantity)
+                        .bind(line.price_sold)
+                        .bind(line.discounts[0])
+                        .bind(line.discounts[1])
+                        .bind(line.discounts[2])
+                        .bind(line.discounts[3])
+                        .bind(line.discounts[4])
+                        .bind(line.discounts[5])
+                        .execute(&mut *tx),
+                )
+                .await
+                .map_err(failure)?;
+            }
+        }
+        let mut stamps = vec![(SHADOW_STATE, written.len())];
+        if !mode.skip_products {
+            stamps.push((SHADOW_LINES_STATE, handed));
+        }
+        for (state, rows) in stamps {
+            within(
+                timeout,
+                sqlx::query(watermark::MARK_OK_SQL)
+                    .bind(state)
+                    .bind(i64::try_from(rows).unwrap_or(i64::MAX))
                     .execute(&mut *tx),
             )
             .await
             .map_err(failure)?;
         }
     }
-    let mut stamps = vec![(SHADOW_STATE, written.len())];
-    if !mode.skip_products {
-        stamps.push((SHADOW_LINES_STATE, handed));
-    }
-    for (state, rows) in stamps {
-        within(
-            timeout,
-            sqlx::query(watermark::MARK_OK_SQL)
-                .bind(state)
-                .bind(i64::try_from(rows).unwrap_or(i64::MAX))
-                .execute(&mut *tx),
-        )
-        .await
-        .map_err(failure)?;
-    }
     within(timeout, tx.commit()).await.map_err(failure)?;
-    Ok((written, skipped, deferred))
+    Ok(Done {
+        written,
+        skipped,
+        deferred,
+        expenses: costs.len(),
+        deleted,
+    })
 }
 
 /// A Python int for the answer: a number when it fits, else its text.
@@ -1248,56 +1584,74 @@ fn int_json(key: &Int) -> Value {
 }
 
 /// The whole batch: the plan, then one transaction, or, after a value
-/// Postgres refuses, one transaction per order.
+/// Postgres refuses, one transaction per order and one for the rest.
 async fn write(
     pool: &PgPool,
     timeout: Duration,
     payloads: &[Value],
     mode: Mode,
 ) -> Result<Value, String> {
-    let mut plan = plan(payloads, mode).map_err(|gap| gap.to_string())?;
-    let (mut written, mut skipped, mut deferred) = (Vec::new(), Vec::new(), 0);
-    let all: Vec<usize> = (0..plan.orders.len()).collect();
-    let mut groups: VecDeque<Vec<usize>> = VecDeque::new();
-    if !all.is_empty() {
-        groups.push_back(all.clone());
+    let mut plan = plan(payloads, mode).map_err(|refused| refused.to_string())?;
+    let mut done = Done::default();
+    let mut groups: VecDeque<Group> = VecDeque::new();
+    if !(plan.orders.is_empty() && plan.expenses.is_empty() && plan.listed.is_empty()) {
+        groups.push_back(Group::all(&plan));
     }
     let mut one_by_one = false;
     while let Some(group) = groups.pop_front() {
-        let orders: Vec<&(OrderRow, Vec<LineRow>)> =
-            group.iter().map(|&i| &plan.orders[i]).collect();
-        match write_group(pool, timeout, &orders, mode).await {
-            Ok((w, s, d)) => {
-                written.extend(w);
-                skipped.extend(s);
-                deferred += d;
+        match write_group(pool, timeout, &plan, &group, mode).await {
+            Ok(one) => {
+                done.written.extend(one.written);
+                done.skipped.extend(one.skipped);
+                done.deferred += one.deferred;
+                done.expenses += one.expenses;
+                done.deleted.extend(one.deleted);
             }
             Err(Failure::Data(why)) if !one_by_one => {
                 tracing::warn!(
                     "orders: a batch of {} order(s) was refused ({why}); writing it order by order",
-                    all.len()
+                    plan.orders.len()
                 );
                 one_by_one = true;
-                groups = all.iter().map(|&i| vec![i]).collect();
+                groups = Group::one_by_one(&plan);
             }
-            Err(Failure::Data(why)) => {
-                let id = plan.orders[group[0]].0.id;
-                tracing::error!("orders: order {id} refused by Postgres: {why}");
-                plan.refusals
-                    .insert(Int::of_i128(i128::from(id)), POSTGRES_REFUSED.to_owned());
-            }
+            Err(Failure::Data(why)) => match group.orders.first() {
+                Some(&i) => {
+                    let id = plan.orders[i].0.id;
+                    tracing::error!("orders: order {id} refused by Postgres: {why}");
+                    plan.refusals
+                        .insert(Int::of_i128(i128::from(id)), POSTGRES_REFUSED.to_owned());
+                }
+                None => {
+                    let ids: Vec<i32> = group
+                        .expenses
+                        .iter()
+                        .map(|&i| plan.expenses[i].id)
+                        .collect();
+                    tracing::error!("orders: expense(s) {ids:?} refused by Postgres: {why}");
+                }
+            },
             Err(Failure::Other(error)) => return Err(error),
         }
     }
+    // Logged once the transactions that deleted them have committed.
+    for (id, order_id, _, amount) in &done.deleted {
+        tracing::info!(
+            "orders: expense {id} of order {order_id} deleted from the shadow, amount {amount}: \
+             KeyCRM no longer lists it"
+        );
+    }
     let failed = plan.refusals.len() + plan.unidentified;
     Ok(json!({
-        ANSWER_KEY: written.len() + skipped.len(),
-        "written": written,
-        "skipped_unchanged": skipped.len(),
-        "deferred_to_full_sync": deferred,
+        ANSWER_KEY: done.written.len() + done.skipped.len(),
+        "written": done.written,
+        "skipped_unchanged": done.skipped.len(),
+        "deferred_to_full_sync": done.deferred,
         "failed": failed,
         "unparseable": plan.unparsed.len() + plan.unidentified,
         "refused": plan.refusals.keys().map(int_json).collect::<Vec<_>>(),
+        "expenses": done.expenses,
+        "expenses_deleted": done.deleted.len(),
     }))
 }
 
@@ -1503,6 +1857,88 @@ mod tests {
         let ids: Vec<i32> = plan.orders.iter().map(|(row, _)| row.id).collect();
         assert_eq!(ids, [6]);
         assert_eq!(plan.unparsed.len(), 2);
+    }
+
+    #[test]
+    fn the_expenses_of_a_batch_are_pythons() {
+        let with = |mut payload: Value, expenses: Value| {
+            payload["expenses"] = expenses;
+            payload
+        };
+        let mut too_large = order(json!(5));
+        too_large["grand_total"] = json!(1e10);
+        let mut undated = order(json!(6));
+        undated["ordered_at"] = Value::Null;
+        let mut unparseable = order(json!(7));
+        unparseable["products"] = Value::Null;
+        let batch = plan(
+            &[
+                with(too_large, json!([{ "id": 51, "amount": 1 }])),
+                with(undated, json!([{ "id": 61, "amount": 2 }])),
+                with(unparseable, json!([{ "id": 71, "amount": 3 }])),
+                with(
+                    order(json!(8)),
+                    json!([{ "id": 81, "amount": "x" }, { "id": 82 }]),
+                ),
+                with(order(json!(9)), json!({})),
+                with(order(json!(10)), json!([])),
+            ],
+            Mode::default(),
+        )
+        .unwrap();
+        let ids: Vec<i32> = batch.expenses.iter().map(|row| row.id).collect();
+        assert_eq!(ids, [51, 61, 82], "a refused header keeps its expenses");
+        assert_eq!(batch.expenses[2].amount, Decimal::ZERO);
+        assert_eq!(batch.listed.iter().copied().collect::<Vec<_>>(), [6, 8, 10]);
+        assert_eq!(
+            batch.all_listed.iter().copied().collect::<Vec<_>>(),
+            [51, 61, 71, 81, 82]
+        );
+
+        let unhashable = with(order(json!(11)), json!([{ "id": [1], "amount": 1 }]));
+        assert!(matches!(
+            plan(&[order(json!(3)), unhashable], Mode::default()),
+            Err(Refused::Raises { index: 1, .. })
+        ));
+        let mut far = order(json!(2_147_483_648_i64));
+        far["ordered_at"] = Value::Null;
+        assert!(matches!(
+            plan(&[with(far, json!([]))], Mode::default()),
+            Err(Refused::Gap(_))
+        ));
+    }
+
+    #[test]
+    fn one_by_one_each_order_takes_its_own_expenses_and_listing() {
+        let with = |mut payload: Value, expenses: Value| {
+            payload["expenses"] = expenses;
+            payload
+        };
+        let mut undated = order(json!(6));
+        undated["ordered_at"] = Value::Null;
+        let plan = plan(
+            &[
+                with(order(json!(1)), json!([{ "id": 11, "amount": 1 }])),
+                with(undated, json!([{ "id": 61, "amount": 1 }])),
+                with(order(json!(2)), json!([{ "id": 21, "amount": 1 }])),
+                order(json!(3)),
+            ],
+            Mode::default(),
+        )
+        .unwrap();
+        let groups: Vec<(Vec<usize>, Vec<usize>, Vec<i32>)> = Group::one_by_one(&plan)
+            .into_iter()
+            .map(|g| (g.orders, g.expenses, g.listed.into_iter().collect()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (vec![0], vec![0], vec![1]),
+                (vec![1], vec![2], vec![2]),
+                (vec![2], vec![], vec![]),
+                (vec![], vec![1], vec![6]),
+            ]
+        );
     }
 
     #[test]

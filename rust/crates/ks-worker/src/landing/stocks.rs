@@ -285,19 +285,18 @@ fn integral(f: f64) -> Option<i128> {
 
 /// A dict key as Python hashes it: numbers equal across int and float.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Key {
+pub enum Key {
     None,
     Int(i128),
     Float(u64),
     Text(String),
 }
 
-/// `_stock_id`'s key, or `None` for an id no dict can hold.
-fn key_of(stock: &Value) -> Option<Key> {
-    let Value::Object(fields) = stock else {
-        return Some(Key::None);
-    };
-    match fields.get("id") {
+/// A value as a Python dict key, or `None` for one no dict can hold (a
+/// list, an object): what `_stock_id` keys a row by, and what
+/// `stored_expenses` keys an order expense by (`landing::orders::expenses`).
+pub fn dict_key(value: Option<&Value>) -> Option<Key> {
+    match value {
         None | Some(Value::Null) => Some(Key::None),
         Some(Value::String(text)) => Some(Key::Text(text.clone())),
         Some(Value::Array(_) | Value::Object(_)) => None,
@@ -306,6 +305,14 @@ fn key_of(stock: &Value) -> Option<Key> {
             Num::Float(f) => integral(f).map_or(Key::Float(f.to_bits()), Key::Int),
         }),
     }
+}
+
+/// `_stock_id`'s key, or `None` for an id no dict can hold.
+fn key_of(stock: &Value) -> Option<Key> {
+    let Value::Object(fields) = stock else {
+        return Some(Key::None);
+    };
+    dict_key(fields.get("id"))
 }
 
 /// `_deduplicated`: one row per key, the last one given, in the order of

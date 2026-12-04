@@ -5,8 +5,9 @@
 # tests/integration/test_rust_k2_*.py: chain 6a's expense-type dictionary,
 # chain 5's managers with their baseline classifications, chain 6's category
 # tree and products, chain 1's offers and stock levels with the movements
-# they imply, chain 3's order headers and their lines, and chain 4's buyers
-# with their contacts. The contracts' Python halves run beside them.
+# they imply, chain 3's order headers with their lines and expenses, and
+# chain 4's buyers with their contacts. The contracts' Python halves run
+# beside them.
 #
 #   rust/harness/k2.sh                          build, run, tear down
 #   KEEP=1 rust/harness/k2.sh                   leave the store running
