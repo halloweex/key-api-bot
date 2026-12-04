@@ -9,8 +9,8 @@
 //! gets. Chain 6's category tree ([`categories`]) is the third, and its
 //! products ([`products`]) the fourth. Chain 1's offers ([`offers`]) open
 //! the inventory chain, and its stock levels with the movements they imply
-//! ([`stocks`]) follow. Chain 3's order headers and their line items
-//! ([`orders`]) open the orders'. Chain 4's buyers ([`buyers`]), with their
+//! ([`stocks`]) follow. Chain 3's order headers, their line items and the
+//! expenses they carry ([`orders`]) open the orders'. Chain 4's buyers ([`buyers`]), with their
 //! phones and emails, read the payload through Python's own answers
 //! ([`crate::py`]). Each is
 //! proven against Python on the same payloads: a contract under `contract/`

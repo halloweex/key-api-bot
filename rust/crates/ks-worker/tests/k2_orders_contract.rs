@@ -6,30 +6,36 @@
 //! day the app parses, judges or writes the orders differently. Then this
 //! fails until the Rust side follows: the tables and their columns, the
 //! statements and every other step of Python's write, what every payload
-//! parses to and the column that refuses it, and CPython's own answers for
-//! the builtins the parse calls. The batch's rules and the write are the
+//! and every expense parses to and the column that refuses it, and
+//! CPython's own answers for the builtins the parse calls. The batch's rules and the write are the
 //! harness's to prove against a real Postgres
 //! (`tests/integration/test_rust_k2_orders.py`).
 
+use std::collections::BTreeSet;
+
 use ks_core::watermark;
 use ks_worker::landing::orders::{
-    self, COLUMNS, Header, LINE_COLUMNS, LINE_DISCOUNTS, LINE_ITEM_ID_STRIDE, LIVE_LINES,
-    LIVE_TABLE, Line, LineId, MONEY, ORDER_DISCOUNTS, Parse, UNKNOWN_NAME, py,
+    self, COLUMNS, EXPENSE_COLUMNS, Header, LINE_COLUMNS, LINE_DISCOUNTS, LINE_ITEM_ID_STRIDE,
+    LIVE_EXPENSES, LIVE_LINES, LIVE_TABLE, Line, LineId, MONEY, ORDER_DISCOUNTS, Parse,
+    UNKNOWN_NAME, expenses, py,
 };
 use ks_worker::py::{self as shared, PyDateTime};
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
 /// What Python's write sends besides the decider's read, the upsert, the
-/// lines' delete and insert and the watermarks, and the shadows leave to
-/// the switch (the module's docs): the statement timeout, the claim of the
-/// chain's owner rows, the version archive, and the derivation signal with
-/// the lock timeout it sets and puts back. The read before the latch is
-/// named apart, by its whole text. Anything else is a step the port neither
-/// takes nor names.
-const LEFT_TO_THE_SWITCH: [&str; 6] = [
+/// lines' delete and insert, the expenses' read, delete and upsert and the
+/// watermarks, and the shadows leave to the switch (the module's docs): the
+/// statement timeout, the claim of the chain's owner rows, the version
+/// archive, the capture of the expenses it deletes, and the derivation
+/// signal with the lock timeout it sets and puts back. The reads before the
+/// latch are named apart, by their whole text. Anything else is a step the
+/// port neither takes nor names.
+const LEFT_TO_THE_SWITCH: [&str; 7] = [
     "SET LOCAL statement_timeout = ",
     "<chain_latch.claim>",
     "app.order_versions",
+    "app.expense_deletions",
     "SELECT current_setting('lock_timeout')",
     "SELECT set_config('lock_timeout', $1, true)",
     "meta.derivation_signal",
@@ -103,6 +109,7 @@ fn the_tables_their_columns_and_numerics_are_pythons() {
     assert_eq!(contract["order_discounts"], numerics(&ORDER_DISCOUNTS));
     assert_eq!(contract["line_discounts"], numerics(&LINE_DISCOUNTS));
     assert_eq!(contract["money"], json!([MONEY.0, MONEY.1]));
+    assert_eq!(texts(&contract["expense_columns"]), EXPENSE_COLUMNS);
 }
 
 /// Where each of the port's statements stands in Python's write, and that
@@ -170,6 +177,168 @@ fn the_statements_are_pythons_and_the_rest_of_its_write_is_named() {
     assert_eq!(words(watermark::MARK_OK_SQL), words(stamp));
     the_ports_statements_in(&texts(&contract["transaction"]), stamp, true);
     the_ports_statements_in(&texts(&contract["transaction_refresh"]), stamp, false);
+}
+
+/// Where the expenses' statements stand in Python's write of a batch whose
+/// expenses moved, its order in its state, and that every other statement
+/// is named.
+fn the_expenses_statements_in(sent: &[&str], stamp: &str) {
+    let read = expenses::stored_sql(LIVE_EXPENSES);
+    let idle = read
+        .strip_suffix(" FOR UPDATE")
+        .expect("the locked read ends FOR UPDATE");
+    let delete = expenses::delete_sql(LIVE_EXPENSES);
+    let upsert = expenses::upsert_sql(LIVE_EXPENSES);
+    let orders_read = orders::stored_sql(LIVE_TABLE);
+    let orders_idle = orders_read
+        .strip_suffix(" FOR UPDATE")
+        .expect("the locked read ends FOR UPDATE");
+    let at = |statement: &str| sent.iter().position(|sent| *sent == statement);
+    let (Some(read_at), Some(deleted), Some(upserted), Some(stamped)) =
+        (at(&read), at(&delete), at(&upsert), at(stamp))
+    else {
+        panic!("Python's write lost a step of the expenses: {sent:#?}");
+    };
+    assert!(
+        read_at < deleted && deleted < upserted && upserted < stamped,
+        "the read, the delete, the upsert, the stamp: {sent:#?}"
+    );
+    let ports = [
+        read.as_str(),
+        idle,
+        delete.as_str(),
+        upsert.as_str(),
+        stamp,
+        orders_read.as_str(),
+        orders_idle,
+    ];
+    for statement in sent {
+        if ports.contains(statement) {
+            continue;
+        }
+        assert!(
+            LEFT_TO_THE_SWITCH
+                .iter()
+                .any(|named| statement.contains(named)),
+            "Python's write takes a step the port neither takes nor names: {statement}"
+        );
+    }
+}
+
+#[test]
+fn the_expenses_statements_are_pythons_and_the_rest_is_named() {
+    let contract = contract();
+    assert_eq!(
+        expenses::upsert_sql(LIVE_EXPENSES),
+        text(&contract["expenses_upsert_sql"])
+    );
+    assert_eq!(
+        expenses::stored_sql(LIVE_EXPENSES),
+        format!("{} FOR UPDATE", text(&contract["expenses_stored_sql"]))
+    );
+    assert_eq!(
+        expenses::delete_sql(LIVE_EXPENSES),
+        text(&contract["expenses_delete_sql"])
+    );
+    let stamp = text(&contract["watermark_sql"]);
+    the_expenses_statements_in(&texts(&contract["transaction_expenses"]), stamp);
+}
+
+fn expense_as_python(expense: &expenses::Expense) -> Value {
+    json!({
+        "id": expense.id,
+        "order_id": expense.order_id,
+        "expense_type_id": expense.expense_type_id,
+        "amount": expense.amount,
+        "description": expense.description,
+        "status": expense.status,
+        "payment_date": stamp(&expense.payment_date),
+        "created_at": stamp(&expense.created_at),
+    })
+}
+
+#[test]
+fn every_expense_is_read_and_judged_as_python_does() {
+    let contract = contract();
+    let cases = contract["expense_row_cases"]
+        .as_array()
+        .expect("the expense row cases");
+    assert!(cases.len() >= 40, "the contract lost its expenses");
+    for case in cases {
+        let label = text(&case["label"]);
+        let entry = case["entry"].as_object().expect("an entry");
+        let expense = expenses::row(&case["order_id"], entry);
+        let judged = expenses::judge(&expense);
+        if case["gap"].as_bool() == Some(true) {
+            assert!(
+                matches!(judged, Err(orders::Judged::Gap(_))),
+                "{label}: a gap this port must refuse the batch over, not {judged:?}"
+            );
+            continue;
+        }
+        let python = &case["python"];
+        assert_eq!(
+            expense_as_python(&expense),
+            python["row"],
+            "{label}: the row"
+        );
+        match judged {
+            Ok(row) => {
+                assert_eq!(python["refused"], Value::Null, "{label}: Python refuses it");
+                let cents: Decimal = text(&python["cents"]).parse().expect("cents");
+                assert_eq!(row.amount, cents, "{label}: the cents");
+            }
+            Err(orders::Judged::Refused(field, _)) => assert_eq!(
+                python["refused"].as_str(),
+                Some(field.name()),
+                "{label}: the column refused"
+            ),
+            Err(gap) => panic!("{label}: an unexpected gap {gap:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_timestamp_is_the_str_of_a_true_value_as_python_reads_it() {
+    let contract = contract();
+    for case in contract["keycrm_datetime_cases"]
+        .as_array()
+        .expect("the timestamp cases")
+    {
+        let mine = expenses::keycrm_datetime(Some(&case["value"])).map(|p| p.isoformat());
+        assert_eq!(
+            mine.as_deref(),
+            case["python"].as_str(),
+            "_keycrm_datetime({})",
+            case["value"]
+        );
+    }
+}
+
+#[test]
+fn a_listing_names_the_ids_python_reads_in_it() {
+    let contract = contract();
+    for case in contract["listed_cases"]
+        .as_array()
+        .expect("the listing cases")
+    {
+        let mine: BTreeSet<String> = expenses::listed_ids(Some(&case["expenses"]))
+            .unwrap_or_else(|gap| panic!("{}: an unexpected gap {gap}", case["expenses"]))
+            .iter()
+            .map(|id| id.text().to_owned())
+            .collect();
+        let python: BTreeSet<String> = texts(&case["python"])
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(mine, python, "listed_expense_ids({})", case["expenses"]);
+    }
+    for value in contract["listed_gaps"].as_array().expect("the gaps") {
+        assert!(
+            expenses::listed_ids(Some(value)).is_err(),
+            "listed_expense_ids({value})"
+        );
+    }
 }
 
 fn header_as_python(header: &Header) -> Value {

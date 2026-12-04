@@ -149,6 +149,31 @@
   "\n    UPDATE meta.derivation_signal\n       SET requested = requested + 1, requested_at = now()\n     WHERE layer = $1\n",
   "SELECT set_config('lock_timeout', $1, true)"
  ],
+ "expense_columns": [
+  "id",
+  "order_id",
+  "expense_type_id",
+  "amount",
+  "description",
+  "status",
+  "payment_date",
+  "created_at"
+ ],
+ "expenses_upsert_sql": "\nINSERT INTO bronze.expenses (id, order_id, expense_type_id, amount, description, status, payment_date, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\nON CONFLICT (id) DO UPDATE SET order_id = EXCLUDED.order_id, expense_type_id = EXCLUDED.expense_type_id, amount = EXCLUDED.amount, description = EXCLUDED.description, status = EXCLUDED.status, payment_date = EXCLUDED.payment_date, created_at = EXCLUDED.created_at, mirrored_at = now()\n",
+ "expenses_stored_sql": "SELECT id, order_id, expense_type_id, amount, description, status, payment_date, created_at FROM bronze.expenses WHERE order_id = ANY($1::int[]) OR id = ANY($2::int[]) ORDER BY id",
+ "expenses_delete_sql": "DELETE FROM bronze.expenses WHERE id = ANY($1::int[]) RETURNING id, order_id, expense_type_id, amount",
+ "transaction_expenses": [
+  "SELECT id, updated_at FROM bronze.orders WHERE id = ANY($1::int[]) ORDER BY id",
+  "SELECT id, order_id, expense_type_id, amount, description, status, payment_date, created_at FROM bronze.expenses WHERE order_id = ANY($1::int[]) OR id = ANY($2::int[]) ORDER BY id",
+  "SET LOCAL statement_timeout = '60s'",
+  "<chain_latch.claim>",
+  "SELECT id, updated_at FROM bronze.orders WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE",
+  "SELECT id, order_id, expense_type_id, amount, description, status, payment_date, created_at FROM bronze.expenses WHERE order_id = ANY($1::int[]) OR id = ANY($2::int[]) ORDER BY id FOR UPDATE",
+  "DELETE FROM bronze.expenses WHERE id = ANY($1::int[]) RETURNING id, order_id, expense_type_id, amount",
+  "<analytics_captures.capture_in_transaction app.expense_deletions>",
+  "\nINSERT INTO bronze.expenses (id, order_id, expense_type_id, amount, description, status, payment_date, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\nON CONFLICT (id) DO UPDATE SET order_id = EXCLUDED.order_id, expense_type_id = EXCLUDED.expense_type_id, amount = EXCLUDED.amount, description = EXCLUDED.description, status = EXCLUDED.status, payment_date = EXCLUDED.payment_date, created_at = EXCLUDED.created_at, mirrored_at = now()\n",
+  "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n"
+ ],
  "parse_cases": [
   {
    "label": "an order as the list serves it",
@@ -12637,6 +12662,1471 @@
    ],
    "python": false
   }
+ ],
+ "expense_row_cases": [
+  {
+   "label": "an expense as the order serves it",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "the smallest expense",
+   "order_id": 1001,
+   "entry": {
+    "id": 1
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1,
+     "order_id": 1001,
+     "expense_type_id": null,
+     "amount": 0,
+     "description": null,
+     "status": null,
+     "payment_date": null,
+     "created_at": null
+    },
+    "refused": null,
+    "cents": "0.00"
+   }
+  },
+  {
+   "label": "no amount is 0",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 0,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "0.00"
+   }
+  },
+  {
+   "label": "a null amount is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": null,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": null,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "no id is refused",
+   "order_id": 1001,
+   "entry": {
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": null,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "id",
+    "cents": null
+   }
+  },
+  {
+   "label": "no order is refused",
+   "order_id": null,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": null,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "order_id",
+    "cents": null
+   }
+  },
+  {
+   "label": "a text order is refused",
+   "order_id": "1001",
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": "1001",
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "order_id",
+    "cents": null
+   }
+  },
+  {
+   "label": "a float id is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001.0,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001.0,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "id",
+    "cents": null
+   }
+  },
+  {
+   "label": "true for an id is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": true,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": true,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "id",
+    "cents": null
+   }
+  },
+  {
+   "label": "an id past int4",
+   "order_id": 1001,
+   "entry": {
+    "id": 2147483648,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 2147483648,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "id",
+    "cents": null
+   }
+  },
+  {
+   "label": "a type as text is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": "1",
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": "1",
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "expense_type_id",
+    "cents": null
+   }
+  },
+  {
+   "label": "no type",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": null,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": null,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "a description that is a number is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": 5,
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": 5,
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "description",
+    "cents": null
+   }
+  },
+  {
+   "label": "a status with NUL is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "a\u0000b",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "a\u0000b",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "status",
+    "cents": null
+   }
+  },
+  {
+   "label": "an amount as text",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "120.50",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "120.50",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "120.50"
+   }
+  },
+  {
+   "label": "an amount as text with spaces and underscores",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": " 1_000.5 ",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": " 1_000.5 ",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "1000.50"
+   }
+  },
+  {
+   "label": "a float with a half cent is its binary value",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 2.675,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 2.675,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "2.67"
+   }
+  },
+  {
+   "label": "text with a half cent is its number",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "2.675",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "2.675",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "2.68"
+   }
+  },
+  {
+   "label": "a float on a cent's tie",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 0.125,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 0.125,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "0.13"
+   }
+  },
+  {
+   "label": "a negative tie",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": -0.125,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": -0.125,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "-0.13"
+   }
+  },
+  {
+   "label": "1.005 is 1.00",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 1.005,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 1.005,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "1.00"
+   }
+  },
+  {
+   "label": "the largest amount",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 9999999999.99,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 9999999999.99,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "9999999999.99"
+   }
+  },
+  {
+   "label": "an amount past the column",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 10000000000.0,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 10000000000.0,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "text that rounds past the column",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "9999999999.995",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "9999999999.995",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "a float that rounds past the column",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 9999999999.995,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 9999999999.995,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "true for an amount is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": true,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": true,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "a list for an amount is refused",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": [
+     1,
+     2,
+     3
+    ],
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": [
+      1,
+      2,
+      3
+     ],
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "text that is no number",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "12,50",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "12,50",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "NaN as text",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "NaN",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "NaN",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "sNaN as text",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "sNaN",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "sNaN",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "infinity as text",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "-Infinity",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "-Infinity",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "a tiny amount",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "1e-50",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "1e-50",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "0.00"
+   }
+  },
+  {
+   "label": "a huge exponent",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "1e999999999",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "1e999999999",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "amount",
+    "cents": null
+   }
+  },
+  {
+   "label": "-0.0 as an amount",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": -0.0,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": -0.0,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "-0.00"
+   }
+  },
+  {
+   "label": "timestamps nobody reads",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "soon",
+    "created_at": true
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": null,
+     "created_at": null
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "timestamps that are false",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": false,
+    "created_at": ""
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": null,
+     "created_at": null
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "timestamps that are a list and a dict",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": [
+     1
+    ],
+    "created_at": {
+     "a": 1
+    }
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": null,
+     "created_at": null
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "a Z in the middle",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02TZ12:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": null,
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "a timestamp in a basic form",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "20260102T120000+0400",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "-0 as an id",
+   "order_id": 1001,
+   "entry": {
+    "id": -0.0,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": true,
+   "python": {
+    "row": {
+     "id": -0.0,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": "id",
+    "cents": null
+   }
+  },
+  {
+   "label": "a timestamp with no offset",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": true,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "a timestamp that is an int is naive",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": 70,
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": 20260102
+   },
+   "gap": true,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": 70,
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T00:00:00"
+    },
+    "refused": null,
+    "cents": "70.00"
+   }
+  },
+  {
+   "label": "an amount in other digits",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "١٢",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": true,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "١٢",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "12.00"
+   }
+  },
+  {
+   "label": "an amount past 16 383 places",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "1e-20000",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": true,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "1e-20000",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "0.00"
+   }
+  }
+ ],
+ "keycrm_datetime_cases": [
+  {
+   "value": "2026-01-02T12:00:00+04:00",
+   "python": "2026-01-02T12:00:00+04:00"
+  },
+  {
+   "value": "2026-01-02 12:00:00Z",
+   "python": "2026-01-02T12:00:00+00:00"
+  },
+  {
+   "value": "20260102T120000Z",
+   "python": "2026-01-02T12:00:00+00:00"
+  },
+  {
+   "value": "2026-01-02",
+   "python": "2026-01-02T00:00:00"
+  },
+  {
+   "value": "2026-01-02T12:00:00",
+   "python": "2026-01-02T12:00:00"
+  },
+  {
+   "value": "2026-01-02TZ12:00",
+   "python": null
+  },
+  {
+   "value": "2026-01-02T12:00:00.123456789+05:30",
+   "python": "2026-01-02T12:00:00.123456+05:30"
+  },
+  {
+   "value": "2026-W01-1T10:00+00:00",
+   "python": "2025-12-29T10:00:00+00:00"
+  },
+  {
+   "value": "2026-02-30T00:00:00Z",
+   "python": null
+  },
+  {
+   "value": "9999-12-31T23:00:00-02:00",
+   "python": "9999-12-31T23:00:00-02:00"
+  },
+  {
+   "value": "soon",
+   "python": null
+  },
+  {
+   "value": "",
+   "python": null
+  },
+  {
+   "value": true,
+   "python": null
+  },
+  {
+   "value": false,
+   "python": null
+  },
+  {
+   "value": null,
+   "python": null
+  },
+  {
+   "value": 0,
+   "python": null
+  },
+  {
+   "value": 20260102,
+   "python": "2026-01-02T00:00:00"
+  },
+  {
+   "value": 202601021,
+   "python": null
+  },
+  {
+   "value": 20260101112,
+   "python": "2026-01-01T12:00:00"
+  },
+  {
+   "value": 202601021123456,
+   "python": "2026-01-02T12:34:56"
+  },
+  {
+   "value": 2026010211234567,
+   "python": null
+  },
+  {
+   "value": -20260102,
+   "python": null
+  },
+  {
+   "value": 20260101112.5,
+   "python": null
+  },
+  {
+   "value": 2026.5,
+   "python": null
+  },
+  {
+   "value": 1e+20,
+   "python": null
+  },
+  {
+   "value": 18446744073709551616,
+   "python": null
+  },
+  {
+   "value": [
+    1
+   ],
+   "python": null
+  },
+  {
+   "value": [],
+   "python": null
+  },
+  {
+   "value": {
+    "a": 1
+   },
+   "python": null
+  },
+  {
+   "value": {},
+   "python": null
+  }
+ ],
+ "listed_cases": [
+  {
+   "expenses": null,
+   "python": []
+  },
+  {
+   "expenses": [],
+   "python": []
+  },
+  {
+   "expenses": {},
+   "python": []
+  },
+  {
+   "expenses": "x",
+   "python": []
+  },
+  {
+   "expenses": 5,
+   "python": []
+  },
+  {
+   "expenses": {
+    "id": 1
+   },
+   "python": []
+  },
+  {
+   "expenses": [
+    {
+     "id": 1
+    },
+    {
+     "id": "2"
+    },
+    {
+     "id": 3.7
+    },
+    {
+     "id": true
+    },
+    {
+     "id": null
+    },
+    {
+     "id": [
+      1
+     ]
+    },
+    {
+     "id": "abc"
+    },
+    "x",
+    5,
+    {
+     "id": " 7 "
+    },
+    {
+     "id": 1099511627776
+    },
+    {
+     "id": -0.0
+    },
+    {},
+    {
+     "id": "-8"
+    },
+    {
+     "id": 1e+20
+    },
+    {
+     "id": "1.5"
+    },
+    {
+     "id": false
+    }
+   ],
+   "python": [
+    "-8",
+    "0",
+    "1",
+    "100000000000000000000",
+    "1099511627776",
+    "2",
+    "3",
+    "7"
+   ]
+  }
+ ],
+ "listed_gaps": [
+  [
+   {
+    "id": "1_0"
+   }
+  ],
+  [
+   {
+    "id": "٧"
+   }
+  ]
  ],
  "iso_cases": [
   {
