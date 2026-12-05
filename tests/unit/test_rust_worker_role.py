@@ -61,8 +61,12 @@ K2_HARNESSES = {
 REVISION = REPO / "migrations" / "versions" / "0041_k2_shadow.py"
 JOURNAL_TABLES = {"meta.k2_journal", "meta.k2_payloads"}
 # К2 step 4's revision grants the live tables the worker writes when a landing
-# is switched to it, and what its live loop reads (`k2_live.rs`).
+# is switched to it, and what its live loop reads (`k2_live.rs`); 0044 adds the
+# catalogue's history, which the live products write keeps after it
+# (`catalogue_versions.rs`). Its EXECUTE on the record's two functions names
+# no table: the worker reaches `meta.chain_watermarks` only through them.
 LIVE_REVISION = REPO / "migrations" / "versions" / "0042_k2_live.py"
+CATALOGUE_REVISION = REPO / "migrations" / "versions" / "0044_k2_catalogue_live.py"
 
 
 def _load(path: Path, name: str):
@@ -74,7 +78,8 @@ def _load(path: Path, name: str):
 
 LIVE_GRANTED = {
     name.strip()
-    for grant in _load(LIVE_REVISION, "k2_live_revision").LIVE_GRANTS
+    for grant in (*_load(LIVE_REVISION, "k2_live_revision").LIVE_GRANTS,
+                  *_load(CATALOGUE_REVISION, "k2_catalogue_live_revision").CATALOGUE_GRANTS)
     for clause in re.findall(r"\bON\s+(?:SEQUENCE\s+)?(.*?)\s+TO\s+ks_rust_worker", grant)
     for name in clause.split(",")}
 # What the login's own script grants SELECT on stays this file's to hold,
@@ -93,7 +98,13 @@ LIVE_WRITES = {
     "expense_types.rs": ("expense-types", ("upsert_sql(LIVE_TABLE)",)),
     "managers.rs": ("managers", ("upsert_sql(LIVE_TABLE)",
                                  "baseline_sql(LIVE_TABLE, LIVE_CLASSIFICATIONS)")),
+    "categories.rs": ("categories", ("upsert_sql(LIVE_TABLE)",)),
+    "products.rs": ("products", ("upsert_sql(LIVE_TABLE)",)),
 }
+# A table a statement reads: after FROM or JOIN, but not the right side of
+# `IS [NOT] DISTINCT FROM`, which compares (the catalogue history's
+# `l.name IS DISTINCT FROM p.name`).
+READS = r"(?<!DISTINCT\s)\b(?:FROM|JOIN)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)"
 
 
 def _revision():
@@ -108,7 +119,7 @@ def _granted(kind: str) -> set:
 
 
 def test_select_is_granted_on_what_the_worker_reads_and_the_state_it_updates():
-    read = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)", SOURCES))
+    read = set(re.findall(READS, SOURCES))
     written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)",
                              SOURCES))
     written |= LANDING_SHADOWS
@@ -292,6 +303,9 @@ def test_the_service_reads_as_these_logins_and_nothing_starts_it():
     assert env["KS_CH_USER"] == "ks_rust_worker"
     assert env["KS_CH_PASSWORD"] == "${KS_RUST_WORKER_CH_PASSWORD:-}"
     assert env["KS_WORKER_SHADOW"] == "${KS_WORKER_SHADOW:-}"
+    # The live products write keeps the catalogue's history as web does, by
+    # web's switch from the same .env (`catalogue_versions::captures_on`).
+    assert env["KS_ANALYTICS_CAPTURES"] == "${KS_ANALYTICS_CAPTURES:-}"
     assert service["profiles"] == ["rust-worker"]
     assert "ports" not in service
     assert set(service["networks"]) == {"default", "ks-data"}

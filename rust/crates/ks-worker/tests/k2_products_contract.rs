@@ -8,10 +8,15 @@
 //! field, the price's NUMERIC, the upsert, the watermark that stamps the
 //! shadow's state row, every other statement of Python's transaction and the
 //! history after it, what every payload parses to and the column that
-//! refuses it. What a price is stored as, and the batch's rules, are the
-//! harness's to prove (`tests/integration/test_rust_k2_products.py`).
+//! refuses it; and, for the live write (К2 step 4), Python's transaction in
+//! its order and the history's statements, sentences and switch. What a
+//! price is stored as, and the batch's rules, are the harness's to prove
+//! (`tests/integration/test_rust_k2_products.py`, and
+//! `tests/integration/test_rust_k2_live.py` for the live write).
 
 use ks_core::watermark;
+use ks_worker::catalogue_versions::{self, Failure, Refused};
+use ks_worker::k2_catalogue;
 use ks_worker::landing::products::{
     self, BRAND_FIELD_NAME, BRAND_FIELD_UUID, COLUMNS, Field, LIVE_TABLE, PRICE_NUMERIC,
     UNKNOWN_NAME,
@@ -149,5 +154,174 @@ fn every_payload_parses_and_is_judged_as_python_does() {
                 panic!("{label}: Python parses it, and Rust refused: {refusal}")
             }
         }
+    }
+}
+
+/// What the live write does for one statement of Python's write: its own
+/// text, the chain's record through revision 0044's two functions (whose
+/// statements `tests/unit/test_k2_catalogue_live_revision.py` holds to
+/// Python's), the owner rows checked where Python claims them, the history.
+fn live_step(statement: &str, upsert: &str) -> &'static str {
+    let record = statement.contains("meta.chain_watermarks");
+    if statement == k2_catalogue::STATEMENT_TIMEOUT_SQL {
+        "the statement timeout"
+    } else if statement == "<chain_latch.claim>" {
+        "the owner rows"
+    } else if record
+        && (statement.starts_with("INSERT INTO ") || statement.ends_with(" FOR UPDATE"))
+    {
+        "the record opened"
+    } else if statement == k2_catalogue::PREVIOUS_OK_SQL {
+        "the watermark before"
+    } else if statement == upsert {
+        "the rows"
+    } else if words(statement) == words(watermark::MARK_OK_SQL) {
+        "the watermark"
+    } else if record && statement.starts_with("UPDATE ") {
+        "the record closed"
+    } else if statement == "<run_own_transaction app.catalogue_versions>" {
+        "the history"
+    } else {
+        panic!("Python's write takes a step the live write does not: {statement}")
+    }
+}
+
+#[test]
+fn the_live_write_takes_pythons_transaction_in_its_order() {
+    let contract = contract();
+    let upsert = products::upsert_sql(LIVE_TABLE);
+    let steps: Vec<&str> = contract["transaction"]
+        .as_array()
+        .expect("the transaction")
+        .iter()
+        .map(|statement| live_step(text(statement), &upsert))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "the statement timeout",
+            "the owner rows",
+            "the record opened",
+            "the record opened",
+            "the watermark before",
+            "the rows",
+            "the watermark",
+            "the record closed",
+            "the history",
+        ]
+    );
+    assert_eq!(k2_catalogue::OWNED[0], LIVE_TABLE);
+}
+
+#[test]
+fn the_history_is_kept_with_pythons_statements_in_its_order() {
+    let contract = contract();
+    let capture = &contract["capture"];
+    let python: Vec<&str> = capture["statements"]
+        .as_array()
+        .expect("the statements")
+        .iter()
+        .map(text)
+        .collect();
+    let rust = catalogue_versions::statements();
+    let (Some((stamp, python)), Some((rust_stamp, rust))) =
+        (python.split_last(), rust.split_last())
+    else {
+        panic!("a capture sends no statement");
+    };
+    assert_eq!(rust, python, "the capture's statements");
+    // The ok stamp is `pg_landing.WATERMARK_OK_SQL`; the worker sends the
+    // same words at `ch_common`'s indentation.
+    assert_eq!(*stamp, text(&capture["ok_sql"]));
+    assert_eq!(words(rust_stamp), words(stamp));
+    assert_eq!(
+        words(watermark::MARK_FAILED_SQL),
+        words(text(&capture["failure_sql"]))
+    );
+    assert_eq!(catalogue_versions::TABLE, text(&capture["table"]));
+    assert_eq!(catalogue_versions::STATE_ROW, text(&capture["state_row"]));
+    assert_eq!(catalogue_versions::RECORD_KEY, text(&capture["record_key"]));
+    assert_eq!(
+        catalogue_versions::SELF_CHECK_MARK,
+        text(&capture["self_check_mark"])
+    );
+    assert_eq!(
+        Some(catalogue_versions::ACQUIRE_TIMEOUT.as_secs_f64()),
+        capture["acquire_timeout_s"].as_f64()
+    );
+    assert_eq!(
+        Some(catalogue_versions::STAMP_TIMEOUT.as_secs_f64()),
+        capture["stamp_timeout_s"].as_f64()
+    );
+}
+
+#[test]
+fn every_refusal_of_the_history_is_stamped_in_pythons_words() {
+    let contract = contract();
+    let capture = &contract["capture"];
+    let guard = &capture["mass_delete"];
+    assert_eq!(
+        Some(catalogue_versions::MASS_DELETE_MIN),
+        guard["min"].as_i64()
+    );
+    assert_eq!(
+        Some(catalogue_versions::MASS_DELETE_PCT),
+        guard["pct"].as_i64()
+    );
+    assert_eq!(
+        Some(catalogue_versions::CAPTURE_SAMPLE as u64),
+        guard["sample"].as_u64()
+    );
+    let refusals = capture["refusals"].as_array().expect("the refusals");
+    assert!(refusals.len() >= 4, "the contract lost its refusals");
+    let count = |facts: &Value, key: &str| facts[key].as_i64().expect("a count");
+    for case in refusals {
+        let facts = &case["facts"];
+        let refused = match facts["kind"].as_str() {
+            Some("mis_hashed") => Refused::MisHashed {
+                mis_hashed: count(facts, "mis_hashed"),
+            },
+            Some("mass_delete") => {
+                let tombstoned: Vec<i32> = facts["tombstoned"]
+                    .as_array()
+                    .expect("the ids")
+                    .iter()
+                    .map(|id| i32::try_from(id.as_i64().expect("an id")).expect("an int4"))
+                    .collect();
+                let live = count(facts, "live");
+                let limit = catalogue_versions::limit(live);
+                assert_eq!(limit, count(facts, "limit"), "the guard's limit of {live}");
+                assert!(
+                    i64::try_from(tombstoned.len()).expect("a count") > limit,
+                    "the guard fires"
+                );
+                Refused::MassDelete {
+                    tombstoned,
+                    live,
+                    limit,
+                }
+            }
+            Some("self_check") => Refused::SelfCheck {
+                differ: count(facts, "differ"),
+                orphaned: count(facts, "orphaned"),
+                mis_hashed: count(facts, "mis_hashed"),
+            },
+            other => panic!("a refusal the port does not know: {other:?}"),
+        };
+        assert_eq!(Failure::Refused(refused).reason(), text(&case["stamped"]));
+    }
+}
+
+#[test]
+fn the_history_is_switched_off_by_pythons_words_alone() {
+    let contract = contract();
+    let switch = &contract["capture"]["switch"];
+    assert_eq!(catalogue_versions::SWITCH_ENV, text(&switch["env"]));
+    let cases = switch["cases"].as_array().expect("the cases");
+    assert!(cases.len() >= 20, "the contract lost its switch values");
+    for case in cases {
+        let raw = text(&case[0]);
+        let on = case[1].as_bool().expect("an answer");
+        assert_eq!(catalogue_versions::switch_says_on(raw), on, "{raw:?}");
     }
 }

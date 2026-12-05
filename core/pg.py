@@ -131,7 +131,17 @@ VERSION_TABLE = "alembic_version"
 # it needs `alembic downgrade 0042_k2_live` (or further) with the 0043
 # migrate image first; the downgrade moves the stamp and keeps the tables,
 # which an older image never names.
-REQUIRED_REVISION = "0043_ad_spend"
+#
+# 0044 is К2 step 4 for chain 6, the catalogue written live by the Rust
+# worker: two SECURITY DEFINER functions that keep the chain's record of its
+# write instants (`meta.k2_catalogue_record_open`/`_close`, Python's own
+# statements, callable by the worker alone) and the worker's grants on the
+# catalogue's history, `app.catalogue_versions`. No Python statement calls
+# the functions, so an image-only rollback below it needs `alembic downgrade
+# 0043_ad_spend` with the 0044 migrate image, which drops them and revokes
+# the grants — after `executor:k2:categories` and `executor:k2:products` are
+# set back to `python`.
+REQUIRED_REVISION = "0044_k2_catalogue_live"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

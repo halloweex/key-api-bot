@@ -2,12 +2,22 @@
 
 A landing switched to Rust is written live by the worker, through Python's own
 writer call, and the live tables, the writer's answer and the derivation's
-signal are what Python writes itself: every batch of the expense types' and
-the managers' harnesses, their skipped rows, refusals and named gaps included
-— the worker refuses the last two before writing anything, for Python to
-write or refuse. A worker that is down, a chain whose owner rows
-are missing, a batch older than Python's wait, or a switch set back leave the
-batch to Python (`core/k2_executor.py`, the worker's `k2_live`).
+signal are what Python writes itself: every batch of the expense types', the
+managers', the category tree's and the products' harnesses, their skipped
+rows, refusals and named gaps included — the worker refuses the last two
+before writing anything, for Python to write or refuse. A worker that is down,
+a chain whose owner rows are missing, a batch older than Python's wait, or a
+switch set back leave the batch to Python (`core/k2_executor.py`, the
+worker's `k2_live`).
+
+Chain 6 is compared whole: the table, which rows the batch stamped, the
+watermark, the chain's record of its write instants (revision 0044's
+functions), the owner rows and, for the products, the catalogue's history and
+its stamp, with captures on and off and with each refusal of the history's
+guard and self-check. Every instant a run stamps is named by what stamped it —
+the write, the capture's clock, the capture's stamp — and each must be one
+instant: the two runs are two transactions, and those instants are all that
+may differ between them.
 """
 from __future__ import annotations
 
@@ -17,7 +27,8 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import AsyncMock, patch
 
 import asyncpg
@@ -25,8 +36,10 @@ import pytest
 import pytest_asyncio
 
 from tests import migration_replay as replay
+from tests.integration import test_rust_k2_categories as tree
 from tests.integration import test_rust_k2_expense_types as dictionary
 from tests.integration import test_rust_k2_managers as staff
+from tests.integration import test_rust_k2_products as catalogue
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [
@@ -43,6 +56,21 @@ LIVE = dictionary.LIVE
 OWNER = dictionary.OWNER
 
 
+# Chain 6: its two landings, its owner rows in `CHAIN_TABLES`' order, the
+# catalogue's history and the history's stamp.
+CHAIN6 = (tree, catalogue)
+CATALOGUE_OWNERS = ("owner:bronze.products", "owner:bronze.categories")
+VERSIONS = "app.catalogue_versions"
+CAPTURE_ROW = "capture.app.catalogue_versions"
+CAPTURES = "KS_ANALYTICS_CAPTURES"
+# The full write before the seeded one, which carried row 900 last: a batch
+# that leaves 900 out again retires it, and the history tombstones it.
+OLDER_AT = datetime(2000, 12, 31, tzinfo=timezone.utc)
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+# Every seed is from 2000 or 2001: any instant after this one a run stamped.
+FRESH = datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+
 @dataclass(frozen=True)
 class Case:
     """A landing the worker writes live, and its harness."""
@@ -53,19 +81,131 @@ class Case:
     async def rows(self, pool) -> Any:
         if self.harness is dictionary:
             return await dictionary._rows(pool, dictionary.LIVE)
+        if self.harness in CHAIN6:
+            return await _chain6(pool, self.harness)
         return (await staff._managers(pool, staff.LIVE),
                 await staff._intervals(pool, staff.LIVE_CLASSIFICATIONS))
 
     async def stamps(self, pool) -> int:
         if self.harness is dictionary:
             return (await dictionary._touched(pool, dictionary.LIVE))[1]
+        if self.harness in CHAIN6:
+            return (await self.harness._touched(pool, self.harness.LIVE))[1]
         return (await staff._touched(pool, staff.LIVE, staff.LIVE_CLASSIFICATIONS))[2]
 
 
 CASES = (
     Case("expense-types", dictionary, (dictionary.OWNER,)),
     Case("managers", staff, tuple(staff.OWNERS)),
+    Case("categories", tree, CATALOGUE_OWNERS),
+    Case("products", catalogue, CATALOGUE_OWNERS),
 )
+CATEGORIES, PRODUCTS = CASES[2], CASES[3]
+
+
+def _us(at: datetime) -> int:
+    """An instant as the chain's record keeps it: microseconds since the epoch."""
+    return (at - EPOCH) // timedelta(microseconds=1)
+
+
+def _seeded_at(harness) -> datetime:
+    return datetime.fromisoformat(harness.SEEDED_AT.replace("+00", "+00:00"))
+
+
+async def _seed_chain6(pool, harness) -> None:
+    """Chain 6 as two earlier full writes left it: the seeded one, at the
+    seeded rows' instant, carried every row but 900, which the one before it
+    carried last. The watermark and the record say so, and the products'
+    history holds every seeded product as it stands, live."""
+    table, seeded_at = harness.LIVE, _seeded_at(harness)
+    async with pool.acquire() as conn:
+        await conn.execute(f"UPDATE {table} SET mirrored_at = $1 WHERE id = 900", OLDER_AT)
+        await conn.execute(
+            "INSERT INTO meta.mirror_state (table_name, last_attempted_at, last_ok_at, "
+            "failures_since_ok, last_rows) VALUES ($1, $2, $2, 0, $3)",
+            table, seeded_at, len(harness.SEEDED) - 1)
+        await conn.execute(
+            "INSERT INTO meta.chain_watermarks (key, value, updated_at) VALUES ($1, $2, $3)",
+            f"writes:{table}",
+            json.dumps({"stamps": [_us(OLDER_AT), _us(seeded_at)], "previous": _us(OLDER_AT)}),
+            seeded_at)
+        if harness is catalogue:
+            from core import pg_catalogue_write as chain
+
+            await conn.execute(f"DELETE FROM {VERSIONS}")
+            await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = $1",
+                               CAPTURE_ROW)
+            await conn.execute(
+                f"INSERT INTO {VERSIONS} (product_id, known_from, name, brand, category_id, "
+                f"row_hash, is_deleted) SELECT p.id, $1, p.name, p.brand, p.category_id, "
+                f"{chain._row_hash('p')}, false FROM {table} p", seeded_at)
+
+
+async def _chain6(pool, harness) -> Dict[str, Any]:
+    """Chain 6 as a batch leaves it, every instant this run stamped named by
+    what stamped it, and each of those one instant."""
+    table = harness.LIVE
+    seen: Dict[str, Set[datetime]] = {}
+
+    def named(at: Optional[datetime], label: str) -> Any:
+        if at is None or at < FRESH:
+            return at
+        seen.setdefault(label, set()).add(at)
+        return label
+
+    def stamp(us: Optional[int]) -> Any:
+        return None if us is None else named(EPOCH + timedelta(microseconds=us), "<write>")
+
+    async with pool.acquire() as conn:
+        stamped = [(r["id"], named(r["mirrored_at"], "<write>")) for r in await conn.fetch(
+            f"SELECT id, mirrored_at FROM {table} ORDER BY id")]
+        state = await conn.fetchrow(
+            "SELECT last_attempted_at, last_ok_at, failures_since_ok, last_error, last_rows "
+            "FROM meta.mirror_state WHERE table_name = $1", table)
+        record = await conn.fetchrow(
+            "SELECT value, updated_at FROM meta.chain_watermarks WHERE key = $1",
+            f"writes:{table}")
+        owners = [tuple(r) for r in await conn.fetch(
+            "SELECT key, value FROM meta.chain_watermarks WHERE key = ANY($1::text[]) "
+            "ORDER BY key", list(CATALOGUE_OWNERS))]
+        history = capture = None
+        if harness is catalogue:
+            history = [
+                (r["product_id"], named(r["known_from"], "<capture clock>"), r["name"],
+                 r["brand"], r["category_id"], r["row_hash"], r["is_deleted"])
+                for r in await conn.fetch(
+                    f"SELECT product_id, known_from, name, brand, category_id, row_hash, "
+                    f"is_deleted FROM {VERSIONS} ORDER BY product_id, known_from, id")]
+            row = await conn.fetchrow(
+                "SELECT last_attempted_at, last_ok_at, failures_since_ok, last_error, "
+                "last_rows FROM meta.mirror_state WHERE table_name = $1", CAPTURE_ROW)
+            capture = None if row is None else (
+                named(row["last_attempted_at"], "<capture>"), named(row["last_ok_at"], "<capture>"),
+                row["failures_since_ok"], row["last_error"], row["last_rows"])
+    watermark = None if state is None else (
+        named(state["last_attempted_at"], "<write>"), named(state["last_ok_at"], "<write>"),
+        state["failures_since_ok"], state["last_error"], state["last_rows"])
+    kept = None
+    if record is not None:
+        kept = {"updated_at": named(record["updated_at"], "<write>")}
+        try:
+            doc = json.loads(record["value"])
+        except ValueError:
+            kept["unreadable"] = record["value"]
+        else:
+            kept["stamps"] = [stamp(us) for us in doc["stamps"]]
+            kept["previous"] = stamp(doc["previous"])
+    for label, instants in seen.items():
+        assert len(instants) == 1, f"{table}: {label} is {len(instants)} instants"
+    return {"rows": await harness._rows(pool, table), "stamped": stamped,
+            "watermark": watermark, "record": kept, "owners": owners,
+            "history": history, "capture": capture}
+
+
+async def _forget_history(pool) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute(f"DELETE FROM {VERSIONS}")
+        await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = $1", CAPTURE_ROW)
 
 
 def _grants() -> List[str]:
@@ -73,11 +213,12 @@ def _grants() -> List[str]:
     makes the login after migrating, so the revisions granted nothing here."""
     shadow = replay.load(replay.VERSIONS / "0041_k2_shadow.py")
     live = replay.load(replay.VERSIONS / "0042_k2_live.py")
-    return [*shadow.JOURNAL_GRANTS, *live.LIVE_GRANTS]
+    catalogue_live = replay.load(replay.VERSIONS / "0044_k2_catalogue_live.py")
+    return [*shadow.JOURNAL_GRANTS, *live.LIVE_GRANTS, *catalogue_live.WORKER_GRANTS]
 
 
-def _start_worker() -> subprocess.Popen:
-    env = dict(os.environ)
+def _start_worker(extra: Optional[Dict[str, str]] = None) -> subprocess.Popen:
+    env = {**os.environ, **(extra or {})}
     if os.getenv("KS_K2_WORKER_PG_DSN"):
         env["KS_PG_DSN"] = os.environ["KS_K2_WORKER_PG_DSN"]
     return subprocess.Popen([os.environ["KS_RUST_WORKER_BIN"], "k2-live"], env=env,
@@ -110,6 +251,8 @@ async def _seed(pool, *, owned: bool = True, case: Case = CASES[0]) -> None:
                 "INSERT INTO meta.chain_watermarks (key, value, updated_at) "
                 "VALUES ($1, '2001-01-01T00:00:00+00:00', now()) ON CONFLICT (key) DO NOTHING",
                 [(owner,) for owner in case.owners])
+    if case.harness in CHAIN6:
+        await _seed_chain6(pool, case.harness)
 
 
 async def _signal(pool) -> Optional[int]:
@@ -154,6 +297,9 @@ async def live(monkeypatch):
         await conn.execute(dictionary.SHADOW_DDL)
         for ddl in staff.SHADOW_DDL:
             await conn.execute(ddl)
+        # The harnesses' seeds lay their rows into the shadows too.
+        for harness in CHAIN6:
+            await conn.execute(harness.SHADOW_DDL)
         if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
             for grant in _grants():
                 await conn.execute(grant)
@@ -178,12 +324,28 @@ async def live(monkeypatch):
         await _forget_live(pool)
         await dictionary._clean(pool)
         await staff._clean(pool)
+        for harness in CHAIN6:
+            await harness._clean(pool)
+        await _forget_history(pool)
         await pool.close()
         assert "panicked" not in err, err[-4000:]
 
 
 BATCHES = [(case, label, text, expected)
            for case in CASES for label, text, expected in case.harness.BATCHES]
+
+# The harnesses' named gaps the journal closes. It hands the worker what
+# Python parsed, written again (`k2_journal.encode`): Python reads `-0` as the
+# integer 0 and the journal writes `0`, so the worker reads an integer and
+# writes the batch as Python does. NaN, a lone surrogate and a title the port
+# does not case arrive as they were, and are refused.
+JOURNAL_CLOSES = {("categories", "gap: -0 for an id"), ("categories", "gap: -0 for a parent"),
+                  ("products", "gap: -0 for an id"), ("products", "gap: -0 for a category")}
+
+
+def test_the_gaps_the_journal_closes_are_the_harnesses():
+    """Kills: a renamed gap whose batch would then be held to the refusal."""
+    assert JOURNAL_CLOSES <= {(case.landing, label) for case, label, _, _ in BATCHES}
 
 
 @pytest.mark.asyncio
@@ -219,7 +381,7 @@ async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, l
         assert entry is None, "an empty batch is answered before any hand-over"
         return
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
-    if expected in ("writes", "skips"):
+    if expected in ("writes", "skips") or (case.landing, label) in JOURNAL_CLOSES:
         assert "refused" not in entry["answer"], entry
         assert entry["answer"] == {case.harness.ANSWER: python["written"]}
         assert await case.stamps(pool) <= 1, "a batch is one transaction"
@@ -336,3 +498,177 @@ async def test_the_worker_may_write_no_switch_and_only_its_two_journal_columns(l
             "SELECT has_column_privilege($1, 'meta.k2_journal', 'payloads', 'UPDATE')", WORKER)
     assert not may, "the worker could write an executor: switch"
     assert claim and not payloads
+
+
+# ─── Chain 6: the record, the owner rows and the catalogue's history ──────────
+
+
+async def _both(pool, case: Case, text: str, tmp_path, prepare=None):
+    """The batch through Python's writer with the switch off, then on, each
+    from the same seed and `prepare` after it: each answer and state, and the
+    live row of the second."""
+    path = tmp_path / "payloads.json"
+    path.write_text(text, encoding="utf-8")
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed(pool, case=case)
+        if prepare is not None:
+            await prepare(pool)
+        await _switch(pool, switch, case.landing)
+        runs.append((await case.harness._python(path), await case.rows(pool)))
+    return runs[0], runs[1], await _last_live(pool)
+
+
+def _products(*payloads: Dict[str, Any]) -> str:
+    return json.dumps(list(payloads), ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_with_captures_off_neither_side_keeps_the_history(live, tmp_path, monkeypatch):
+    """`KS_ANALYTICS_CAPTURES=off`, each side reading its own environment:
+    the history stays as seeded and nothing is stamped. Kills: a worker that
+    keeps the history whatever the switch says."""
+    pool, state = live
+    _stop(state["worker"])
+    state["worker"] = _start_worker({CAPTURES: "off"})
+    monkeypatch.setenv(CAPTURES, "off")
+    text = _products({"id": 1, "name": "Нова назва", "price": 2.5}, {"id": 3, "name": "Новий"})
+
+    (python, by_python), (handed, by_rust), entry = await _both(pool, PRODUCTS, text, tmp_path)
+    assert handed == python == {"written": 2}
+    assert entry is not None and entry["answer"] == {"products": 2}, entry
+    assert by_rust == by_python
+    assert by_rust["capture"] is None
+    seeded_at = _seeded_at(catalogue)
+    assert [(v[0], v[1], v[6]) for v in by_rust["history"]] == [
+        (1, seeded_at, False), (2, seeded_at, False), (900, seeded_at, False)]
+
+
+async def _sixty_live_versions_bronze_lacks(pool) -> None:
+    """Sixty products the history holds live and `bronze.products` lacks:
+    with 900 retired, 61 tombstones of 63 held live, over the guard's 50."""
+    from core import pg_catalogue_write as chain
+
+    async with pool.acquire() as conn:
+        await conn.execute(
+            f"INSERT INTO {VERSIONS} (product_id, known_from, name, brand, category_id, "
+            f"row_hash, is_deleted) SELECT v.id, $1, v.name, v.brand, v.category_id, "
+            f"{chain._row_hash('v')}, false FROM (SELECT g AS id, 'Gone ' || g AS name, "
+            "NULL::text AS brand, NULL::int AS category_id "
+            "FROM generate_series(5000, 5059) AS g) v", _seeded_at(catalogue))
+
+
+async def _a_hash_edited_by_hand(pool) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute(f"UPDATE {VERSIONS} SET row_hash = row_hash # 1 WHERE product_id = 2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prepare, says", [
+    (_sixty_live_versions_bronze_lacks,
+     "mass-delete guard: 61 of the 63 products held live would be tombstoned in one run, "
+     "over the 50 allowed (e.g. id 900, 5000, 5001, 5002, 5003, 5004, 5005, 5006, 5007, "
+     "5008); nothing written."),
+    (_a_hash_edited_by_hand, "self-check: 1 latest version(s) whose row_hash is not "),
+], ids=["the mass-delete guard", "a hash edited by hand"])
+async def test_a_history_python_refuses_is_refused_and_stamped_as_python_stamps_it(
+        live, tmp_path, prepare, says):
+    """The write lands and answers on both sides; the history writes nothing
+    and its stamp counts a refused self-check in Python's words. Kills: a
+    worker that keeps a history Python refuses, refuses the write with it, or
+    stamps it as a plain failure (the watch tells the two apart)."""
+    pool, _ = live
+    text = _products({"id": 1, "name": "Нова назва"})
+
+    (python, by_python), (handed, by_rust), entry = await _both(
+        pool, PRODUCTS, text, tmp_path, prepare)
+    assert handed == python == {"written": 1}
+    assert entry is not None and entry["answer"] == {"products": 1}, entry
+    assert by_rust == by_python
+    attempted, ok_at, failures, error, rows = by_rust["capture"]
+    assert (attempted, ok_at, failures, rows) == ("<capture>", None, 1, None)
+    assert error.startswith("self_check: CaptureRefused: " + says), error
+
+
+@pytest.mark.asyncio
+async def test_a_record_nobody_can_read_is_left_to_python_which_refuses_it(live):
+    """Kills: a worker that writes the catalogue over a record it cannot read,
+    guessing which instants were the chain's."""
+    pool, _ = live
+    from core.pg_catalogue_write import WriteRecordUnreadable
+    from core.store import AnalyticsStore
+
+    await _seed(pool, case=CATEGORIES)
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE meta.chain_watermarks SET value = 'not a record' "
+                           "WHERE key = 'writes:bronze.categories'")
+    before = await _chain6(pool, tree)
+    await _switch(pool, "rust", "categories")
+    with pytest.raises(WriteRecordUnreadable):
+        await AnalyticsStore().upsert_categories([{"id": 1, "name": "Нова"}])
+    entry = await _last_live(pool)
+    assert entry is not None and entry["answer"]["reason"] == "write", entry
+    assert entry["answer"]["refused"].startswith("WriteRecordUnreadable: not JSON"), entry
+    assert await _chain6(pool, tree) == before
+
+
+@pytest.mark.asyncio
+async def test_a_catalogue_missing_an_owner_row_is_left_to_python_which_claims_it(live):
+    """The worker checks both of the chain's owner rows, as Python's claim
+    writes both. Kills: a live write of a chain that has not latched."""
+    pool, _ = live
+    from core.store import AnalyticsStore
+
+    await _seed(pool, case=CATEGORIES)
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
+                           CATALOGUE_OWNERS[0])
+    await _switch(pool, "rust", "categories")
+    assert await AnalyticsStore().upsert_categories([{"id": 1, "name": "Нова"}]) == 1
+    entry = await _last_live(pool)
+    assert entry is not None and entry["answer"]["reason"] == "owner", entry
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(
+            "SELECT count(*) FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
+            list(CATALOGUE_OWNERS)) == 2
+        assert await conn.fetchval(f"SELECT name FROM {tree.LIVE} WHERE id = 1") == "Нова"
+
+
+@pytest.mark.asyncio
+async def test_the_worker_reaches_the_chains_watermarks_through_two_functions_alone(live):
+    """Revision 0044's functions, as the worker's login and as `ks_readonly`.
+    Kills: a function anybody may call (`ks_readonly` would write the
+    switches' table through it), one that keeps a record for another key, a
+    worker that may write `meta.chain_watermarks` by itself, or one that may
+    rewrite the catalogue's history."""
+    pool, _ = live
+    signatures = ("meta.k2_catalogue_record_open(text)",
+                  "meta.k2_catalogue_record_close(text, bigint[], timestamptz)")
+    async with pool.acquire() as conn:
+        if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
+            pytest.skip("no worker login here")
+        for signature in signatures:
+            for role, may in ((WORKER, True), ("ks_readonly", False), ("public", False)):
+                assert await conn.fetchval(
+                    "SELECT has_function_privilege($1, $2, 'EXECUTE')", role, signature
+                ) is may, (role, signature)
+        history = {right: await conn.fetchval(
+            "SELECT has_table_privilege($1, $2, $3)", WORKER, VERSIONS, right)
+            for right in ("SELECT", "INSERT", "MAINTAIN", "UPDATE", "DELETE", "TRUNCATE")}
+    assert history == {"SELECT": True, "INSERT": True, "MAINTAIN": True,
+                       "UPDATE": False, "DELETE": False, "TRUNCATE": False}
+    dsn = os.getenv("KS_K2_WORKER_PG_DSN")
+    assert dsn, "the harness names the worker's login in KS_K2_WORKER_PG_DSN"
+    worker = await asyncpg.connect(dsn)
+    try:
+        for target in ("bronze.orders", "executor:ch_sync", None):
+            with pytest.raises(asyncpg.RaiseError, match="not a catalogue table"):
+                await worker.fetchval("SELECT meta.k2_catalogue_record_open($1)", target)
+            with pytest.raises(asyncpg.RaiseError, match="not a catalogue table"):
+                await worker.execute(
+                    "SELECT meta.k2_catalogue_record_close($1, '{}'::bigint[], NULL)", target)
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await worker.execute("INSERT INTO meta.chain_watermarks (key, value) "
+                                 "VALUES ('executor:ch_sync', 'rust')")
+    finally:
+        await worker.close()

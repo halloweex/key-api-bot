@@ -3,8 +3,8 @@
 //! `core.landing_rows.category_row` parses it, judged as
 //! `core.pg_catalogue_write._refusal` judges it, and written as
 //! `upsert_categories` writes it: into the shadow beside the live table,
-//! [`SHADOW_TABLE`]. The live table stays Python's. Nothing here writes it,
-//! and only the contract test names it.
+//! [`SHADOW_TABLE`], and, once a person has switched the landing to the
+//! worker (К2 step 4), into the live table itself ([`ship_live`]).
 //!
 //! A WHOLE CATALOGUE, AND THE CLOCK THAT SAYS WHAT LEFT IT
 //!
@@ -39,26 +39,32 @@
 //! and the harness pins both. KeyCRM answers in JSON, and its ids are
 //! positive.
 //!
-//! LEFT TO THE SWITCH
+//! THE LIVE WRITE
 //!
 //! Python's transaction also claims the two catalogue tables' owner rows and
 //! keeps the chain's record of its own write instants, `writes:<table>` in
-//! `meta.chain_watermarks`. Both belong to the live write; the contract test
-//! names each. The products, chain 6's other table, are a port of their own.
+//! `meta.chain_watermarks`. The shadow leaves both out; the live write takes
+//! the transaction whole, through [`crate::k2_catalogue`]: the owner rows
+//! checked, the record through revision 0044's two functions, and the
+//! watermark on `bronze.categories` itself. The products, chain 6's other
+//! table, are a port of their own.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use ks_core::pg::within;
+use ks_core::pg::{PgError, within};
 use ks_core::watermark;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::got;
+use crate::k2_catalogue;
+use crate::k2_live;
 
-/// The live table, Python's (chain 6). Named for the contract test alone.
+/// The live table (chain 6): Python's, and the worker's once a person has
+/// switched the landing to it (`executor:k2:categories`).
 pub const LIVE_TABLE: &str = "bronze.categories";
 /// The shadow: the live name with `_rust`, as the other К2 shadows are.
 pub const SHADOW_TABLE: &str = "bronze.categories_rust";
@@ -242,6 +248,9 @@ pub fn upsert_sql(table: &str) -> String {
 /// from the constants above and nothing else.
 static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
 
+/// The live table's statement, made once, as the shadow's is.
+static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
+
 /// The batch into the shadow, then its state row. The answer is in
 /// `full_sync`'s keys: `{"categories": n}`, or `{"categories_error": why}`
 /// with nothing written and the failure counted.
@@ -250,6 +259,49 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -
         Ok(written) => json!({ ANSWER_KEY: written }),
         Err(error) => refused(pool, timeout, &error).await,
     }
+}
+
+/// К2 step 4: the tree into the live table, as
+/// `pg_catalogue_write.upsert_categories` writes it — one transaction: the
+/// statement timeout, the owner rows, the record opened, the rows in id
+/// order, the watermark, the record closed ([`k2_catalogue`]) — and
+/// `full_sync`'s answer, `{"categories": n}`, `n` the distinct categories. A
+/// batch of none writes nothing, as Python's writer returns before its
+/// transaction. A batch Python refuses, or a write that fails, is refused
+/// whole, nothing written, for Python to write (or refuse) itself.
+pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
+    let rows = match rows(payloads) {
+        Ok(rows) => rows,
+        Err(refusal) => return k2_live::refusal(k2_live::Reason::Write, refusal.to_string()),
+    };
+    if rows.is_empty() {
+        return json!({ ANSWER_KEY: 0 });
+    }
+    match write_live(pool, timeout, &rows).await {
+        Ok(()) => json!({ ANSWER_KEY: rows.len() }),
+        Err(refused) => refused,
+    }
+}
+
+async fn write_live(pool: &PgPool, timeout: Duration, rows: &[CategoryRow]) -> Result<(), Value> {
+    let failed = |error: PgError| k2_live::refusal(k2_live::Reason::Write, error.to_string());
+    let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;
+    let opened = k2_catalogue::open(&mut tx, timeout, LIVE_TABLE).await?;
+    for row in rows {
+        within(
+            timeout,
+            sqlx::query(LIVE_UPSERT.as_str())
+                .bind(row.id)
+                .bind(&row.name)
+                .bind(row.parent_id)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failed)?;
+    }
+    k2_catalogue::close(&mut tx, timeout, LIVE_TABLE, rows.len(), &opened).await?;
+    within(timeout, tx.commit()).await.map_err(failed)?;
+    Ok(())
 }
 
 /// A batch that never reached the parse, a file that is not JSON this port

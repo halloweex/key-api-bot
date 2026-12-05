@@ -645,6 +645,10 @@ services:
       KS_CH_PASSWORD: ${KS_RUST_WORKER_CH_PASSWORD:-}
       KS_CH_HISTORY_DB: ${KS_CH_HISTORY_DB:-}
       KS_WORKER_SHADOW: ${KS_WORKER_SHADOW:-}
+      # After a live products write it keeps the catalogue's history as web
+      # does (revision 0044), by web's switch from the same .env: unset, or
+      # anything but off/0/false, is on.
+      KS_ANALYTICS_CAPTURES: ${KS_ANALYTICS_CAPTURES:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

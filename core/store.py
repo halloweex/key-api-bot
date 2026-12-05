@@ -203,9 +203,19 @@ class AnalyticsStore(
         if not products:
             return 0
 
-        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-        from core import k2_journal
+        # К2 step 4: switched to Rust, the worker writes the catalogue live —
+        # the chain's record of its write instants, and the catalogue's
+        # history after it — and answers the count (`core/k2_executor.py`);
+        # None is Python's write, below.
+        from core import k2_executor, k2_journal
 
+        answer = await k2_executor.hand_over("products", products)
+        if answer is not None:
+            written = int(answer["products"])
+            logger.info(f"Upserted {written} products to Postgres (chain 6, Rust)")
+            return written
+
+        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
         await k2_journal.record("products", products)
 
         from core.landing_rows import product_rows
@@ -233,7 +243,16 @@ class AnalyticsStore(
         if not categories:
             return 0
 
-        from core import k2_journal
+        # К2 step 4: switched to Rust, the worker writes the tree live, the
+        # chain's record of its write instants included, and answers the count
+        # (`core/k2_executor.py`); None is Python's write, below.
+        from core import k2_executor, k2_journal
+
+        answer = await k2_executor.hand_over("categories", categories)
+        if answer is not None:
+            written = int(answer["categories"])
+            logger.info(f"Upserted {written} categories to Postgres (chain 6, Rust)")
+            return written
 
         await k2_journal.record("categories", categories)
 
