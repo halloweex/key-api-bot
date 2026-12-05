@@ -2052,6 +2052,7 @@ whole reason the group is read from the source now.
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
 | `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
 | `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
+| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
 | `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
@@ -2120,6 +2121,23 @@ to a Rust worker on its own, and no job runs in two processes at once.
   the worker's. The worker's copy is judged at night by
   `rust_shadow_check`, which reads the live copy against Postgres whenever
   the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
+- **К2's shadow** (revision 0041, the Rust plan's К2 step 3). While
+  `KS_WORKER_SHADOW` lists `k2` (web and the worker read the same `.env`),
+  every call of a К2 writer — the eight `upsert_*` and the buyers step's
+  answers from KeyCRM — is journalled before it writes (`core/k2_journal.py`:
+  `meta.k2_journal`, each payload once in `meta.k2_payloads` by its sha256),
+  and the worker replays the journal every minute into the thirteen `*_rust`
+  tables (`ks-worker k2-replay`, lease `k2:shadow`). Journalling never fails
+  or slows a write past 5 s; a batch it loses is counted on
+  `meta.mirror_state['rust_shadow.k2.journal']`, and it stops at 10 000
+  unreplayed batches or 1 GiB of bodies. `python -m core.rust_k2_shadow seed`
+  (in web, once, after the variable is set) copies the live tables into the
+  shadows under the writers' leases; nothing is replayed before it.
+  `rust_k2_shadow_check` holds the same leases, lets the worker catch up and
+  compares every pair and the movements since the seed; after a judged night
+  it deletes what the previous night compared. The admin's sync of every
+  buyer and the UTM comment restore write outside the journal: a run of
+  either during the shadow shows up as a difference, and is cured by a seed.
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest

@@ -601,7 +601,10 @@ services:
   # it ships the shadow: the `*_rust` tables in ClickHouse and the
   # `rust_shadow.*` rows in meta.mirror_state, which only the nightly judge
   # reads (core/ch_rust_shadow.py, layer `rust_shadow`). The same variable,
-  # from the same .env, turns that judge on in web.
+  # from the same .env, turns that judge on in web. Listing `k2`, it replays
+  # every minute the journal of what web's К2 writers were handed into the
+  # landing tables' `*_rust` shadows (revision 0041, `ks-worker k2-replay`),
+  # and web journals and judges them (core/rust_k2_shadow.py).
   #
   # Its own logins, both created by hand on the owner's yes, until then it
   # cannot sign in and its log says so: Postgres `ks_rust_worker`, SELECT on

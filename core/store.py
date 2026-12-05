@@ -203,6 +203,11 @@ class AnalyticsStore(
         if not products:
             return 0
 
+        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
+        from core import k2_journal
+
+        await k2_journal.record("products", products)
+
         from core.landing_rows import product_rows
 
         rows = product_rows(products)
@@ -227,6 +232,10 @@ class AnalyticsStore(
         """
         if not categories:
             return 0
+
+        from core import k2_journal
+
+        await k2_journal.record("categories", categories)
 
         from core.landing_rows import category_rows
 
@@ -259,6 +268,10 @@ class AnalyticsStore(
         """
         if not managers:
             return 0
+
+        from core import k2_journal
+
+        await k2_journal.record("managers", managers)
 
         # One reading of the payload for both stores (`core.landing_rows`):
         # the name's fallbacks and the retail seed are spelled there once.

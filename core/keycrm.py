@@ -640,6 +640,7 @@ class KeyCRMClient:
         buyer_ids: List[int],
         batch_size: int = 10,
         errors_out: Optional[List[BaseException]] = None,
+        raw_out: Optional[List[Any]] = None,
     ) -> List[Buyer]:
         """
         Fetch multiple buyers by their IDs.
@@ -658,6 +659,9 @@ class KeyCRMClient:
             buyer_ids: List of buyer IDs to fetch, fetched in the order given
             batch_size: Number of concurrent requests
             errors_out: Collects the failures that were skipped
+            raw_out: Collects every answer KeyCRM gave, as it came and in
+                the order given, before `Buyer.from_api` reads it — what the
+                К2 journal hands the Rust worker (`core/k2_journal.py`)
 
         Returns:
             List of Buyer objects (skips failed/not found)
@@ -684,6 +688,8 @@ class KeyCRMClient:
                     if errors_out is not None and not not_found:
                         errors_out.append(result)
                     continue
+                if raw_out is not None:
+                    raw_out.append(result)
                 if result and isinstance(result, dict):
                     buyer = Buyer.from_api(result)
                     if buyer:

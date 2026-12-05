@@ -1335,6 +1335,22 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
      "docker logs ks-rust-api; its /stats names the reasons it handed requests to Python"),
     ("rust_trend_unwatched",
      "Check that ks-rust-api answers /readyz; tomorrow evening's comparison asks again"),
+    # К2's shadow (`core/rust_k2_shadow.py`): WARN in the digest, never a page.
+    # The live tables are Python's until a switch, and nothing here writes them.
+    ("rust_k2_differs",
+     "Port the difference the finding's keys show (batches in meta.k2_journal), then "
+     "python -m core.rust_k2_shadow seed"),
+    ("rust_k2_movements_differ",
+     "Compare app.stock_movements after the seed's movement_id with "
+     "app.stock_movements_rust in id order; port the difference, then reseed"),
+    ("rust_k2_journal_lost",
+     "meta.mirror_state 'rust_shadow.k2.journal' names the last loss; fix it, then "
+     "python -m core.rust_k2_shadow seed"),
+    ("rust_k2_unwatched",
+     "docker logs ks-rust-worker (the К2 replay lines) and the job's result in /api/jobs; "
+     "tomorrow night compares again"),
+    ("rust_k2_refused",
+     "meta.k2_journal's answer says why; a refusal Python made too changes no row"),
     # The analysts' captures (revision 0036, `core/analytics_captures.py`):
     # WARN in the digest, never a page (D8 (b)). A capture failing never
     # touched its writer's write; what is missing is a stretch of a history.
@@ -1454,6 +1470,11 @@ HUMAN_CHECK_NAMES.update(_rust_watch.HUMAN_NAMES)
 from core import rust_trend_shadow as _trend_shadow  # noqa: E402
 
 HUMAN_CHECK_NAMES.update(_trend_shadow.HUMAN_NAMES)
+
+# К2's shadow, named by the module that files it.
+from core import rust_k2_shadow as _k2_shadow  # noqa: E402
+
+HUMAN_CHECK_NAMES.update(_k2_shadow.HUMAN_NAMES)
 
 
 def human_check_name(name: str) -> str:
@@ -1828,6 +1849,9 @@ DIGEST_MAX_AGE_HOURS = {
     # The Rust trend's daily comparison (core/rust_trend_shadow.py), an
     # evening's run read at 09:00: a missed day is past this by the next one.
     "rust_trend_shadow": 30,
+    # К2's nightly verdict (core/rust_k2_shadow.py), in the digest only while
+    # KS_WORKER_SHADOW lists k2: a night plus grace.
+    "rust_k2_shadow": 30,
 }
 
 # How long a standing finding may go unmentioned before the digest says it

@@ -91,6 +91,10 @@ class InventoryMixin:
         if not offers:
             return 0
 
+        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
+        from core import k2_journal
+
+        await k2_journal.record("offers", offers)
         rows = offer_rows(offers)
         return await pg_inventory_write.upsert_offers(rows)
 
@@ -108,6 +112,9 @@ class InventoryMixin:
         if not stocks:
             return 0
 
+        from core import k2_journal
+
+        await k2_journal.record("stocks", stocks)
         written, _movements = await pg_inventory_write.upsert_stocks(stocks)
         return written
 

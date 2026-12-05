@@ -8,16 +8,18 @@ nothing live, until the switch's half is uncommented on its own yes. The K1
 harness ships the shadow as both logins, so a grant they lack fails there; a
 grant nobody needs fails here.
 
-К2's shadow tables are the one named exception. They are not on production
-yet, so this file grants none of them: until the revision after Z3 creates
-them, each K2 harness creates and grants its own, and the worker writes them
-there as this login. A landing module renders its statements from its
-`SHADOW_*` constants, so no statement's text names a table; the guard reads
-the names from those constants and holds them to the harnesses' grants.
+К2's shadow tables and its journal are the one named exception: revision
+0041 creates them and grants them, as ks_app, which owns them, so this file
+grants none of them. Each K2 harness runs the revision's statements too,
+and the worker writes the shadows there as this login. A landing module
+renders its statements from its `SHADOW_*` constants, so no statement's text
+names a table; the guard reads the names from those constants and holds them
+to the harnesses' grants and the revision's.
 """
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import re
 from pathlib import Path
 
@@ -40,8 +42,8 @@ LANDING_SHADOWS = {
     for p in sorted(LANDING.glob("*.rs"))
     for name in re.findall(r'^pub const SHADOW_[A-Z_]+: &str = "([a-z_]+\.[a-z_]+)";',
                            p.read_text(), re.M)}
-# Each landing module, and the harness that makes and grants its shadows
-# until their revision.
+# Each landing module, and the harness that writes its shadows beside the
+# live tables Python writes.
 K2_HARNESSES = {
     "buyers.rs": "tests.integration.test_rust_k2_buyers",
     "categories.rs": "tests.integration.test_rust_k2_categories",
@@ -54,6 +56,20 @@ K2_HARNESSES = {
 }
 
 
+# The revision that brought К2's shadow and journal to production, and grants
+# them: the tables this file leaves to it.
+REVISION = REPO / "migrations" / "versions" / "0041_k2_shadow.py"
+JOURNAL_TABLES = {"meta.k2_journal", "meta.k2_payloads"}
+REVISION_TABLES = LANDING_SHADOWS | JOURNAL_TABLES
+
+
+def _revision():
+    spec = importlib.util.spec_from_file_location("k2_shadow_revision", REVISION)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _granted(kind: str) -> set:
     found = re.findall(
         rf"GRANT\s+{kind}\s+ON\s+(?:SCHEMA\s+)?(.*?)\s+TO\s+ks_rust_worker\s*;",
@@ -62,27 +78,29 @@ def _granted(kind: str) -> set:
 
 
 def test_select_is_granted_on_what_the_worker_reads_and_the_state_it_updates():
-    read = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+\.[a-z_]+)", SOURCES))
-    written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_]+\.[a-z_]+)", SOURCES))
+    read = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)", SOURCES))
+    written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)",
+                             SOURCES))
     written |= LANDING_SHADOWS
     assert read and written, "no statement found in the worker's sources"
-    # ON CONFLICT … DO UPDATE reads the row it updates. К2's shadows are the
-    # harness's: test_k2s_shadows_are_the_harnesss_until_their_revision.
-    assert _granted("SELECT") == (read | written) - LANDING_SHADOWS
+    # ON CONFLICT … DO UPDATE reads the row it updates. К2's shadows and
+    # journal are the revision's: test_k2s_shadows_and_journal_are_the_revisions.
+    assert _granted("SELECT") == (read | written) - REVISION_TABLES
 
 
 def test_insert_and_update_on_exactly_what_it_writes():
-    written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_]+\.[a-z_]+)", SOURCES))
+    written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)",
+                             SOURCES))
     written |= LANDING_SHADOWS
-    assert _granted(r"INSERT,\s*UPDATE") == written - LANDING_SHADOWS == {"meta.mirror_state"}
+    assert _granted(r"INSERT,\s*UPDATE") == written - REVISION_TABLES == {"meta.mirror_state"}
 
 
-def test_k2s_shadows_are_the_harnesss_until_their_revision():
-    """Each К2 shadow is granted by its harness, with the statements the
-    revision after Z3 will run, and by nothing in this file: production holds
-    no such table yet. The worker writes the shadows as this login there, so
-    a grant it lacks fails there. Every statement is rendered from the
-    shadows' names, never from the live tables'."""
+def test_k2s_shadows_and_journal_are_the_revisions():
+    """Each К2 shadow is granted by revision 0041 and by its harness, with the
+    same statements, and by nothing in this file. The worker writes the
+    shadows as this login in the harness, so a grant it lacks fails there.
+    Every statement is rendered from the shadows' names, never from the live
+    tables'. The journal it replays is read, and only its stamp written."""
     assert {p.name for p in LANDING.glob("*.rs")} - {"mod.rs"} == set(K2_HARNESSES)
     harnesses = [importlib.import_module(name) for name in K2_HARNESSES.values()]
     shadows = {shadow: live for k2 in harnesses for shadow, live in k2.SHADOWS.items()}
@@ -114,6 +132,17 @@ def test_k2s_shadows_are_the_harnesss_until_their_revision():
         "GRANT USAGE, SELECT, UPDATE ON SEQUENCE app.stock_movements_rust_id_seq "
         "TO ks_rust_worker",
     }
+    revision = _revision()
+    assert set(revision.SHADOW_GRANTS) == {
+        grant for k2 in harnesses for grant in k2.SHADOW_GRANTS}
+    assert set(revision.SHADOWS) == LANDING_SHADOWS
+    assert set(revision.JOURNAL_GRANTS) == {
+        "GRANT SELECT ON meta.k2_journal, meta.k2_payloads TO ks_rust_worker",
+        "GRANT UPDATE (replayed_at, answer) ON meta.k2_journal TO ks_rust_worker",
+    }
+    replay = (REPO / "rust/crates/ks-worker/src/k2_replay.rs").read_text()
+    assert replay.count("UPDATE meta.k2_journal") == 1
+    assert '"UPDATE meta.k2_journal SET replayed_at = now(), answer = $2::jsonb ' in replay
     assert "bronze" not in STATEMENTS
     for module in K2_HARNESSES:
         source = (LANDING / module).read_text()

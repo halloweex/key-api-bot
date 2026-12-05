@@ -883,6 +883,30 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: К2's shadow judged at night (the Rust plan, revision 4, К2
+        # step 3). The Rust worker replays the journal of what Python's
+        # landing writers were handed into a shadow beside each table; this
+        # holds the writers' leases, lets the worker catch up and compares
+        # the thirteen pairs and the stock movements, tolerance zero.
+        # Attempts at 02:40, 03:40 and 04:40 Kyiv; the first that compares
+        # everything, or finds a difference, journals layer `rust_k2_shadow`.
+        # Stands down unless KS_WORKER_SHADOW lists k2. WARN only, read in
+        # the 09:00 digest (core/rust_k2_shadow.py).
+        from core.rust_k2_shadow import (
+            ATTEMPT_HOURS as K2_SHADOW_HOURS,
+            ATTEMPT_MINUTE as K2_SHADOW_MINUTE,
+        )
+        self._add_job(
+            job_id="rust_k2_shadow_check",
+            name="Rust shadow: К2's landing compared",
+            description="Compare the Rust worker's shadow of every К2 landing table with "
+                        "the live table, the writers held",
+            func=self._run_rust_k2_shadow_check,
+            trigger=CronTrigger(hour=K2_SHADOW_HOURS, minute=K2_SHADOW_MINUTE),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: Half-written order repair (every 2 h)
         # Orders with revenue and no line items. Detection is a table scan of
         # our own data, so an idle run costs nothing; a working one costs one
@@ -1386,6 +1410,18 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await run_daily()
+
+    async def _run_rust_k2_shadow_check(self) -> Dict[str, Any]:
+        """К2's shadow against the live landing tables, the writers held.
+
+        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
+        optional, and its faults are the run's result, not the scheduler's
+        failure history.
+        """
+        from core.rust_k2_shadow import run_nightly
+
+        with correlation_context():
+            return await run_nightly()
 
     async def _run_ga4_capture(self) -> Dict[str, Any]:
         """The GA4 funnel of each closed period, kept before GA4 drops it.
@@ -3570,6 +3606,10 @@ class BackgroundScheduler:
             from core import rust_trend_shadow
             if rust_trend_shadow.configured():
                 layers.append(rust_trend_shadow.LAYER)
+            # К2's nightly verdict, while the shadow runs.
+            from core import rust_k2_shadow
+            if rust_k2_shadow.configured():
+                layers.append(rust_k2_shadow.LAYER)
             # The beat and every layer's runs, from Postgres (chain 9): the
             # beat inherited from the copy of DuckDB's `sync_metadata` while
             # `meta.chain_watermarks` lacks it.

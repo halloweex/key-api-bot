@@ -9,7 +9,7 @@
     "key_digest": "sha1",
     "mac_digest": "sha1"
   },
-  "required_revision": "0040_promotion_source_sms_auto",
+  "required_revision": "0041_k2_shadow",
   "public_api_paths": [
     "/api/health",
     "/api/webhooks/turbosms"
