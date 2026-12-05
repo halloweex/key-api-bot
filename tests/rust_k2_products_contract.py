@@ -12,7 +12,12 @@ into `rust/contract/products.json`:
   the watermark, which the port sends into its shadow, and the chain's own,
   which it leaves to the switch;
 * what `core.landing_rows.product_row` makes of every payload below, and the
-  column `core.pg_catalogue_write._refusal` refuses it on, if any.
+  column `core.pg_catalogue_write._refusal` refuses it on, if any;
+* the catalogue's history the live write keeps after it (К2 step 4): every
+  statement `_capture_versions` sends inside `run_own_transaction`, in order,
+  its ok stamp included; the sentence each of its refusals stamps, from facts
+  set here; the switch's answer for a set of raw values; and the guard's
+  numbers.
 
 `rust/crates/ks-worker/tests/k2_products_contract.rs` holds the Rust side to
 the file, and `tests/unit/test_rust_k2_products_contract.py` holds the file
@@ -29,11 +34,14 @@ Regenerate (in the Python image CI uses):
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import os
 import pathlib
 import re
 import sys
-from typing import Any, Dict, List, Tuple
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, patch
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -187,6 +195,140 @@ def _transaction() -> List[str]:
     return sent
 
 
+# The capture's switch, as raw values of the variable: Python's answer for
+# each is the contract (`analytics_captures.captures_on`).
+SWITCH_VALUES = ["", "off", "OFF", "Off", " off ", "\toff\n", "\x1coff\x1f", "\xa0off　",
+                 "0", " 0 ", "false", "False", "FALSE", "on", "1", "true", "yes", "no",
+                 "offf", "o ff", "​off", "of"]
+
+
+def _capture_run(answers: Dict[str, Any]) -> Tuple[List[str], Optional[str], Dict[str, Any]]:
+    """One run of `_capture_versions` inside `run_own_transaction`'s own
+    transaction, on a connection that answers each statement from `answers`
+    and records it: every statement sent, what a refusal stamps, and the
+    facts the refusal carries (`CaptureRefused.facts`)."""
+    from core import analytics_captures as captures
+    from core import pg_catalogue_write as chain
+    from core.pg_landing import RECORD_FAILURE_SQL
+
+    sent: List[str] = []
+    stamped: List[str] = []
+
+    class _Transaction:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Conn:
+        def is_in_transaction(self):
+            return False
+
+        def transaction(self):
+            return _Transaction()
+
+        async def execute(self, sql, *args, timeout=None):
+            sent.append(sql)
+            if sql == RECORD_FAILURE_SQL:
+                stamped.append(args[1])
+            return "OK"
+
+        async def executemany(self, sql, rows):
+            sent.append(sql)
+
+        async def fetchval(self, sql, *args):
+            sent.append(sql)
+            return answers[sql]
+
+        async def fetch(self, sql, *args):
+            sent.append(sql)
+            return answers[sql]
+
+        async def fetchrow(self, sql, *args):
+            sent.append(sql)
+            return answers[sql]
+
+    refused: Dict[str, Any] = {}
+
+    async def capture(conn):
+        try:
+            return await chain._capture_versions(conn)
+        except captures.CaptureRefused as exc:
+            refused.update(exc.facts)
+            raise
+
+    asyncio.run(captures._own_transaction(_Conn(), chain.VERSIONS, capture))
+    return sent, (stamped[0] if stamped else None), refused
+
+
+def _owed(product_id: int, *, tombstoned: bool) -> Dict[str, Any]:
+    return {"product_id": product_id, "name": "x", "brand": None, "category_id": None,
+            "row_hash": 1, "is_deleted": tombstoned, "tombstoned": tombstoned}
+
+
+def _capture() -> Dict[str, Any]:
+    """The history after a products write, as the live write must keep it."""
+    from core import analytics_captures as captures
+    from core import pg_catalogue_write as chain
+    from core.pg_landing import RECORD_FAILURE_SQL, WATERMARK_OK_SQL
+
+    def answers(*, mis_hashed=0, live=3, owed=(), check=(0, 0, 0)) -> Dict[str, Any]:
+        return {
+            chain._VERSIONS_CLOCK_SQL: datetime(2026, 12, 5, tzinfo=timezone.utc),
+            chain._RECORD_READ_SQL: None,
+            chain._VERSIONS_MISHASHED_SQL: mis_hashed,
+            chain._VERSIONS_LIVE_SQL: live,
+            chain._VERSIONS_DIFF_SQL: list(owed),
+            chain._VERSIONS_SELF_CHECK_SQL: dict(zip(("differ", "orphaned", "mis_hashed"),
+                                                     check)),
+        }
+
+    statements, stamped, _ = _capture_run(answers(owed=[_owed(7, tombstoned=False)]))
+    assert stamped is None and statements[-1] == WATERMARK_OK_SQL, (statements, stamped)
+
+    # 61 tombstones over the 60 that 1 % of 6 000 allows, and 51 over the
+    # floor of 50.
+    tombstoned = list(range(101, 162))
+    refusals: List[Dict[str, Any]] = []
+    for facts, run in (
+        ({"kind": "mis_hashed", "mis_hashed": 3}, answers(mis_hashed=3)),
+        ({"kind": "mass_delete", "tombstoned": tombstoned, "live": 6000},
+         answers(live=6000, owed=[_owed(i, tombstoned=True) for i in tombstoned])),
+        ({"kind": "mass_delete", "tombstoned": tombstoned[:51], "live": 120},
+         answers(live=120, owed=[_owed(i, tombstoned=True) for i in tombstoned[:51]])),
+        ({"kind": "self_check", "differ": 1, "orphaned": 2, "mis_hashed": 3},
+         answers(check=(1, 2, 3))),
+    ):
+        _, stamped, refused = _capture_run(run)
+        assert stamped is not None and refused, facts
+        if facts["kind"] == "mass_delete":
+            facts["limit"] = refused["limit"]
+        refusals.append({"facts": facts, "stamped": stamped})
+
+    switch = {}
+    for raw in SWITCH_VALUES:
+        with patch.dict(os.environ, {captures.SWITCH_ENV: raw}):
+            switch[raw] = captures.captures_on()
+    acquire = inspect.signature(captures.run_own_transaction).parameters["acquire_timeout"]
+    return {
+        "table": chain.VERSIONS,
+        "state_row": captures.state_row(chain.VERSIONS),
+        "record_key": chain.record_key(chain.PRODUCTS),
+        "statements": statements,
+        "ok_sql": WATERMARK_OK_SQL,
+        "failure_sql": RECORD_FAILURE_SQL,
+        "self_check_mark": captures.SELF_CHECK_MARK,
+        "refusals": refusals,
+        "mass_delete": {"min": chain.MASS_DELETE_MIN, "pct": chain.MASS_DELETE_PCT,
+                        "sample": chain.CAPTURE_SAMPLE},
+        "switch": {"env": captures.SWITCH_ENV,
+                   "cases": [[raw, on] for raw, on in switch.items()]},
+        "acquire_timeout_s": acquire.default,
+        "stamp_timeout_s": captures.CAPTURE_TIMEOUT_S,
+    }
+
+
 def render() -> str:
     from core.landing_rows import (
         BRAND_FIELD_NAME, BRAND_FIELD_UUID, PRODUCT_COLUMNS, product_row,
@@ -210,6 +352,7 @@ def render() -> str:
         "upsert_sql": upserts[0],
         "watermark_sql": watermarks[0],
         "transaction": transaction,
+        "capture": _capture(),
         "parse_cases": [{"label": label, "payload": payload, "python": _judged(payload)}
                         for label, payload in CASES],
     }

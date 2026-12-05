@@ -172,6 +172,8 @@ impl Landing {
         match self {
             Landing::ExpenseTypes => expense_types::ship_live(pool, timeout, payloads).await,
             Landing::Managers => managers::ship_live(pool, timeout, payloads).await,
+            Landing::Categories => categories::ship_live(pool, timeout, payloads).await,
+            Landing::Products => products::ship_live(pool, timeout, payloads).await,
             _ => crate::k2_live::refusal(
                 crate::k2_live::Reason::Unported,
                 format!("the worker does not write {} live yet", self.command()),

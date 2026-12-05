@@ -7,11 +7,14 @@
 //! this fails until the Rust side follows: the table, its columns, the
 //! upsert, the watermark that stamps the shadow's state row, every other
 //! statement of Python's transaction, what every payload parses to and the
-//! column that refuses it. The batch's rules and the write are the harness's
-//! to prove against a real Postgres (`tests/integration/
-//! test_rust_k2_categories.py`).
+//! column that refuses it; and, for the live write (К2 step 4), Python's
+//! transaction in its order. The batch's rules and the write are the
+//! harness's to prove against a real Postgres (`tests/integration/
+//! test_rust_k2_categories.py`, and `test_rust_k2_live.py` for the live
+//! write).
 
 use ks_core::watermark;
+use ks_worker::k2_catalogue;
 use ks_worker::landing::categories::{self, COLUMNS, Field, LIVE_TABLE, UNKNOWN_NAME};
 use serde_json::Value;
 
@@ -131,4 +134,57 @@ fn every_payload_parses_and_is_judged_as_python_does() {
             }
         }
     }
+}
+
+/// What the live write does for one statement of Python's write: its own
+/// text, the chain's record through revision 0044's two functions (whose
+/// statements `tests/unit/test_k2_catalogue_live_revision.py` holds to
+/// Python's), the owner rows checked where Python claims them.
+fn live_step(statement: &str, upsert: &str) -> &'static str {
+    let record = statement.contains("meta.chain_watermarks");
+    if statement == k2_catalogue::STATEMENT_TIMEOUT_SQL {
+        "the statement timeout"
+    } else if statement == "<chain_latch.claim>" {
+        "the owner rows"
+    } else if record
+        && (statement.starts_with("INSERT INTO ") || statement.ends_with(" FOR UPDATE"))
+    {
+        "the record opened"
+    } else if statement == k2_catalogue::PREVIOUS_OK_SQL {
+        "the watermark before"
+    } else if statement == upsert {
+        "the rows"
+    } else if words(statement) == words(watermark::MARK_OK_SQL) {
+        "the watermark"
+    } else if record && statement.starts_with("UPDATE ") {
+        "the record closed"
+    } else {
+        panic!("Python's write takes a step the live write does not: {statement}")
+    }
+}
+
+#[test]
+fn the_live_write_takes_pythons_transaction_in_its_order() {
+    let contract = contract();
+    let upsert = categories::upsert_sql(LIVE_TABLE);
+    let steps: Vec<&str> = contract["transaction"]
+        .as_array()
+        .expect("the transaction")
+        .iter()
+        .map(|statement| live_step(text(statement), &upsert))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "the statement timeout",
+            "the owner rows",
+            "the record opened",
+            "the record opened",
+            "the watermark before",
+            "the rows",
+            "the watermark",
+            "the record closed",
+        ]
+    );
+    assert_eq!(k2_catalogue::OWNED[1], LIVE_TABLE);
 }

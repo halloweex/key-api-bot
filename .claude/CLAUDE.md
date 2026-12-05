@@ -556,7 +556,12 @@ only through that revision's own module, and an older migrate image has none.
    three tables) stays, an image below 0043 has no import and no
    `/api/marketing/ad-spend`, and the next run of a 0043 image after the
    roll forward pulls the days it missed, from where its last completed
-   pull stopped.
+   pull stopped. For one between 0043's and 0044's, `… alembic downgrade
+   0043_ad_spend`. Every step down through 0044 drops the two functions
+   through which the worker keeps the catalogue's record and revokes its
+   grants on the catalogue's history (0044, the catalogue written live):
+   set `executor:k2:categories` and `executor:k2:products` back to
+   `python` first.
 2. **The images, at once**: tag the target as `latest` for web, bot and
    migrate — `…:rollback-step14`, or `docker pull …/keycrm-<image>:<VERSION>`
    for an earlier version by number, which every deploy pushes beside
@@ -2309,13 +2314,23 @@ to a Rust worker on its own, and no job runs in two processes at once.
   k2:<landing> rust`, and back with `python` (the row `executor:k2:<landing>`
   of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
   refuses a landing the worker does not write live yet
-  (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers` so far). A switched
+  (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
+  `products` so far). A switched
   writer journals its batch `live` and waits up to 30 s; the worker's live
   loop (`k2_live.rs`, in `run`) looks every second and claims the oldest live
   batch younger than 30 s
   (`claimed_at`), re-reads the switch and the revision, checks the chain's
   owner rows instead of claiming them, writes it as Python's writer does and
-  stamps its answer, which Python returns as its own. Python writes the batch
+  stamps its answer, which Python returns as its own. A catalogue write
+  (revision 0044) keeps chain 6's record of its write instants, the row
+  `writes:<table>`, through two SECURITY DEFINER functions that run Python's
+  own record statements on that row alone and only the worker's login may
+  call (`meta.k2_catalogue_record_open`/`_close`, `k2_catalogue.rs`); after
+  a products write commits, the worker keeps the catalogue's history,
+  `app.catalogue_versions`, as Python does and by the same
+  `KS_ANALYTICS_CAPTURES` (`catalogue_versions.rs`), and a history that
+  fails is stamped on its row and said at ERROR, never refusing the batch.
+  Python writes the batch
   itself when the worker refuses it (`answer.reason`: `write`, `owner`,
   `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
   has not claimed it in 30 s (taken back; then Python asks nobody for 5

@@ -31,6 +31,277 @@
   "UPDATE meta.chain_watermarks SET updated_at = now(), value = jsonb_build_object('stamps', (SELECT COALESCE(jsonb_agg(s ORDER BY s), '[]'::jsonb) FROM (SELECT DISTINCT (extract(epoch FROM mirrored_at) * 1000000)::bigint AS s FROM bronze.products WHERE mirrored_at = now() OR (extract(epoch FROM mirrored_at) * 1000000)::bigint = ANY($2::bigint[])) kept), 'previous', (extract(epoch FROM $3::timestamptz) * 1000000)::bigint)::text WHERE key = $1",
   "<run_own_transaction app.catalogue_versions>"
  ],
+ "capture": {
+  "table": "app.catalogue_versions",
+  "state_row": "capture.app.catalogue_versions",
+  "record_key": "writes:bronze.products",
+  "statements": [
+   "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+   "SET LOCAL statement_timeout = '30s'",
+   "LOCK TABLE app.catalogue_versions IN SHARE ROW EXCLUSIVE MODE",
+   "SELECT clock_timestamp()",
+   "SELECT value FROM meta.chain_watermarks WHERE key = $1",
+   "WITH latest AS (\n    SELECT DISTINCT ON (product_id)\n           product_id, name, brand, category_id, row_hash, is_deleted\n    FROM app.catalogue_versions\n    ORDER BY product_id, known_from DESC, id DESC\n) SELECT count(*) FROM latest l WHERE l.row_hash <> ('x' || substr(md5(COALESCE(l.name, '\\N') || chr(31) || COALESCE(l.brand, '\\N') || chr(31) || COALESCE(l.category_id::text, '\\N')), 1, 16))::bit(64)::bigint",
+   "WITH latest AS (\n    SELECT DISTINCT ON (product_id)\n           product_id, name, brand, category_id, row_hash, is_deleted\n    FROM app.catalogue_versions\n    ORDER BY product_id, known_from DESC, id DESC\n) SELECT count(*) FROM latest WHERE NOT is_deleted",
+   "WITH latest AS (\n    SELECT DISTINCT ON (product_id)\n           product_id, name, brand, category_id, row_hash, is_deleted\n    FROM app.catalogue_versions\n    ORDER BY product_id, known_from DESC, id DESC\n),\nheld AS (\n    SELECT p.id AS product_id, p.name, p.brand, p.category_id,\n           ('x' || substr(md5(COALESCE(p.name, '\\N') || chr(31) || COALESCE(p.brand, '\\N') || chr(31) || COALESCE(p.category_id::text, '\\N')), 1, 16))::bit(64)::bigint AS row_hash,\n           COALESCE((extract(epoch FROM mirrored_at) * 1000000)::bigint < $1::bigint, false) AS is_deleted\n    FROM bronze.products p\n)\nSELECT c.product_id, c.name, c.brand, c.category_id, c.row_hash, c.is_deleted,\n       (c.is_deleted AND l.product_id IS NOT NULL AND NOT l.is_deleted) AS tombstoned\nFROM held c\nLEFT JOIN latest l ON l.product_id = c.product_id\nWHERE l.product_id IS NULL OR l.is_deleted <> c.is_deleted\n   OR (l.name, l.brand, l.category_id) IS DISTINCT FROM (c.name, c.brand, c.category_id)\nUNION ALL\nSELECT l.product_id, l.name, l.brand, l.category_id, l.row_hash, true, true\nFROM latest l\nWHERE NOT l.is_deleted\n  AND NOT EXISTS (SELECT 1 FROM bronze.products p WHERE p.id = l.product_id)\nORDER BY 1",
+   "\nINSERT INTO app.catalogue_versions\n    (product_id, known_from, name, brand, category_id, row_hash, is_deleted)\nVALUES ($1, $2, $3, $4, $5, $6, $7)\n",
+   "WITH latest AS (\n    SELECT DISTINCT ON (product_id)\n           product_id, name, brand, category_id, row_hash, is_deleted\n    FROM app.catalogue_versions\n    ORDER BY product_id, known_from DESC, id DESC\n)\nSELECT\n    (SELECT count(*) FROM bronze.products p\n     LEFT JOIN latest l ON l.product_id = p.id\n     WHERE l.product_id IS NULL\n        OR l.name IS DISTINCT FROM p.name\n        OR l.brand IS DISTINCT FROM p.brand\n        OR l.category_id IS DISTINCT FROM p.category_id\n        OR l.is_deleted <> COALESCE((extract(epoch FROM mirrored_at) * 1000000)::bigint < $1::bigint, false)) AS differ,\n    (SELECT count(*) FROM latest l\n     WHERE NOT l.is_deleted\n       AND NOT EXISTS (SELECT 1 FROM bronze.products p WHERE p.id = l.product_id)) AS orphaned,\n    (SELECT count(*) FROM latest l\n     WHERE l.row_hash <> ('x' || substr(md5(COALESCE(l.name, '\\N') || chr(31) || COALESCE(l.brand, '\\N') || chr(31) || COALESCE(l.category_id::text, '\\N')), 1, 16))::bit(64)::bigint) AS mis_hashed",
+   "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n"
+  ],
+  "ok_sql": "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n",
+  "failure_sql": "\n                INSERT INTO meta.mirror_state\n                       (table_name, last_attempted_at, failures_since_ok, last_error)\n                VALUES ($1, now(), 1, $2)\n                ON CONFLICT (table_name) DO UPDATE SET\n                    last_attempted_at = now(),\n                    failures_since_ok = meta.mirror_state.failures_since_ok + 1,\n                    last_error        = EXCLUDED.last_error\n                ",
+  "self_check_mark": "self_check: ",
+  "refusals": [
+   {
+    "facts": {
+     "kind": "mis_hashed",
+     "mis_hashed": 3
+    },
+    "stamped": "self_check: CaptureRefused: self-check: 3 latest version(s) whose row_hash is not of their own row before the run — edited by hand, or a hash renderer changed; nothing written"
+   },
+   {
+    "facts": {
+     "kind": "mass_delete",
+     "tombstoned": [
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124,
+      125,
+      126,
+      127,
+      128,
+      129,
+      130,
+      131,
+      132,
+      133,
+      134,
+      135,
+      136,
+      137,
+      138,
+      139,
+      140,
+      141,
+      142,
+      143,
+      144,
+      145,
+      146,
+      147,
+      148,
+      149,
+      150,
+      151,
+      152,
+      153,
+      154,
+      155,
+      156,
+      157,
+      158,
+      159,
+      160,
+      161
+     ],
+     "live": 6000,
+     "limit": 60
+    },
+    "stamped": "self_check: CaptureRefused: mass-delete guard: 61 of the 6000 products held live would be tombstoned in one run, over the 60 allowed (e.g. id 101, 102, 103, 104, 105, 106, 107, 108, 109, 110); nothing written. A truncated or emptied bronze.products clears this once its rows are back; a retirement confirmed in KeyCRM is accepted with guard=False (pg_catalogue_write._capture_versions)"
+   },
+   {
+    "facts": {
+     "kind": "mass_delete",
+     "tombstoned": [
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124,
+      125,
+      126,
+      127,
+      128,
+      129,
+      130,
+      131,
+      132,
+      133,
+      134,
+      135,
+      136,
+      137,
+      138,
+      139,
+      140,
+      141,
+      142,
+      143,
+      144,
+      145,
+      146,
+      147,
+      148,
+      149,
+      150,
+      151
+     ],
+     "live": 120,
+     "limit": 50
+    },
+    "stamped": "self_check: CaptureRefused: mass-delete guard: 51 of the 120 products held live would be tombstoned in one run, over the 50 allowed (e.g. id 101, 102, 103, 104, 105, 106, 107, 108, 109, 110); nothing written. A truncated or emptied bronze.products clears this once its rows are back; a retirement confirmed in KeyCRM is accepted with guard=False (pg_catalogue_write._capture_versions)"
+   },
+   {
+    "facts": {
+     "kind": "self_check",
+     "differ": 1,
+     "orphaned": 2,
+     "mis_hashed": 3
+    },
+    "stamped": "self_check: CaptureRefused: self-check: 1 product(s) whose latest version is not what bronze.products holds, 2 live version(s) of a product bronze.products lacks, 3 latest row_hash(es) not of their own row; nothing written"
+   }
+  ],
+  "mass_delete": {
+   "min": 50,
+   "pct": 1,
+   "sample": 10
+  },
+  "switch": {
+   "env": "KS_ANALYTICS_CAPTURES",
+   "cases": [
+    [
+     "",
+     true
+    ],
+    [
+     "off",
+     false
+    ],
+    [
+     "OFF",
+     false
+    ],
+    [
+     "Off",
+     false
+    ],
+    [
+     " off ",
+     false
+    ],
+    [
+     "\toff\n",
+     false
+    ],
+    [
+     "\u001coff\u001f",
+     false
+    ],
+    [
+     " off　",
+     false
+    ],
+    [
+     "0",
+     false
+    ],
+    [
+     " 0 ",
+     false
+    ],
+    [
+     "false",
+     false
+    ],
+    [
+     "False",
+     false
+    ],
+    [
+     "FALSE",
+     false
+    ],
+    [
+     "on",
+     true
+    ],
+    [
+     "1",
+     true
+    ],
+    [
+     "true",
+     true
+    ],
+    [
+     "yes",
+     true
+    ],
+    [
+     "no",
+     true
+    ],
+    [
+     "offf",
+     true
+    ],
+    [
+     "o ff",
+     true
+    ],
+    [
+     "​off",
+     true
+    ],
+    [
+     "of",
+     true
+    ]
+   ]
+  },
+  "acquire_timeout_s": 20.0,
+  "stamp_timeout_s": 5.0
+ },
  "parse_cases": [
   {
    "label": "a product",
