@@ -98,7 +98,7 @@ def encode(payloads: Sequence[Any]) -> Tuple[List[bytes], Dict[bytes, str]]:
     return hashes, bodies
 
 
-_COUNT_BACKLOG = f"SELECT count(*) FROM {JOURNAL} WHERE replayed_at IS NULL"
+_COUNT_BACKLOG = f"SELECT count(*) FROM {JOURNAL} WHERE replayed_at IS NULL AND NOT live"
 _BODY_BYTES = f"SELECT pg_total_relation_size('{PAYLOADS}')"
 _KNOWN = f"SELECT sha256 FROM {PAYLOADS} WHERE sha256 = ANY($1::bytea[])"
 _STORE = (f"INSERT INTO {PAYLOADS} (sha256, body) VALUES ($1, $2) "

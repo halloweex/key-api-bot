@@ -37,16 +37,16 @@ def _harness_ddl():
 
 
 class TestTheRevision:
-    def test_it_follows_0040_and_is_the_head_the_code_requires(self):
-        """Kills: 0041 hung off anything but 0040, or the pin left behind —
+    def test_it_follows_0040_and_is_in_the_lineage_the_code_requires(self):
+        """Kills: 0041 hung off anything but 0040, or left out of the lineage —
         web would journal into tables a database at 0040 does not have."""
         from core import pg
 
         rev = _module()
         assert rev.revision == REV_ID
         assert rev.down_revision == BEFORE
-        assert pg.REQUIRED_REVISION == REV_ID
-        assert [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)][-2:] == [BEFORE, REV_ID]
+        lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
+        assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
     def test_it_runs_the_harnesses_shadow_statements_and_no_other(self):
         """The shadows production gets are the ones every harness proved the

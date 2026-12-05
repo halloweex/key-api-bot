@@ -60,14 +60,42 @@ K2_HARNESSES = {
 # them: the tables this file leaves to it.
 REVISION = REPO / "migrations" / "versions" / "0041_k2_shadow.py"
 JOURNAL_TABLES = {"meta.k2_journal", "meta.k2_payloads"}
-REVISION_TABLES = LANDING_SHADOWS | JOURNAL_TABLES
+# К2 step 4's revision grants the live tables the worker writes when a landing
+# is switched to it, and what its live loop reads (`k2_live.rs`).
+LIVE_REVISION = REPO / "migrations" / "versions" / "0042_k2_live.py"
 
 
-def _revision():
-    spec = importlib.util.spec_from_file_location("k2_shadow_revision", REVISION)
+def _load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+LIVE_GRANTED = {
+    name.strip()
+    for grant in _load(LIVE_REVISION, "k2_live_revision").LIVE_GRANTS
+    for clause in re.findall(r"\bON\s+(?:SEQUENCE\s+)?(.*?)\s+TO\s+ks_rust_worker", grant)
+    for name in clause.split(",")}
+# What the login's own script grants SELECT on stays this file's to hold,
+# whatever a revision adds to it (0042's INSERT on app.order_versions).
+_SCRIPT_SELECT = {
+    name.strip()
+    for clause in re.findall(r"GRANT\s+SELECT\s+ON\s+(.*?)\s+TO\s+ks_rust_worker\s*;",
+                             STATEMENTS, re.S)
+    for name in clause.split(",")}
+REVISION_TABLES = LANDING_SHADOWS | JOURNAL_TABLES | (LIVE_GRANTED - _SCRIPT_SELECT)
+# The landings the worker writes live, as Python names them
+# (`core.k2_executor.LIVE_LANDINGS`), and the renderings of each module's live
+# constants its live write uses. Any other rendering of a live table is a
+# write nothing granted and nothing hands over.
+LIVE_WRITES = {
+    "expense_types.rs": ("expense-types", ("upsert_sql(LIVE_TABLE)",)),
+}
+
+
+def _revision():
+    return _load(REVISION, "k2_shadow_revision")
 
 
 def _granted(kind: str) -> set:
@@ -170,7 +198,20 @@ def test_k2s_shadows_and_journal_are_the_revisions():
                           "delete_sql(LIVE_EXPENSES)", "upsert_sql(LIVE_EXPENSES)",
                           "levels_sql(LIVE_", "products_sql(offers::LIVE_",
                           "movements_sql(LIVE_", "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
-        assert rendered_live not in SOURCES, rendered_live
+        for module in K2_HARNESSES:
+            if rendered_live in (LANDING / module).read_text():
+                ported = LIVE_WRITES.get(module, ("", ()))[1]
+                assert any(rendered_live in mine for mine in ported), (module, rendered_live)
+    # A live write is handed over only for a landing Python knows the worker
+    # writes, and every live table such a write names is granted by 0042.
+    from core import k2_executor
+
+    assert set(k2_executor.LIVE_LANDINGS) == {landing for landing, _ in LIVE_WRITES.values()}
+    for module in LIVE_WRITES:
+        source = (LANDING / module).read_text()
+        for table in re.findall(r'^pub const LIVE_[A-Z_]*: &str = "([a-z_]+\.[a-z_]+)";',
+                                source, re.M):
+            assert table in LIVE_GRANTED, (module, table)
 
 
 def test_usage_on_exactly_their_schemas():

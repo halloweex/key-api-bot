@@ -82,6 +82,7 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
+use ks_worker::k2_live;
 use ks_worker::k2_replay;
 use ks_worker::landing::Landing;
 use serde_json::{Value, json};
@@ -98,6 +99,7 @@ const USAGE: &str = "usage:
   ks-worker offers --payloads FILE
   ks-worker stocks --payloads FILE
   ks-worker k2-replay [--max N]
+  ks-worker k2-live
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -423,6 +425,24 @@ async fn shutdown() {
     }
 }
 
+/// К2's live writes alone, until a signal: what `run` spawns beside the
+/// hourly copy, for a harness or a host that wants the loop by itself.
+async fn k2_live_alone() -> ExitCode {
+    let settings = match PgSettings::from_env() {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    tracing::info!("ks-worker: К2 live writes on {}", k2_live::CHANNEL);
+    tokio::select! {
+        _ = k2_live::serve(settings.options.clone(), settings.timeout) => {}
+        _ = shutdown() => {}
+    }
+    ExitCode::SUCCESS
+}
+
 async fn run() -> ExitCode {
     let settings = match PgSettings::from_env() {
         Ok(settings) => settings,
@@ -448,6 +468,14 @@ async fn run() -> ExitCode {
             k2_replay::PERIOD.as_secs()
         );
     }
+    // К2 step 4: the live writes, on their own connections. Always on: the
+    // per-landing switch in Postgres decides whether a batch is ever handed
+    // over (`executor:k2:<landing>`), and nothing is written live without it.
+    tokio::spawn(k2_live::serve(settings.options.clone(), settings.timeout));
+    tracing::info!(
+        "ks-worker: К2 live writes on {}, for the landings switched to rust",
+        k2_live::CHANNEL
+    );
     let stop = shutdown();
     tokio::pin!(stop);
     loop {
@@ -508,6 +536,7 @@ async fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("ch-sync") => once(&args[1..]).await,
         Some("k2-replay") => k2_replay_once(&args[1..]).await,
+        Some("k2-live") => k2_live_alone().await,
         Some("run") => run().await,
         Some(command) => match Landing::from_command(command) {
             Some(landing) => landing_once(landing, &args[1..]).await,

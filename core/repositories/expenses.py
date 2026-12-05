@@ -64,9 +64,18 @@ class ExpensesMixin:
         # localisation keys — is a real transformation, and a second copy of it
         # would have the two stores disagreeing about what an expense is
         # *called*.
-        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-        from core import k2_journal
+        # К2 step 4: a landing switched to Rust is written live by the worker,
+        # which answers `full_sync`'s count (`core/k2_executor.py`); None is
+        # Python's write, below.
+        from core import k2_executor, k2_journal
 
+        answer = await k2_executor.hand_over("expense-types", expense_types)
+        if answer is not None:
+            written = int(answer["expense_types"])
+            logger.info(f"Upserted {written} expense types to Postgres (Rust)")
+            return written
+
+        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
         await k2_journal.record("expense-types", expense_types)
 
         from core.landing_rows import expense_type_rows

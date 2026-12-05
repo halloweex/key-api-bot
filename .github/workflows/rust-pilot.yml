@@ -438,8 +438,9 @@ jobs:
   # makes the shadow tables and the journal, and each harness grants them as
   # that revision does where the login exists (it is made after the
   # migrations here). test_rust_k2_shadow.py runs the shadow end to end: the
-  # journal, the seed, `ks-worker k2-replay` and the night's judge. A skip
-  # fails the job.
+  # journal, the seed, `ks-worker k2-replay` and the night's judge;
+  # test_rust_k2_live.py the live write (step 4, revision 0042): Python's
+  # writer handing its batch to `ks-worker k2-live`. A skip fails the job.
   k2:
     name: K2, Python against Rust, the landing tables
     runs-on: ubuntu-latest
@@ -512,6 +513,7 @@ jobs:
             tests/integration/test_rust_k2_offers.py \
             tests/integration/test_rust_k2_stocks.py \
             tests/integration/test_rust_k2_shadow.py \
+            tests/integration/test_rust_k2_live.py \
             tests/unit/test_rust_k2_buyers_contract.py \
             tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py \
             tests/unit/test_rust_k2_categories_contract.py \

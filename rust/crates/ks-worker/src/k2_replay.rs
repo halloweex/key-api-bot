@@ -46,7 +46,8 @@ const PENDING_SQL: &str = "SELECT j.id, j.landing, j.force_update, j.skip_produc
      (SELECT string_agg(p.body, ',' ORDER BY h.ord) \
         FROM unnest(j.payloads) WITH ORDINALITY AS h(sha256, ord) \
         JOIN meta.k2_payloads p ON p.sha256 = h.sha256) AS bodies \
-     FROM meta.k2_journal j WHERE j.replayed_at IS NULL ORDER BY j.id LIMIT $1";
+     FROM meta.k2_journal j WHERE j.replayed_at IS NULL AND NOT j.live \
+     ORDER BY j.id LIMIT $1";
 
 const STAMP_SQL: &str = "UPDATE meta.k2_journal SET replayed_at = now(), answer = $2::jsonb \
      WHERE id = $1 AND replayed_at IS NULL";

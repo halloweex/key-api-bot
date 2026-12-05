@@ -2138,6 +2138,29 @@ to a Rust worker on its own, and no job runs in two processes at once.
   it deletes what the previous night compared. The admin's sync of every
   buyer and the UTM comment restore write outside the journal: a run of
   either during the shadow shows up as a difference, and is cured by a seed.
+- **К2's live write** (revision 0042, К2 step 4). Fetching from KeyCRM and
+  the sync's schedule stay Python's until К5; what moves is the write, one
+  landing at a time. A landing is switched by a person, live, with nothing
+  deployed: `docker exec keycrm-web python /app/scripts/job_executor.py set
+  k2:<landing> rust`, and back with `python` (the row `executor:k2:<landing>`
+  of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
+  refuses a landing the worker does not write live yet
+  (`core.k2_executor.LIVE_LANDINGS`: `expense-types` so far). A switched
+  writer journals its batch `live`, `NOTIFY k2_live`, and waits up to 30 s;
+  the worker's live loop (`k2_live.rs`, in `run`, two connections of its
+  login's four) claims the oldest live batch younger than 30 s
+  (`claimed_at`), re-reads the switch and the revision, checks the chain's
+  owner rows instead of claiming them, writes it as Python's writer does and
+  stamps its answer, which Python returns as its own. Python writes the batch
+  itself when the worker refuses it (`answer.reason`: `write`, `owner`,
+  `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
+  has not claimed it in 30 s (taken back; then Python asks nobody for 5
+  minutes). Each is said at ERROR, counted on
+  `meta.mirror_state['rust_k2.live']`, and named by the night as
+  `rust_k2_live_fallback` (WARN, digest). A claimed batch never answered
+  raises in the writer after 120 s more, as a failed write does. The night
+  skips a switched landing's shadows. The worker may write no
+  `meta.chain_watermarks` row (no `executor:` switch is its to write).
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest

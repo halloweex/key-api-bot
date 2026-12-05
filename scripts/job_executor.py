@@ -80,6 +80,13 @@ def _refusal(jobs: List[str], job_id: str, executor: str) -> Optional[str]:
     if executor not in job_lease.EXECUTORS:
         return (f"executor {executor!r} is neither "
                 f"{job_lease.PYTHON!r} nor {job_lease.RUST!r}")
+    from core import k2_executor
+
+    landing = job_id[len("k2:"):] if job_id.startswith("k2:") else None
+    if landing is not None and executor == job_lease.RUST and (
+            landing not in k2_executor.LIVE_LANDINGS):
+        return (f"the worker does not write {landing} live yet; it writes "
+                f"{', '.join(k2_executor.LIVE_LANDINGS) or 'none'}")
     return None
 
 
@@ -87,7 +94,11 @@ async def run(argv: List[str]) -> int:
     args = _parser().parse_args(argv)
     from core.scheduler import registered_job_ids
 
-    jobs = await registered_job_ids()
+    from core import k2_executor, k2_journal
+
+    # К2's writers switch per landing, by the same rows (core.k2_executor).
+    k2 = [k2_executor.switch_name(landing) for landing in k2_journal.LANDINGS]
+    jobs = list(await registered_job_ids()) + k2
     if args.command == "set":
         refused = _refusal(jobs, args.job_id, args.executor)
         if refused is not None:
@@ -108,6 +119,12 @@ async def run(argv: List[str]) -> int:
         if args.command == "show":
             return await _show(conn, jobs)
         before = await job_lease.set_executor(conn, args.job_id, args.executor)
+        if args.job_id in k2:
+            print(f"{job_lease.switch_key(args.job_id)}: {before!r} -> "
+                  f"{args.executor!r}. The {args.job_id[len('k2:'):]} batches are "
+                  f"written by {job_lease.executor_of(args.executor)} from the next "
+                  f"one; a batch in flight finishes first.")
+            return 0
         print(f"{job_lease.switch_key(args.job_id)}: {before!r} -> "
               f"{args.executor!r}. {args.job_id} is executed by "
               f"{job_lease.executor_of(args.executor)} from its next tick; a run "

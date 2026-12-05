@@ -289,6 +289,13 @@ pub fn upsert_sql(table: &str) -> String {
     )
 }
 
+/// The chain's owner rows Python's write claims (`chain_latch.claim`, chain
+/// 6a): the live write checks they stand instead (`k2_live::owned`).
+pub const OWNED: [&str; 1] = [LIVE_TABLE];
+
+/// The live table's statement, made once, as the shadow's is.
+static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
+
 /// The shadow's statement, made once. sqlx takes only `&'static str` for a
 /// query, so that a text built from data cannot reach one: this one is built
 /// from the constants above and nothing else.
@@ -310,6 +317,52 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -
         Ok(written) => json!({ ANSWER_KEY: written }),
         Err(error) => refused(pool, timeout, &error).await,
     }
+}
+
+/// К2 step 4: the batch into the live table, as
+/// `pg_expense_types_write.upsert_expense_types` writes it — one transaction,
+/// the owner rows first, the rows in Python's order, no state row — and
+/// `full_sync`'s answer, `{"expense_types": n}`, `n` the payloads written as
+/// Python counts them. A batch Python would refuse, or a write that fails, is
+/// refused whole, nothing written, for Python to write (or refuse) itself.
+pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
+    let rows = match rows(payloads) {
+        Ok(rows) => rows,
+        Err(refusal) => {
+            return crate::k2_live::refusal(crate::k2_live::Reason::Write, refusal.to_string());
+        }
+    };
+    match write_live(pool, timeout, &rows).await {
+        Ok(()) => json!({ ANSWER_KEY: rows.len() }),
+        Err(refused) => refused,
+    }
+}
+
+async fn write_live(
+    pool: &PgPool,
+    timeout: Duration,
+    rows: &[ExpenseTypeRow],
+) -> Result<(), Value> {
+    let failed = |error: ks_core::pg::PgError| {
+        crate::k2_live::refusal(crate::k2_live::Reason::Write, error.to_string())
+    };
+    let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;
+    crate::k2_live::owned(&mut tx, timeout, &OWNED).await?;
+    for row in rows {
+        within(
+            timeout,
+            sqlx::query(LIVE_UPSERT.as_str())
+                .bind(row.id)
+                .bind(&row.name)
+                .bind(&row.alias)
+                .bind(row.is_active)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failed)?;
+    }
+    within(timeout, tx.commit()).await.map_err(failed)?;
+    Ok(())
 }
 
 /// A batch that never reached the parse — a file that is not JSON this port
