@@ -34,6 +34,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import AsyncMock, patch
 
@@ -219,6 +220,14 @@ async def _chain6(pool, harness) -> Dict[str, Any]:
             "history": history, "capture": capture}
 
 
+def _comparable(rows: List[Tuple[Any, ...]]) -> List[Tuple[Any, ...]]:
+    """Rows whose NaN compares equal to NaN. The stocks harness's named gap
+    stores a text price "NaN", and `Decimal('NaN') == Decimal('NaN')` is
+    False, so two identical tables would read as different."""
+    return [tuple("NaN" if isinstance(value, Decimal) and value.is_nan() else value
+                  for value in row) for row in rows]
+
+
 async def _chain1(pool) -> Dict[str, Any]:
     """Chain 1 as a batch leaves it, both landings' tables whichever wrote:
     the offers and the levels with the rows the batch stamped, the movements
@@ -237,7 +246,7 @@ async def _chain1(pool) -> Dict[str, Any]:
             "ORDER BY key", list(INVENTORY_OWNERS))]
     return {"offers": await variants._rows(pool, variants.LIVE),
             "offers stamped": (await variants._touched(pool, variants.LIVE))[0],
-            "levels": await stockroom._levels(pool, stockroom.LIVE),
+            "levels": _comparable(await stockroom._levels(pool, stockroom.LIVE)),
             "levels stamped": (await stockroom._touched(pool, stockroom.LIVE))[0],
             "movements": moved,
             "astray": await stockroom._astray(pool, stockroom.LIVE, stockroom.LIVE_MOVES),
