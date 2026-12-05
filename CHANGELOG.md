@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.391
+
+- feat(rust): K2 step 4 — the orders written live (chain 3)
+
+
 ## 3.0.390
 
 - test(k2-live): compare the stock levels' NaN price by its text
