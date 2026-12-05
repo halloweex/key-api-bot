@@ -1,6 +1,6 @@
 """What `GET /api/marketing/ad-spend` reads, and the answer it builds.
 
-The spend is `app.ad_spend_daily` (revision 0042, written by
+The spend is `app.ad_spend_daily` (revision 0043, written by
 `core/ad_spend.py`), in each account's own currency, converted here, day by
 day, at the NBU's rate of that day (`bronze.nbu_rates`). A UAH account's rate
 is 1. Nothing converted is stored, so the original currency and amount are

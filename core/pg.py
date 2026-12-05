@@ -117,13 +117,21 @@ VERSION_TABLE = "alembic_version"
 # 0040_promotion_source_sms_auto` with the 0041 migrate image, which drops
 # them.
 #
-# 0042 is the ad spend imported from Meta (the owner's choice of 2026-12-02,
+# 0042 is К2 step 4: `meta.k2_journal.live` and `.claimed_at`, a batch Python
+# hands to the Rust worker to write live (`core/k2_executor.py`), and the
+# worker's grants on the live landing tables. An image before it journals no
+# live batch and never reads either column, so an image-only rollback below it
+# needs `alembic downgrade 0041_k2_shadow` with the 0042 migrate image, which
+# drops the columns and revokes the grants — after every `executor:k2:*`
+# switch is set back to `python`.
+#
+# 0043 is the ad spend imported from Meta (the owner's choice of 2026-12-02,
 # «Импорт из Meta»): `app.ad_accounts`, `app.ad_spend_daily` and
 # `bronze.nbu_rates`. The shape of 0036 to 0039: an image-only rollback below
-# it needs `alembic downgrade 0041_k2_shadow` (or further) with the 0042
+# it needs `alembic downgrade 0042_k2_live` (or further) with the 0043
 # migrate image first; the downgrade moves the stamp and keeps the tables,
 # which an older image never names.
-REQUIRED_REVISION = "0042_ad_spend"
+REQUIRED_REVISION = "0043_ad_spend"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

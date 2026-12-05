@@ -269,7 +269,14 @@ class AnalyticsStore(
         if not managers:
             return 0
 
-        from core import k2_journal
+        # К2 step 4: switched to Rust, the worker writes the batch live and
+        # answers the step's count (`core/k2_executor.py`); None is Python's
+        # write, below.
+        from core import k2_executor, k2_journal
+
+        answer = await k2_executor.hand_over("managers", managers)
+        if answer is not None:
+            return int(answer["managers"])
 
         await k2_journal.record("managers", managers)
 

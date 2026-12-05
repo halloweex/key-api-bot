@@ -38,11 +38,8 @@ def _harness_ddl():
 
 class TestTheRevision:
     def test_it_follows_0040_and_is_in_the_lineage_the_code_requires(self):
-        """Kills: 0041 hung off anything but 0040, or left out of the line
-        the code requires — web would journal into tables a database at 0040
-        does not have. It was the head until 0042, the ad spend, which
-        follows it (`tests/unit/test_ad_spend_revision.py`);
-        `test_pg_plumbing` holds the pin to the directory's head."""
+        """Kills: 0041 hung off anything but 0040, or left out of the lineage —
+        web would journal into tables a database at 0040 does not have."""
         from core import pg
 
         rev = _module()

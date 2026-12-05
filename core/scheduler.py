@@ -1067,7 +1067,7 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
-        # Job: the Meta ad spend import (daily, 06:10 Kyiv), revision 0042.
+        # Job: the Meta ad spend import (daily, 06:10 Kyiv), revision 0043.
         #
         # Each configured ad account's daily spend into `app.ad_spend_daily`:
         # the last 7 days pulled again every run, because Meta revises them,
@@ -1484,7 +1484,7 @@ class BackgroundScheduler:
                     "until a run freezes it")}
 
     async def _run_meta_ads_sync(self) -> Dict[str, Any]:
-        """The Meta ad spend import (revision 0042, `core/ad_spend.py`).
+        """The Meta ad spend import (revision 0043, `core/ad_spend.py`).
 
         Never raises, as `_run_ga4_capture` does not: a Meta, NBU or Postgres
         fault is the import's stamp and its result's `error`, not the failure

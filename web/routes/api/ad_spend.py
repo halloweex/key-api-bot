@@ -1,4 +1,4 @@
-"""Ad spend from Meta, and what a new customer cost (revision 0042).
+"""Ad spend from Meta, and what a new customer cost (revision 0043).
 
 `GET /api/marketing/ad-spend` answers the spend the job `meta_ads_sync`
 imports (`core/ad_spend.py`), in UAH and in each account's own currency, by

@@ -154,7 +154,7 @@ class HealthResponse(BaseModel):
     meta_ads: Optional[Dict[str, Any]] = Field(
         None,
         description=(
-            "The daily Meta ad spend import (revision 0042, job "
+            "The daily Meta ad spend import (revision 0043, job "
             "`meta_ads_sync`). `{\"configured\": false}` without "
             "`KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS`. Configured, "
             "also: `accounts` (how many are configured), `last_ok_age_s` and "

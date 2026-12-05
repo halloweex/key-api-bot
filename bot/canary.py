@@ -969,7 +969,7 @@ def check_backup_evidence(payload: Optional[dict]) -> "list[tuple[str, str]]":
     return [("backup_evidence_stale", "Backup evidence stale: " + "; ".join(stale))]
 
 
-# The Meta ad spend import (revision 0042, `core/ad_spend.py`), a daily job.
+# The Meta ad spend import (revision 0043, `core/ad_spend.py`), a daily job.
 # Failing for over a day: two runs in a row failed, the last success over a
 # day old or never. Stalled: no success for three days, whether or not a run
 # was attempted — the job not running at all fails nothing, and one day

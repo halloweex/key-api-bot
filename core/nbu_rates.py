@@ -3,7 +3,7 @@
 An ad account that bills in dollars reports dollars, and the cost of a new
 customer is wanted in hryvnias. So each day a non-UAH account spent is
 converted at the NBU's official rate of that day. The rates are kept in
-`bronze.nbu_rates` (revision 0042), and the spend itself is never rewritten:
+`bronze.nbu_rates` (revision 0043), and the spend itself is never rewritten:
 `app.ad_spend_daily` keeps the account's own currency and amount, and the
 reader (`core/ad_spend_read.py`) multiplies at read time. A UAH account needs
 no rate and asks the NBU nothing.

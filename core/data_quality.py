@@ -1351,6 +1351,9 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
      "tomorrow night compares again"),
     ("rust_k2_refused",
      "meta.k2_journal's answer says why; a refusal Python made too changes no row"),
+    ("rust_k2_live_fallback",
+     "meta.k2_journal (live) and the worker's log say why; Python wrote each. "
+     "Repeating: scripts/job_executor.py set k2:<landing> python"),
     # The analysts' captures (revision 0036, `core/analytics_captures.py`):
     # WARN in the digest, never a page (D8 (b)). A capture failing never
     # touched its writer's write; what is missing is a stretch of a history.

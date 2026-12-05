@@ -3,7 +3,7 @@
 The owner wants the cost of a new customer: ad spend over the people who
 bought for the first time. No spend was anywhere in this system, so the job
 `meta_ads_sync` (`core/ad_spend.py`) asks Meta for it through this client and
-keeps it in `app.ad_spend_daily` (revision 0042). This module talks HTTP and
+keeps it in `app.ad_spend_daily` (revision 0043). This module talks HTTP and
 nothing else: it reads no database and writes no file.
 
 CONFIGURATION (all optional; without the first two the import stands down)

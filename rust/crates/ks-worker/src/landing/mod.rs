@@ -163,4 +163,37 @@ impl Landing {
             }
         }
     }
+
+    /// The live write of a batch, with every side effect of Python's writer
+    /// (К2 step 4, [`crate::k2_live`]): the writer's answer, or
+    /// `{"refused": why}` for Python to write the batch itself. A landing not
+    /// yet written live is refused whole.
+    pub async fn ship_live(self, pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
+        match self {
+            Landing::ExpenseTypes => expense_types::ship_live(pool, timeout, payloads).await,
+            Landing::Managers => managers::ship_live(pool, timeout, payloads).await,
+            _ => crate::k2_live::refusal(
+                crate::k2_live::Reason::Unported,
+                format!("the worker does not write {} live yet", self.command()),
+            ),
+        }
+    }
+
+    /// [`Landing::ship_live`] of a batch as text, as [`Landing::ship_text`]
+    /// reads one; a text that is not a JSON list is refused, nothing counted:
+    /// Python writes it.
+    pub async fn ship_live_text(self, pool: &PgPool, timeout: Duration, text: &[u8]) -> Value {
+        let kind = self.kind();
+        match serde_json::from_slice::<Value>(text) {
+            Ok(Value::Array(payloads)) => self.ship_live(pool, timeout, &payloads).await,
+            Ok(_) => crate::k2_live::refusal(
+                crate::k2_live::Reason::Write,
+                format!("the {kind} payloads are not a JSON list"),
+            ),
+            Err(error) => crate::k2_live::refusal(
+                crate::k2_live::Reason::Write,
+                format!("the {kind} payloads are not JSON this port reads: {error}"),
+            ),
+        }
+    }
 }

@@ -102,7 +102,7 @@ BOT_TOKEN=<telegram_bot_token>
 KEYCRM_API_KEY=<keycrm_api_key>
 ADMIN_USER_IDS=123456789,987654321
 DASHBOARD_URL=https://ksanalytics.duckdns.org
-# Optional: the Meta ad spend import (revision 0042), see "Ad spend from Meta"
+# Optional: the Meta ad spend import (revision 0043), see "Ad spend from Meta"
 KS_META_ACCESS_TOKEN=<system_user_token_with_ads_read>
 KS_META_AD_ACCOUNT_IDS=<ad_account_id>[,<another_ad_account_id>]
 KS_META_APP_SECRET=<app_secret>        # optional: adds appsecret_proof
@@ -176,7 +176,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/customers/sms/channels` | Configured channels and tariff; `include_balance=true` adds the gateway's balance |
 | `/api/customers/sms-audience-presets` | Saved audiences; PUT/DELETE by name (needs `sms` view/edit) |
 | `/api/traffic/funnel` | The site's purchase funnel from GA4, live: the period, the one before and a year ago, by traffic type, channel group and device (tab `traffic`). `country=ua` (default: Ukraine and the visitors GA4 could not place; abroad is mostly bots) or `all`. 503 "not configured" without the key — see "Воронка сайта из GA4" |
-| `/api/marketing/ad-spend` | Ad spend imported from Meta (revision 0042), by day or calendar month (`granularity`), in UAH at each day's NBU rate and in each account's own currency, per account and, with `by_campaign=true`, per campaign; beside it the new retail customers of the same days and `cost_per_new_customer` (tab `marketing`). Only the days the import covers (`spend_from`..`spend_through`). 503 "not configured" or "not imported yet" while nothing is imported — see "Ad spend from Meta" |
+| `/api/marketing/ad-spend` | Ad spend imported from Meta (revision 0043), by day or calendar month (`granularity`), in UAH at each day's NBU rate and in each account's own currency, per account and, with `by_campaign=true`, per campaign; beside it the new retail customers of the same days and `cost_per_new_customer` (tab `marketing`). Only the days the import covers (`spend_from`..`spend_through`). 503 "not configured" or "not imported yet" while nothing is imported — see "Ad spend from Meta" |
 | `/api/me/send-file` | A CSV the page already holds, sent by the bot to the requester's own chat — how every export works inside the Telegram Mini App, whose WebView saves no download (POST, any session; `utils/deliverFile.ts`) |
 | `/api/admin/users/{id}/features` | Which tabs one account may open (PATCH, admin) |
 | `/api/managers` | Managers with sales_type and 365d revenue (admin only) |
@@ -298,7 +298,7 @@ before web and the bot on every deploy). DuckDB held all of this until step
 bronze ── what KeyCRM serves, as one parse writes it        (the write chains)
   orders ─┬─ order_products      products ── categories      offers ── offer_stocks
           └─ expenses ── expense_types     buyers ── buyer_contacts     managers
-  nbu_rates (the NBU's official rate a day, for the ad spend; revision 0042)
+  nbu_rates (the NBU's official rate a day, for the ad spend; revision 0043)
 silver ── derived from bronze by pg_warehouse_derive, on a signal
   orders (one row per order: sales_type, order_date in Kyiv, is_return …)
   order_utm (the parsed attribution)       order_lines (a view)
@@ -327,7 +327,7 @@ meta ──── the store's own bookkeeping
 - `app.promotion_versions` - every saved state of a planned promotion (revision 0039): the current state is the highest `version`, the state as of T the highest recorded at T or earlier; a promotion's id comes from the sequence `app.promotion_ids`. Append-only, one writer, `core/promotions.py` (see "Календарь акций"). `source` is `form`, `form_from_sms`, or `sms_auto` (revision 0040: written by the server when an SMS send creates the promotion; the promotion is unconfirmed while its current version carries it)
 - `app.promotion_checkins` - the answers to the bot's Monday question; `none` is an answer and is kept. Written by the bot through its store port (`core.promo_asks.RECORD_NONE_SQL`)
 - `app.promotion_asks` - one row per ISO week the Monday question went out (`week_start`, its Monday): the ledger of the daily `promo_weekly_ask`
-- `app.ad_spend_daily` / `app.ad_accounts` - the ad spend imported from Meta (revision 0042): one row per (platform, account, campaign, day) in the account's currency, `campaign_id IS NULL` the account's own total (read one grain or the other, never their sum), and the accounts with the import's progress (`synced_from`..`synced_through`). `app` because Meta keeps 37 months and older spend exists here alone; one writer, `core/ad_spend.py`. `bronze.nbu_rates` - the NBU's rate per (currency, day) for them, `rate_date` earlier than `date` when carried forward; one writer, `core/nbu_rates.py` (see "Ad spend from Meta")
+- `app.ad_spend_daily` / `app.ad_accounts` - the ad spend imported from Meta (revision 0043): one row per (platform, account, campaign, day) in the account's currency, `campaign_id IS NULL` the account's own total (read one grain or the other, never their sum), and the accounts with the import's progress (`synced_from`..`synced_through`). `app` because Meta keeps 37 months and older spend exists here alone; one writer, `core/ad_spend.py`. `bronze.nbu_rates` - the NBU's rate per (currency, day) for them, `rate_date` earlier than `date` when carried forward; one writer, `core/nbu_rates.py` (see "Ad spend from Meta")
 - `app.dashboard_users`, `app.role_permissions` - Access (see "Which tabs one person may open"); `app.authorized_users`, `app.user_preferences` - the bot's
 - `app.sms_campaigns`, `app.sms_campaign_members`, `app.sms_dlr_events`, `app.marketing_optouts` - The SMS campaigns, their rosters, delivery reports and opt-outs
 - `app.alert_series` / `app.alert_events` - The alert journal
@@ -548,11 +548,15 @@ only through that revision's own module, and an older migrate image has none.
    0041's, `… alembic downgrade 0040_promotion_source_sms_auto`; that one
    also drops К2's shadow (0041: the thirteen `*_rust` tables and the Rust
    worker's journal, which hold nothing the live tables do not). For one
-   between 0041's and 0042's, `… alembic downgrade 0041_k2_shadow`. Either
-   way the ad spend imported from Meta (0042, three tables) stays, an image
-   below 0042 has no import and no `/api/marketing/ad-spend`, and the next
-   run of a 0042 image after the roll forward pulls the days it missed,
-   from where its last completed pull stopped.
+   between 0041's and 0042's, `… alembic downgrade 0041_k2_shadow`, which
+   revokes the worker's live grants and drops two columns of its journal
+   (0042, К2's live write): set every `executor:k2:*` switch back to
+   `python` first. For one between 0042's and 0043's, `… alembic downgrade
+   0042_k2_live`. In every case the ad spend imported from Meta (0043,
+   three tables) stays, an image below 0043 has no import and no
+   `/api/marketing/ad-spend`, and the next run of a 0043 image after the
+   roll forward pulls the days it missed, from where its last completed
+   pull stopped.
 2. **The images, at once**: tag the target as `latest` for web, bot and
    migrate — `…:rollback-step14`, or `docker pull …/keycrm-<image>:<VERSION>`
    for an earlier version by number, which every deploy pushes beside
@@ -567,7 +571,8 @@ wait for `migrate` to complete successfully; the older migrate image's own
 `alembic upgrade head` exits 255 ("Can't locate revision identified by" the
 database's revision, `'0036_analytics_captures'`, `'0037_frozen_month_goals'`,
 `'0038_order_discounts'`, `'0039_promotions'`, `'0040_promotion_source_sms_auto'`,
-`'0041_k2_shadow'` or `'0042_ad_spend'`), so web and bot are left `Created`, not running
+`'0041_k2_shadow'`, `'0042_k2_live'` or `'0043_ad_spend'`), so web and bot are
+left `Created`, not running
 (measured with Compose 2.23). A revert deployed first is the same outage for
 the whole CI build and deploy, and by then `latest` is the older migrate
 image, which cannot step down. The other order costs seconds: between steps
@@ -1144,14 +1149,14 @@ Telegram-id через запятую, пустой по умолчанию, к�
 `/api/revenue/forecast` отдаёт `planned_promotions` только тому, у кого есть
 её view, остальным — null (`web/routes/api/analytics.py`).
 
-**Фаза 2 — реклама**: расход из Meta по дням импортируется с ревизии 0042
+**Фаза 2 — реклама**: расход из Meta по дням импортируется с ревизии 0043
 («Ad spend from Meta» ниже), без экрана; план бюджета на месяц не построен.
 
 **Откат ниже 0039** — сдвиг штампа (`alembic downgrade 0038_order_discounts`
 образом migrate на 0039, см. «Rolling back below a revision»); таблицы и их
 строки остаются.
 
-### Ad spend from Meta (revision 0042)
+### Ad spend from Meta (revision 0043)
 
 The owner wants to know what a new customer costs: new retail customers fell
 about 40 % since summer 2026, and nothing in this system knew the ad spend
@@ -1160,7 +1165,7 @@ owner chose «Импорт из Meta» on 2026-12-02. This is the backend: no sc
 yet. The chart of the cost per new customer comes after a mockup on real
 data.
 
-**What is stored.** Three tables (revision 0042). `app.ad_spend_daily` holds
+**What is stored.** Three tables (revision 0043). `app.ad_spend_daily` holds
 one row per (platform, ad account, campaign, day): the spend in the account's
 own currency, the currency code, impressions, clicks, the campaign's name, and
 `fetched_at`. `campaign_id IS NULL` is the account's own total for the day,
@@ -2215,7 +2220,7 @@ whole reason the group is read from the source now.
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |
-| `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0042). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
+| `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0043). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
 | `traffic_report` | daily 09:45 | last complete week's attribution to the admins — sends once, then quiet |
@@ -2297,6 +2302,29 @@ to a Rust worker on its own, and no job runs in two processes at once.
   it deletes what the previous night compared. The admin's sync of every
   buyer and the UTM comment restore write outside the journal: a run of
   either during the shadow shows up as a difference, and is cured by a seed.
+- **К2's live write** (revision 0042, К2 step 4). Fetching from KeyCRM and
+  the sync's schedule stay Python's until К5; what moves is the write, one
+  landing at a time. A landing is switched by a person, live, with nothing
+  deployed: `docker exec keycrm-web python /app/scripts/job_executor.py set
+  k2:<landing> rust`, and back with `python` (the row `executor:k2:<landing>`
+  of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
+  refuses a landing the worker does not write live yet
+  (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers` so far). A switched
+  writer journals its batch `live`, `NOTIFY k2_live`, and waits up to 30 s;
+  the worker's live loop (`k2_live.rs`, in `run`, two connections of its
+  login's four) claims the oldest live batch younger than 30 s
+  (`claimed_at`), re-reads the switch and the revision, checks the chain's
+  owner rows instead of claiming them, writes it as Python's writer does and
+  stamps its answer, which Python returns as its own. Python writes the batch
+  itself when the worker refuses it (`answer.reason`: `write`, `owner`,
+  `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
+  has not claimed it in 30 s (taken back; then Python asks nobody for 5
+  minutes). Each is said at ERROR, counted on
+  `meta.mirror_state['rust_k2.live']`, and named by the night as
+  `rust_k2_live_fallback` (WARN, digest). A claimed batch never answered
+  raises in the writer after 120 s more, as a failed write does. The night
+  skips a switched landing's shadows. The worker may write no
+  `meta.chain_watermarks` row (no `executor:` switch is its to write).
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest
@@ -3239,7 +3267,7 @@ migration now stops both in one place instead.
 
 **Deploying it needs all three images, migrate first.** `REQUIRED_REVISION`
 moved to `0010_order_versions` at the time and `require_revision` raises on any
-mismatch, ahead or behind. It is `0042_ad_spend` today, and every
+mismatch, ahead or behind. It is `0043_ad_spend` today, and every
 revision since has inherited the same rule: rebuild and push `keycrm-migrate`
 alongside `keycrm-web`, and let `docker wait ks-migrate` finish first. The bot
 checks it too, but only in `initialise()`, so a running bot survives the

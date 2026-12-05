@@ -1,4 +1,4 @@
-"""Ad spend imported daily from Meta: the job `meta_ads_sync` (revision 0042).
+"""Ad spend imported daily from Meta: the job `meta_ads_sync` (revision 0043).
 
 The owner wants to know what a new customer costs, and nothing in this system
 knew the spend. This job keeps each ad account's daily spend in
@@ -39,7 +39,7 @@ pulled.
 - Replaced, not only upserted: inside the re-pull window a row Meta no longer
   lists is deleted, unless the whole range came back empty (`write_month`).
   Older rows are never deleted: they are history, and past 37 months the
-  only copy (revision 0042's docstring).
+  only copy (revision 0043's docstring).
 
 FAILURE
 

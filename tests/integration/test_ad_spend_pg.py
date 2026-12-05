@@ -1,4 +1,4 @@
-"""The Meta ad spend import against a real PostgreSQL (revision 0042).
+"""The Meta ad spend import against a real PostgreSQL (revision 0043).
 
 The suite's database is at the head. Meta and the NBU are
 `tests/helpers/meta_ads_fakes` over `httpx.MockTransport`; everything else is
@@ -41,7 +41,7 @@ DSN = os.getenv("KS_PG_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
 
 CURRENT = pg.REQUIRED_REVISION
-BEFORE = "0041_k2_shadow"
+BEFORE = "0042_k2_live"
 TABLES = ("app.ad_spend_daily", "app.ad_accounts", "bronze.nbu_rates")
 TODAY = date(2024, 3, 5)
 
