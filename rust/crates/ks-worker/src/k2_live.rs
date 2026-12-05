@@ -158,7 +158,7 @@ pub const SIGNAL_LAYER: &str = "warehouse";
 /// `pg_derivation.MARK_LOCK_TIMEOUT`.
 const MARK_LOCK_TIMEOUT: &str = "1s";
 /// `pg_derivation._MARK`, its text as Python sends it.
-const MARK_SQL: &str = "
+pub const MARK_SQL: &str = "
     UPDATE meta.derivation_signal
        SET requested = requested + 1, requested_at = now()
      WHERE layer = $1

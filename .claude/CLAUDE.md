@@ -2315,7 +2315,7 @@ to a Rust worker on its own, and no job runs in two processes at once.
   of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
   refuses a landing the worker does not write live yet
   (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
-  `products`, `offers`, `stocks` so far). A switched
+  `products`, `offers`, `stocks`, `orders` so far). A switched
   writer journals its batch `live` and waits up to 30 s; the worker's live
   loop (`k2_live.rs`, in `run`) looks every second and claims the oldest live
   batch younger than 30 s
@@ -2342,6 +2342,26 @@ to a Rust worker on its own, and no job runs in two processes at once.
   switched an offer new since would show at night as
   `rust_k2_movements_differ`, a difference of the shadow and not of the
   live tables.
+  The orders (chain 3, `landing/orders/live.rs`) are handed over at the one
+  call every order step makes, `core.sync_service.land_orders`: the minute's
+  window, the full sync's chunks, the 05:15 refresh and the repairs by id,
+  under the locks they already hold. The worker runs Python's transaction
+  statement for statement: the read before the latch (an idle batch answers
+  from it, no owner row looked at), the 60 s statement timeout, chain 3's
+  four owner rows checked, the decision under lock, the stale expenses
+  deleted and kept in `app.expense_deletions` with their stamp (by
+  `KS_ANALYTICS_CAPTURES`), the expenses written, the headers, a version of
+  every header that moved archived in `app.order_versions` by Python's own
+  statement, the lines, the watermarks and the derivation's mark in a
+  savepoint inside a savepoint. Its answer is `UpsertResult` and the
+  expenses in their state, read back as the writer's own return
+  (`pg_orders_write.result_of_live_answer`); its refused orders are under
+  `refused_orders`, never `refused`, the protocol's word. It leaves to Python
+  a batch holding an order Python refuses (the repairs ledger Python's words
+  for it in `app.order_backfill_misses`), a value Postgres refuses (Python
+  writes it order by order) and a capture that fails. Revision 0042's grants
+  cover it; nothing is added. Orders are switched only after seven clean
+  nights of their shadow, and never before the owner's yes.
   Python writes the batch
   itself when the worker refuses it (`answer.reason`: `write`, `owner`,
   `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
