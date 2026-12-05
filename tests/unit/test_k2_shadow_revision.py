@@ -59,9 +59,11 @@ class TestTheRevision:
         up = replay.statements(rev, "upgrade")
         for statement in rev.SHADOW_DDL:
             assert statement in up
-        made = set(re.findall(r"CREATE TABLE IF NOT EXISTS ([a-z_]+\.[a-z_]+)", "\n".join(up)))
-        assert made == set(rev.SHADOWS)
-        assert all(t.endswith("_rust") for t in made)
+        made = set(re.findall(
+            r"CREATE TABLE IF NOT EXISTS ([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)", "\n".join(up)))
+        journal = {"meta.k2_journal", "meta.k2_payloads"}
+        assert made == set(rev.SHADOWS) | journal
+        assert all(t.endswith("_rust") for t in made - journal)
 
     def test_its_grants_are_the_harnesses_and_the_journals(self):
         """Kills: a grant the worker lacks in production but has in the
@@ -86,8 +88,10 @@ class TestTheRevision:
         body = "\n".join(replay.statements(rev, "upgrade"))
         for landing in rev.LANDINGS:
             assert f"'{landing}'" in body
-        assert "CREATE TABLE meta.k2_journal" in body
-        assert "CREATE TABLE meta.k2_payloads" in body
+        # IF NOT EXISTS: the revision tests stamp an older revision over a
+        # schema already at head and upgrade again (test_it_applies_twice).
+        assert "CREATE TABLE IF NOT EXISTS meta.k2_journal" in body
+        assert "CREATE TABLE IF NOT EXISTS meta.k2_payloads" in body
         assert "WHERE replayed_at IS NULL" in body
 
     def test_the_downgrade_drops_everything_it_made(self):

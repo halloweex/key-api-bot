@@ -97,14 +97,14 @@ LANDINGS = ("buyers", "categories", "expense-types", "managers", "offers", "orde
 
 JOURNAL_DDL = (
     """
-    CREATE TABLE meta.k2_payloads (
+    CREATE TABLE IF NOT EXISTS meta.k2_payloads (
         sha256    BYTEA PRIMARY KEY CHECK (octet_length(sha256) = 32),
         body      TEXT NOT NULL,
         stored_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
     """,
     """
-    CREATE TABLE meta.k2_journal (
+    CREATE TABLE IF NOT EXISTS meta.k2_journal (
         id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         landing       TEXT NOT NULL CHECK (landing IN ({landings})),
         force_update  BOOLEAN NOT NULL DEFAULT FALSE,
@@ -116,7 +116,8 @@ JOURNAL_DDL = (
     )
     """.format(landings=", ".join(f"'{name}'" for name in LANDINGS)),
     # What the worker reads every minute, and what the bound counts.
-    "CREATE INDEX k2_journal_unreplayed ON meta.k2_journal (id) WHERE replayed_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS k2_journal_unreplayed ON meta.k2_journal (id) "
+    "WHERE replayed_at IS NULL",
     "COMMENT ON TABLE meta.k2_journal IS 'К2 shadow: one row per Python writer call, its "
     "batch as payload hashes in order; replayed by the Rust worker (revision 0041)'",
     "COMMENT ON TABLE meta.k2_payloads IS 'К2 shadow: each payload a writer was handed, once, "
