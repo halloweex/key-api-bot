@@ -3,10 +3,15 @@
 //!
 //! ```text
 //! ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
+//! ks-worker buyers --payloads FILE
 //! ks-worker expense-types --payloads FILE
 //! ks-worker managers --payloads FILE
 //! ks-worker categories --payloads FILE
+//! ks-worker orders --payloads FILE [--force-update] [--skip-products]
 //! ks-worker products --payloads FILE
+//! ks-worker offers --payloads FILE
+//! ks-worker stocks --payloads FILE
+//! ks-worker k2-replay [--max N]
 //! ks-worker run
 //! ```
 //!
@@ -26,7 +31,22 @@
 //! `upsert_categories`, into the shadow beside chain 6's categories,
 //! `{"categories": n}` or `{"categories_error": …}`. `products` is the
 //! fourth (`ks_worker::landing::products`), the catalogue the hourly step
-//! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`.
+//! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`. `offers` opens chain 1
+//! (`ks_worker::landing::offers`): the offer→product map the inventory step
+//! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`. `stocks`
+//! follows (`ks_worker::landing::stocks`): the levels the same step hands to
+//! `upsert_stocks` and the movements they imply, `{"stocks": n}` or
+//! `{"stocks_error": …}`.
+//! `orders` opens chain 3 (`ks_worker::landing::orders`): a page of orders as
+//! the sync hands it to `upsert_orders_with_expenses`, headers, lines and
+//! expenses into the shadows beside chain 3's three tables, with that
+//! function's two flags; its answer carries `UpsertResult`'s counts and the
+//! expenses', `{"orders": n, …, "expenses": n, "expenses_deleted": n}`, or
+//! `{"orders_error": …}`.
+//! `buyers` is chain 4's (`ks_worker::landing::buyers`): the buyers the
+//! buyers step fetches by id and hands to `upsert_buyers`, into the shadows
+//! beside `bronze.buyers` and `bronze.buyer_contacts`, `{"buyers": n}` or
+//! `{"buyers_error": …}`.
 //!
 //! `ch-sync` is one run, its answer on stdout: Python's keys
 //! (`_run_ch_sync`'s result) when it ran, exit 1 when either half failed; or
@@ -41,10 +61,14 @@
 //! takes its lease — `ch_sync` for live, `ch_sync:shadow` for the shadow —
 //! and a lease another process holds is `lease_held`.
 //!
+//! `k2-replay` is one pass over the journal of what Python's К2 writers were
+//! handed (`ks_worker::k2_replay`), into the shadows, under the lease
+//! `k2:shadow`; its answer on stdout, exit 1 on an error.
+//!
 //! `run` is the long-running worker: an hourly tick, as `IntervalTrigger(hours=1)`
 //! fires — the first an hour after the start — each tick asking the switch
 //! afresh, and running the shadow too when `KS_WORKER_SHADOW` lists
-//! `ch_sync`. Nothing in К1 starts this process anywhere.
+//! `ch_sync`; and, when it lists `k2`, the К2 journal replayed every minute.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -58,21 +82,34 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
-use ks_worker::landing::{categories, expense_types, managers, products};
+use ks_worker::k2_replay;
+use ks_worker::landing::Landing;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const USAGE: &str = "usage:
   ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
+  ks-worker buyers --payloads FILE
   ks-worker expense-types --payloads FILE
   ks-worker managers --payloads FILE
   ks-worker categories --payloads FILE
+  ks-worker orders --payloads FILE [--force-update] [--skip-products]
   ks-worker products --payloads FILE
+  ks-worker offers --payloads FILE
+  ks-worker stocks --payloads FILE
+  ks-worker k2-replay [--max N]
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
 const SHADOW_ENV: &str = "KS_WORKER_SHADOW";
 const PERIOD: Duration = Duration::from_secs(3600);
+/// The most К2 batches one minute's pass replays; the rest wait a minute.
+const REPLAY_PER_TICK: u64 = 500;
+
+/// Whether `KS_WORKER_SHADOW` lists `name`.
+fn shadows(name: &str) -> bool {
+    config::trimmed(SHADOW_ENV).is_some_and(|jobs| jobs.split(',').any(|job| job.trim() == name))
+}
 
 struct Once {
     target: Target,
@@ -185,6 +222,68 @@ async fn run_once(
     result
 }
 
+/// One pass over the К2 journal under its lease, `k2:shadow` (К0): the seed
+/// and the night's judge take it to keep the shadows still while they read.
+async fn replay_k2(settings: &PgSettings, pool: &PgPool, limit: u64) -> Value {
+    let name = lease_name(k2_replay::NAME, true);
+    let lease = match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
+        .try_acquire(&name)
+        .await
+    {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return json!({
+                "skipped": true,
+                "reason": "lease_held",
+                "lease": name,
+                "lease_key": lease_key(&name).to_string(),
+            });
+        }
+        Err(error) => return json!({ "error": error.to_string() }),
+    };
+    let answer = match k2_replay::replay(pool, settings.timeout, limit).await {
+        Ok(outcome) => outcome.answer(),
+        Err(error) => json!({ "error": error.to_string() }),
+    };
+    if let Err(error) = lease.release().await {
+        tracing::warn!("{name}: {error}");
+    }
+    answer
+}
+
+/// `k2-replay [--max N]`: one pass, its answer on stdout; exit 1 on an error.
+async fn k2_replay_once(args: &[String]) -> ExitCode {
+    let limit = match args {
+        [] => u64::MAX,
+        [flag, value] if flag == "--max" => match value.parse::<u64>() {
+            Ok(limit) => limit,
+            Err(_) => {
+                eprintln!("--max needs a count\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let answer = match PgSettings::from_env() {
+        Err(error) => json!({ "error": error.to_string() }),
+        Ok(settings) => {
+            let pool = settings.pool();
+            let answer = replay_k2(&settings, &pool, limit).await;
+            pool.close().await;
+            answer
+        }
+    };
+    println!("{answer}");
+    if answer.get("error").is_some() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 async fn once(args: &[String]) -> ExitCode {
     let options = match parse(args) {
         Ok(options) => options,
@@ -229,61 +328,20 @@ async fn once(args: &[String]) -> ExitCode {
     }
 }
 
-/// К2's tables, each run once on a file of KeyCRM payloads.
-#[derive(Clone, Copy)]
-enum Landing {
-    ExpenseTypes,
-    Managers,
-    Categories,
-    Products,
-}
-
-impl Landing {
-    fn command(self) -> &'static str {
-        match self {
-            Landing::ExpenseTypes => "expense-types",
-            Landing::Managers => "managers",
-            Landing::Categories => "categories",
-            Landing::Products => "products",
+/// `--payloads FILE`, and for the orders their two flags.
+fn landing_options(landing: Landing, args: &[String]) -> Option<(PathBuf, Landing)> {
+    let mut path = None;
+    let mut landing = landing;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), &mut landing) {
+            ("--payloads", _) if path.is_none() => path = Some(PathBuf::from(args.next()?)),
+            ("--force-update", Landing::Orders(mode)) => mode.force_update = true,
+            ("--skip-products", Landing::Orders(mode)) => mode.skip_products = true,
+            _ => return None,
         }
     }
-
-    /// What one payload is, as a refusal names it.
-    fn kind(self) -> &'static str {
-        match self {
-            Landing::ExpenseTypes => "expense-type",
-            Landing::Managers => "manager",
-            Landing::Categories => "category",
-            Landing::Products => "product",
-        }
-    }
-
-    fn error_key(self) -> &'static str {
-        match self {
-            Landing::ExpenseTypes => expense_types::ERROR_KEY,
-            Landing::Managers => managers::ERROR_KEY,
-            Landing::Categories => categories::ERROR_KEY,
-            Landing::Products => products::ERROR_KEY,
-        }
-    }
-
-    async fn ship(self, pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
-        match self {
-            Landing::ExpenseTypes => expense_types::ship_shadow(pool, timeout, payloads).await,
-            Landing::Managers => managers::ship_shadow(pool, timeout, payloads).await,
-            Landing::Categories => categories::ship_shadow(pool, timeout, payloads).await,
-            Landing::Products => products::ship_shadow(pool, timeout, payloads).await,
-        }
-    }
-
-    async fn refused(self, pool: &PgPool, timeout: Duration, why: &str) -> Value {
-        match self {
-            Landing::ExpenseTypes => expense_types::refused(pool, timeout, why).await,
-            Landing::Managers => managers::refused(pool, timeout, why).await,
-            Landing::Categories => categories::refused(pool, timeout, why).await,
-            Landing::Products => products::refused(pool, timeout, why).await,
-        }
-    }
+    Some((path?, landing))
 }
 
 /// One К2 table, once: the payloads in `--payloads FILE` into the shadow
@@ -291,12 +349,9 @@ impl Landing {
 /// touches nothing; a file that is not a JSON list is a refusal, counted on
 /// the shadow's state row like any other.
 async fn landing_once(landing: Landing, args: &[String]) -> ExitCode {
-    let path = match args {
-        [flag, path] if flag == "--payloads" => PathBuf::from(path),
-        _ => {
-            eprintln!("{} needs --payloads FILE\n{USAGE}", landing.command());
-            return ExitCode::from(2);
-        }
+    let Some((path, landing)) = landing_options(landing, args) else {
+        eprintln!("{} needs --payloads FILE\n{USAGE}", landing.command());
+        return ExitCode::from(2);
     };
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -310,20 +365,7 @@ async fn landing_once(landing: Landing, args: &[String]) -> ExitCode {
         Err(error) => json!({ error_key: error.to_string() }),
         Ok(settings) => {
             let pool = settings.pool();
-            let kind = landing.kind();
-            let answer = match serde_json::from_slice::<Value>(&bytes) {
-                Ok(Value::Array(payloads)) => {
-                    landing.ship(&pool, settings.timeout, &payloads).await
-                }
-                Ok(_) => {
-                    let why = format!("the {kind} payloads are not a JSON list");
-                    landing.refused(&pool, settings.timeout, &why).await
-                }
-                Err(error) => {
-                    let why = format!("the {kind} payloads are not JSON this port reads: {error}");
-                    landing.refused(&pool, settings.timeout, &why).await
-                }
-            };
+            let answer = landing.ship_text(&pool, settings.timeout, &bytes).await;
             pool.close().await;
             answer
         }
@@ -389,17 +431,39 @@ async fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let shadow = config::trimmed(SHADOW_ENV)
-        .is_some_and(|jobs| jobs.split(',').any(|job| job.trim() == JOB_ID));
+    let shadow = shadows(JOB_ID);
+    let k2 = shadows(k2_replay::NAME);
     let pool = settings.pool();
     let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut replays = tokio::time::interval_at(
+        tokio::time::Instant::now() + k2_replay::PERIOD,
+        k2_replay::PERIOD,
+    );
+    replays.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tracing::info!(shadow, "ks-worker: {JOB_ID} every {} s", PERIOD.as_secs());
+    if k2 {
+        tracing::info!(
+            "ks-worker: the К2 journal replayed every {} s",
+            k2_replay::PERIOD.as_secs()
+        );
+    }
     let stop = shutdown();
     tokio::pin!(stop);
     loop {
         tokio::select! {
             _ = ticks.tick() => {}
+            _ = replays.tick(), if k2 => {
+                let answer = replay_k2(&settings, &pool, REPLAY_PER_TICK).await;
+                if answer.get("error").is_some() {
+                    tracing::warn!("К2 replay: {answer}");
+                } else if answer["replayed"].as_u64().is_some_and(|n| n > 0) {
+                    tracing::info!("К2 replay: {answer}");
+                } else {
+                    tracing::debug!("К2 replay: {answer}");
+                }
+                continue;
+            }
             _ = &mut stop => break,
         }
         let clickhouse = match ClickHouse::from_env() {
@@ -443,12 +507,16 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("ch-sync") => once(&args[1..]).await,
-        Some("expense-types") => landing_once(Landing::ExpenseTypes, &args[1..]).await,
-        Some("managers") => landing_once(Landing::Managers, &args[1..]).await,
-        Some("categories") => landing_once(Landing::Categories, &args[1..]).await,
-        Some("products") => landing_once(Landing::Products, &args[1..]).await,
+        Some("k2-replay") => k2_replay_once(&args[1..]).await,
         Some("run") => run().await,
-        _ => {
+        Some(command) => match Landing::from_command(command) {
+            Some(landing) => landing_once(landing, &args[1..]).await,
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
+        None => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }

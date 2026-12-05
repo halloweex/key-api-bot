@@ -420,7 +420,7 @@ services:
       # block says GA4 is not connected and nothing is asked of Google.
       - KS_GA4_PROPERTY_ID=${KS_GA4_PROPERTY_ID:-461490434}
       - KS_GA4_KEY_FILE=/run/secrets/ks/ga4-reader.json
-      # The daily ad spend import from Meta's Marketing API (revision 0041,
+      # The daily ad spend import from Meta's Marketing API (revision 0042,
       # job meta_ads_sync, core/ad_spend.py). All four come from .env and
       # all may be absent: without the token or an account id the job stands
       # down and /api/marketing/ad-spend answers 503 "not configured". The
@@ -507,6 +507,11 @@ services:
       # The /api request log (nginx.conf, `ks_api`), on the host so it outlives
       # this container. Its bound is the `api-log` service below.
       - /var/log/ks-api:/var/log/ks-api
+      # The host's other sites (.claude/CLAUDE.md, "Other sites on this
+      # host"): every other app on this host that needs 80 or 443 keeps its own
+      # folder under /opt/nginx-sites, written by that app's own installer and
+      # never by a deploy of this project. Read-only: nginx only reads them.
+      - /opt/nginx-sites:/etc/nginx/sites:ro
     depends_on:
       web:
         condition: service_healthy
@@ -536,7 +541,7 @@ services:
   # profiled container alone, and a plain `pull` skips its image.
   #
   # It reads Postgres as `ks_rust_api` (deploy/rust/ks_rust_api.sql): SELECT
-  # on the six tables it reads and nothing else, and a statement or a lock
+  # on the nine tables it reads and nothing else, and a statement or a lock
   # wait past the role's limits handed to Python. So "the pilot writes
   # nothing" is held by the grants and not only by the code. The role is
   # created by hand on the owner's yes; until then, or with no
@@ -606,7 +611,10 @@ services:
   # it ships the shadow: the `*_rust` tables in ClickHouse and the
   # `rust_shadow.*` rows in meta.mirror_state, which only the nightly judge
   # reads (core/ch_rust_shadow.py, layer `rust_shadow`). The same variable,
-  # from the same .env, turns that judge on in web.
+  # from the same .env, turns that judge on in web. Listing `k2`, it replays
+  # every minute the journal of what web's К2 writers were handed into the
+  # landing tables' `*_rust` shadows (revision 0041, `ks-worker k2-replay`),
+  # and web journals and judges them (core/rust_k2_shadow.py).
   #
   # Its own logins, both created by hand on the owner's yes, until then it
   # cannot sign in and its log says so: Postgres `ks_rust_worker`, SELECT on

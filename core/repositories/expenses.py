@@ -64,6 +64,11 @@ class ExpensesMixin:
         # localisation keys — is a real transformation, and a second copy of it
         # would have the two stores disagreeing about what an expense is
         # *called*.
+        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
+        from core import k2_journal
+
+        await k2_journal.record("expense-types", expense_types)
+
         from core.landing_rows import expense_type_rows
 
         rows = expense_type_rows(expense_types)

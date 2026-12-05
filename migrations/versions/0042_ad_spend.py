@@ -1,7 +1,7 @@
 """Ad spend imported from Meta: two tables in `app`, one in `bronze`.
 
-Revision ID: 0041_ad_spend
-Revises: 0040_promotion_source_sms_auto
+Revision ID: 0042_ad_spend
+Revises: 0041_k2_shadow
 Created: 2026-12-02
 
 WHY
@@ -69,8 +69,8 @@ THE DOWNGRADE KEEPS THE TABLES
 
 As 0036 to 0039 do (owner decision D2), and for their reason: spend older
 than 37 months cannot be asked of Meta again. `alembic downgrade
-0040_promotion_source_sms_auto` moves the stamp and executes nothing. An image
-at 0040 neither reads nor writes these tables, and the next `upgrade head` is
+0041_k2_shadow` moves the stamp and executes nothing. An image
+at 0041 neither reads nor writes these tables, and the next `upgrade head` is
 a no-op, every statement here being IF NOT EXISTS.
 
 NO GRANTS
@@ -86,8 +86,8 @@ New relations only. Nothing waits on this revision except DDL on their names.
 """
 from alembic import op
 
-revision = "0041_ad_spend"
-down_revision = "0040_promotion_source_sms_auto"
+revision = "0042_ad_spend"
+down_revision = "0041_k2_shadow"
 branch_labels = None
 depends_on = None
 
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS app.ad_accounts (
 )""",
     """
 COMMENT ON TABLE app.ad_accounts IS
-  'The ad accounts the Meta import has seen (revision 0041): Meta''s facts as of last_seen_at, and the import''s progress. synced_from..synced_through is the span a completed pull covers, in the account''s own time zone; a day inside it with no spend row spent nothing. Never deleted. One writer, core.ad_spend.'""",
+  'The ad accounts the Meta import has seen (revision 0042): Meta''s facts as of last_seen_at, and the import''s progress. synced_from..synced_through is the span a completed pull covers, in the account''s own time zone; a day inside it with no spend row spent nothing. Never deleted. One writer, core.ad_spend.'""",
     """
 -- One row per (platform, account, campaign, day); campaign_id NULL is the account's own total.
 CREATE TABLE IF NOT EXISTS app.ad_spend_daily (
@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS app.ad_spend_daily (
 )""",
     """
 COMMENT ON TABLE app.ad_spend_daily IS
-  'Daily ad spend as the platform reports it, in the account''s currency (revision 0041). campaign_id NULL is the account''s own total for the day, which counts archived and deleted campaigns that the campaign rows leave out: read one grain or the other, never their sum. Rows inside the last 7 days are re-pulled and replaced daily; older rows are history, and past 37 months the only copy. One writer, core.ad_spend.'""",
+  'Daily ad spend as the platform reports it, in the account''s currency (revision 0042). campaign_id NULL is the account''s own total for the day, which counts archived and deleted campaigns that the campaign rows leave out: read one grain or the other, never their sum. Rows inside the last 7 days are re-pulled and replaced daily; older rows are history, and past 37 months the only copy. One writer, core.ad_spend.'""",
     """
 COMMENT ON COLUMN app.ad_spend_daily.date IS
   'The day in the ad account''s own time zone (app.ad_accounts.timezone), as the platform dates it.'""",
@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS bronze.nbu_rates (
 )""",
     """
 COMMENT ON TABLE bronze.nbu_rates IS
-  'The National Bank of Ukraine''s official rate, hryvnias per one unit of currency, for the days a non-UAH ad account spent (revision 0041). rate_date is the day the rate was published for; it is earlier than date only when the NBU published none for date and the last published rate was carried forward. Re-fetchable from the NBU at any time. One writer, core.nbu_rates.'""",
+  'The National Bank of Ukraine''s official rate, hryvnias per one unit of currency, for the days a non-UAH ad account spent (revision 0042). rate_date is the day the rate was published for; it is earlier than date only when the NBU published none for date and the last published rate was carried forward. Re-fetchable from the NBU at any time. One writer, core.nbu_rates.'""",
 )
 
 # What `upgrade()` creates: the relations the downgrade keeps.

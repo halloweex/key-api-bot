@@ -10,14 +10,18 @@ differently:
 
 Writes two files beside this one, both deterministic (fixed seed):
 
-- `src/pytables.rs` — which characters `str.isdecimal`, `str.isspace` and
-  `str.isprintable` accept. The port needs them because `datetime.strptime`
-  reads `%Y` with a Unicode `\\d`, `str.strip()` strips more than Rust's
-  `trim()`, and `repr()` escapes what `isprintable` rejects.
+- `src/pytables.rs` — which characters `str.isdecimal`, `str.isspace`,
+  `str.isprintable` and `str.isalnum` accept. The port needs them because
+  `datetime.strptime` reads `%Y` with a Unicode `\\d`, `str.strip()` strips
+  more than Rust's `trim()`, `repr()` escapes what `isprintable` rejects, and
+  the brand validator's `\\w` is `isalnum` or `_` — not Rust's
+  `char::is_alphanumeric`, which also takes the Other_Alphabetic marks.
 - `tests/fixtures/python_semantics.jsonl` — inputs with CPython's answers:
   `round()`, builtin `sum()` (compensated since 3.12), `strptime`, `repr`,
-  `lower().strip()`, and pydantic's lax int and bool parsing of a query
-  string. `cargo test` checks the port against every line without Python.
+  `lower().strip()`, pydantic's lax int and bool parsing of a query string,
+  and `validate_brand_name` with `brand_where`'s unknown bucket, read from
+  the app's own `core` modules. `cargo test` checks the port against every
+  line without Python.
 """
 from __future__ import annotations
 
@@ -70,6 +74,9 @@ def _rust_tables() -> str:
     space = [cp for cp in range(MAX + 1) if chr(cp).isspace()]
     # ASCII is handled in code; the table starts where `repr` consults it.
     unprintable = _ranges(lambda cp: cp >= 0x80 and not chr(cp).isprintable())
+    # `re`'s `\w` on a str pattern is `Py_UNICODE_ISALNUM` or `_`, which is
+    # `str.isalnum` character by character; ASCII is handled in code.
+    alnum = _ranges(lambda cp: cp >= 0x80 and chr(cp).isalnum())
 
     def hexes(values, per_line=8):
         rows = []
@@ -95,6 +102,11 @@ pub const WHITESPACE: &[u32] = &[
 /// Inclusive ranges, from U+0080 on, that `str.isprintable` rejects.
 pub const NOT_PRINTABLE: &[(u32, u32)] = &[
 {hexes([f"(0x{a:04X}, 0x{b:04X})" for a, b in unprintable], per_line=4)}
+];
+
+/// Inclusive ranges, from U+0080 on, that `str.isalnum` accepts — `re`'s `\\w`.
+pub const ALNUM: &[(u32, u32)] = &[
+{hexes([f"(0x{a:04X}, 0x{b:04X})" for a, b in alnum], per_line=4)}
 ];
 """
 
@@ -197,13 +209,56 @@ def _pydantic_cases():
             yield {"kind": "bool", "s": s, "ok": None}
 
 
+# Brands as the header sends them. The dropdown offers whatever a person typed
+# into KeyCRM, so the validator's `\w` and `\s`, its length and the unknown
+# bucket's `strip().casefold()` meet the whole of Unicode: Other_Alphabetic
+# marks and circled letters (`\w` in Rust, not in Python), the separators
+# `str.strip()` takes and `char::is_whitespace` does not, the Kelvin sign
+# (the one character outside ASCII that casefolds into "unknown").
+_BRANDS_FIXED = [
+    "BrandA", "brand a", "  BrandA  ", "O'Brand & Co.", "Dr.Jart+", "A-B,C(D)", "Unknown",
+    "unknown", " UNKNOWN ", "UnKnown", "unKnown ", "Unknown.", "UnknownX",
+    "Бренд", "한국", "株式", "Ⓐbc", "á", "क्", "สิ", "x y",
+    "\x1cBrand\x1c", "　Brand　", "_", "__init__", "1st", "²", "½", "Ⅻ", "®",
+    "Brand™", "emoji 🙂", "a\tb", "a\nb", " ", "x" * 255, "x" * 256,
+    " " + "x" * 255 + " ", "", " ", "ǅ", "ß", "ﬁ", "İ", "אְ", "مً",
+    "ѣ", "\U00010400", "🄰", "ͅ", "Unknowń",
+]
+_BRAND_ALPHABET = ("aZ09_ -.'&,()" + "\t\x1c 　 " + "ДжЁ한국株"
+                   + "ְً́ͅิि"
+                   + "Ⓐ🄰K²½Ⅻ®™🙂ǅßİ\U00010400" + "unkowUNKOW")
+
+
+def _brand_cases(rng: random.Random):
+    """`validate_brand_name` and `brand_where`'s unknown bucket, from the
+    app's own modules: the stripped brand or the 400's text, and whether the
+    brand selects the goods with no brand."""
+    sys.path.insert(0, str(HERE.parents[2]))
+    from core.duckdb_constants import brand_where
+    from core.exceptions import ValidationError
+    from core.validators import validate_brand_name
+
+    fuzz = ["".join(rng.choice(_BRAND_ALPHABET) for _ in range(rng.randint(1, 9)))
+            for _ in range(1500)]
+    for s in _BRANDS_FIXED + fuzz:
+        try:
+            ok = validate_brand_name(s)
+        except ValidationError as e:
+            yield {"kind": "brand", "s": s, "ok": None, "error": str(e), "unknown": None}
+            continue
+        unknown = None if ok is None else "IS NULL" in brand_where(ok, [], "l")
+        yield {"kind": "brand", "s": s, "ok": ok, "error": None, "unknown": unknown}
+
+
 def main() -> None:
     (HERE / "src" / "pytables.rs").write_text(_rust_tables(), encoding="utf-8")
     rng = random.Random(20261021)
     records = [{"kind": "made_by", "python": sys.version.split()[0],
                 "unicode": unicodedata.unidata_version}]
+    # The brands come last and draw from the same generator: every record
+    # before them stays as it was.
     for gen in (_round_cases(rng), _sum_cases(rng), _strptime_cases(rng), _text_cases(),
-                _pydantic_cases()):
+                _pydantic_cases(), _brand_cases(rng)):
         records.extend(gen)
     out = HERE / "tests" / "fixtures" / "python_semantics.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)

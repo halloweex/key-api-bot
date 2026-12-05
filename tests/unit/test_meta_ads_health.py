@@ -1,5 +1,5 @@
 """The Meta ad spend import seen from outside: `/api/health`'s `meta_ads`
-block, and the canary's `meta_ads_sync_failing` (revision 0041).
+block, and the canary's `meta_ads_sync_failing` (revision 0042).
 
 Each test names the mutation it kills.
 """

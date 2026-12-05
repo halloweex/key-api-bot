@@ -162,7 +162,7 @@ REGISTRY: Dict[str, ConditionSpec] = {
     # A report delivered and its ledger row still spooled (chains 11a/11b,
     # OD-16 (a)): the next tick of that report drains it into Postgres.
     "report_ledger_pending": _c("the report's next daily tick lands the spooled row"),
-    # The Meta ad spend import (revision 0041): two runs in a row failed with
+    # The Meta ad spend import (revision 0042): two runs in a row failed with
     # the last success over a day old, or no success for three days. Warn.
     "meta_ads_sync_failing": _c("a Meta ads import run succeeds"),
     # The buyers step stopped succeeding: no success for 90 min, or three
@@ -421,6 +421,14 @@ REGISTRY: Dict[str, ConditionSpec] = {
     "rust_shadow_stale": _c("the worker ships the shadow hourly again"),
     "rust_shadow_failing": _c("the shadow's next ship succeeds"),
     "rust_shadow_unwatched": _c("a night compares the whole shadow"),
+    # The same night once executor:ch_sync says rust: the live copy the worker
+    # ships, which the morning check never reads. WARN only, the digest.
+    "rust_live_silver_differs": _c("a night's comparison finds the live Silver equal"),
+    "rust_live_gold_differs": _c("a night's comparison finds the live Gold equal"),
+    "rust_live_history_differs": _c("a night's comparison finds the live archive equal"),
+    "rust_live_stale": _c("the worker ships the live copy hourly again"),
+    "rust_live_failing": _c("the live copy's next ship succeeds"),
+    "rust_live_unwatched": _c("a night compares the whole live copy"),
     # Gold's copy mode (step 4) filed five more until the owner's decision
     # O11 (a) (2026-11-11) deleted it from `core/ch_gold.py`: step 5's
     # derivation had superseded it and nothing ran it. `ch_gold_unreachable`,
@@ -519,6 +527,14 @@ from core import rust_trend_shadow as _trend_shadow  # noqa: E402
 
 for _key in _trend_shadow.CONDITIONS:
     REGISTRY[_key] = _c(_trend_shadow.CLEARS[_key])
+
+# К2's shadow judged at night (core/rust_k2_shadow.py): five conditions on its
+# own layer, WARN (what the worker refused INFO), a line in the 09:00 digest
+# and never a page. Read off the module that files them.
+from core import rust_k2_shadow as _k2_shadow  # noqa: E402
+
+for _key in _k2_shadow.CONDITIONS:
+    REGISTRY[_key] = _c(_k2_shadow.CLEARS[_key])
 
 
 # Channel messages that ride the same throttle machinery but are not

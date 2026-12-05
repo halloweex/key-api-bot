@@ -839,18 +839,22 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
-        # Job: the Rust worker's shadow of ch_sync, judged at night (the Rust
-        # plan, К1). Stands down unless KS_WORKER_SHADOW lists ch_sync, so it
-        # is safe to register on a host with no worker. Four attempts, 01:20
-        # to 04:20 Kyiv while orders stand; the first that compares the whole
-        # shadow, or finds a difference, journals layer `rust_shadow`, the
-        # last journals what it has. WARN only: the shadow serves nobody, and
-        # the 09:00 digest is where it is read (core/ch_rust_shadow.py).
+        # Job: the Rust worker's ClickHouse copy of ch_sync, judged at night
+        # (the Rust plan, К1). While executor:ch_sync says python it judges
+        # the worker's shadow, and stands down unless KS_WORKER_SHADOW lists
+        # ch_sync; while it says rust it judges the live copy the worker
+        # ships, which the morning check never reads (it ships its own). So
+        # it is safe to register on a host with no worker. Four attempts,
+        # 01:20 to 04:20 Kyiv while orders stand; the first that compares the
+        # whole copy, or finds a difference, journals layer `rust_shadow`,
+        # the last journals what it has. WARN only, read in the 09:00 digest
+        # (core/ch_rust_shadow.py).
         from core.ch_rust_shadow import ATTEMPT_HOURS as RUST_SHADOW_HOURS
         self._add_job(
             job_id="rust_shadow_check",
-            name="Rust shadow: ch_sync judged",
-            description="Compare the Rust worker's ClickHouse shadow with Postgres and with Python's copy",
+            name="Rust ch_sync copy: judged",
+            description="Compare the Rust worker's ClickHouse copy with Postgres: the live copy "
+                        "while it runs ch_sync, else its shadow, also against Python's copy",
             func=self._run_rust_shadow_check,
             trigger=CronTrigger(hour=RUST_SHADOW_HOURS, minute=20),
             max_instances=1,
@@ -875,6 +879,30 @@ class BackgroundScheduler:
             description="Ask web and ks-rust-api the page's trend requests and compare the answers",
             func=self._run_rust_trend_shadow_check,
             trigger=CronTrigger(hour=TREND_SHADOW_HOURS, minute=TREND_SHADOW_MINUTE),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: К2's shadow judged at night (the Rust plan, revision 4, К2
+        # step 3). The Rust worker replays the journal of what Python's
+        # landing writers were handed into a shadow beside each table; this
+        # holds the writers' leases, lets the worker catch up and compares
+        # the thirteen pairs and the stock movements, tolerance zero.
+        # Attempts at 02:40, 03:40 and 04:40 Kyiv; the first that compares
+        # everything, or finds a difference, journals layer `rust_k2_shadow`.
+        # Stands down unless KS_WORKER_SHADOW lists k2. WARN only, read in
+        # the 09:00 digest (core/rust_k2_shadow.py).
+        from core.rust_k2_shadow import (
+            ATTEMPT_HOURS as K2_SHADOW_HOURS,
+            ATTEMPT_MINUTE as K2_SHADOW_MINUTE,
+        )
+        self._add_job(
+            job_id="rust_k2_shadow_check",
+            name="Rust shadow: К2's landing compared",
+            description="Compare the Rust worker's shadow of every К2 landing table with "
+                        "the live table, the writers held",
+            func=self._run_rust_k2_shadow_check,
+            trigger=CronTrigger(hour=K2_SHADOW_HOURS, minute=K2_SHADOW_MINUTE),
             max_instances=1,
             coalesce=True,
         )
@@ -1039,7 +1067,7 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
-        # Job: the Meta ad spend import (daily, 06:10 Kyiv), revision 0041.
+        # Job: the Meta ad spend import (daily, 06:10 Kyiv), revision 0042.
         #
         # Each configured ad account's daily spend into `app.ad_spend_daily`:
         # the last 7 days pulled again every run, because Meta revises them,
@@ -1384,9 +1412,10 @@ class BackgroundScheduler:
             return result
 
     async def _run_rust_shadow_check(self) -> Dict[str, Any]:
-        """The Rust worker's shadow of ch_sync against Postgres and Python's copy.
+        """The Rust worker's ClickHouse copy of ch_sync against Postgres: the
+        live copy while it runs ch_sync, else its shadow (and Python's copy).
 
-        Never raises, `_run_ch_sync`'s contract: the shadow is optional, and
+        Never raises, `_run_ch_sync`'s contract: the check is optional, and
         its faults are the run's result, not the scheduler's failure history.
         """
         from core.ch_rust_shadow import run_nightly
@@ -1405,6 +1434,18 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await run_daily()
+
+    async def _run_rust_k2_shadow_check(self) -> Dict[str, Any]:
+        """К2's shadow against the live landing tables, the writers held.
+
+        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
+        optional, and its faults are the run's result, not the scheduler's
+        failure history.
+        """
+        from core.rust_k2_shadow import run_nightly
+
+        with correlation_context():
+            return await run_nightly()
 
     async def _run_ga4_capture(self) -> Dict[str, Any]:
         """The GA4 funnel of each closed period, kept before GA4 drops it.
@@ -1443,7 +1484,7 @@ class BackgroundScheduler:
                     "until a run freezes it")}
 
     async def _run_meta_ads_sync(self) -> Dict[str, Any]:
-        """The Meta ad spend import (revision 0041, `core/ad_spend.py`).
+        """The Meta ad spend import (revision 0042, `core/ad_spend.py`).
 
         Never raises, as `_run_ga4_capture` does not: a Meta, NBU or Postgres
         fault is the import's stamp and its result's `error`, not the failure
@@ -3590,15 +3631,21 @@ class BackgroundScheduler:
             # `reconciliation`, which chain 3 stood down, left the list in
             # step 14's S14-12.
             layers = list(WATCHED_LAYERS)
-            # The Rust shadow's nightly verdict, only while there is a shadow:
-            # a layer with no run reads "no successful run" every morning.
+            # The nightly verdict on the Rust worker's ClickHouse copy, only
+            # where nights are judged — a shadow listed, or the worker running
+            # ch_sync: a layer with no run reads "no successful run" every
+            # morning.
             from core import ch_rust_shadow
-            if ch_rust_shadow.shadow_configured():
+            if await ch_rust_shadow.journals_nightly():
                 layers.append(ch_rust_shadow.LAYER)
             # The Rust trend's daily comparison, while there is a pilot to ask.
             from core import rust_trend_shadow
             if rust_trend_shadow.configured():
                 layers.append(rust_trend_shadow.LAYER)
+            # К2's nightly verdict, while the shadow runs.
+            from core import rust_k2_shadow
+            if rust_k2_shadow.configured():
+                layers.append(rust_k2_shadow.LAYER)
             # The beat and every layer's runs, from Postgres (chain 9): the
             # beat inherited from the copy of DuckDB's `sync_metadata` while
             # `meta.chain_watermarks` lacks it.

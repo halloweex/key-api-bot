@@ -169,7 +169,7 @@ def ga4_faked(monkeypatch, tmp_path):
 
 
 # The route that answers from the ad spend Meta's import keeps (revision
-# 0041). Nothing imported is its 503 "not configured", so it is answered by
+# 0042). Nothing imported is its 503 "not configured", so it is answered by
 # one account imported through yesterday and no spend: the question here is
 # the dates.
 AD_SPEND_ROUTES = ("/api/marketing/ad-spend",)

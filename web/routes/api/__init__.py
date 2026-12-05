@@ -87,7 +87,7 @@ router.include_router(
 # `marketing` gate rather than one at the include.
 router.include_router(promotions_router)
 # The ad spend imported from Meta and the cost of a new customer (revision
-# 0041), read on /marketing. One endpoint, one tab, one level.
+# 0042), read on /marketing. One endpoint, one tab, one level.
 router.include_router(
     ad_spend_router, dependencies=[Depends(require_permission("marketing"))],
 )

@@ -2,6 +2,44 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.385
+
+- fix(migrations): 0041's journal is created IF NOT EXISTS
+- feat(rust): K2's shadow in production — the journal, the replay, the nightly judge
+- feat(rust): K2 order expenses into the shadow, in the orders' transactions
+- fix(rust): K2 reads a float's text to the nearest double, as json.loads does
+- refactor(rust): one module for the Python answers K2's ports read
+- feat(rust): K2's buyers, written beside chain 4's buyers and their contacts
+
+
+## 3.0.384
+
+- feat(rust): the trend's header filters in Rust, behind a switch of their own
+
+
+## 3.0.383
+
+- fix(k1): judge() reads the copy the switch names; run_nightly decides on the shadow
+- feat(k1): the night judges the worker's live ClickHouse copy
+
+
+## 3.0.382
+
+- feat(nginx): read the host's other sites from their own folders
+- feat(rust): answer the revenue trend from Rust
+- feat(rust): K2's stock levels and the movements they imply
+- feat(rust): K2's order headers and lines, written beside chain 3's two tables
+
+
+## 3.0.381
+
+- Delete MeiliClient.get_stats, which nothing called and which could not work
+- feat(rust): K2's offers, the first half of the inventory chain
+- feat(rust): K2's products, written beside chain 6's products
+- feat(rust): K2's category tree, written beside chain 6's categories
+- feat(rust): K2's managers, written beside chain 5's two tables
+
+
 ## 3.0.380
 
 - docs: neutral wording in the returning/new toggle's section

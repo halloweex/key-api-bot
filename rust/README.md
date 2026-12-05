@@ -2,14 +2,15 @@
 
 The dashboard's access layer in Rust — the session cookie, roles, tabs and
 the rate limit in front of every route — and one endpoint behind it,
-`GET /api/revenue/trend` on its Gold branch, each answering exactly as the
-Python app does over the same Postgres. It exists to measure what a port
-costs and what it buys. **It answers no one.** `docker-compose.yml` can run it
-(service `rust-api`, profile `rust`), and nginx sends it nothing until
-`nginx/rust/routes.conf` names a route — see "Switching a route" below. It
-checks sessions as the app does, and it is still a pilot nobody has reviewed
-for exposure; it listens on `127.0.0.1:8090` unless `KS_PILOT_LISTEN` says
-otherwise.
+`GET /api/revenue/trend`, each answering exactly as the Python app does over
+the same Postgres. It exists to measure what a port costs and what it buys.
+**It answers one route.** `docker-compose.yml` runs it (service `rust-api`,
+profile `rust`), and nginx sends it what `nginx/rust/routes.conf` names:
+`GET /api/revenue/trend` alone, since the owner's yes of 2026-12-02, and of
+that route only what reads Gold until the header's filters are switched too —
+see "Switching a route" below. It checks sessions as the app does, and it is
+still a pilot nobody has reviewed for exposure; it listens on
+`127.0.0.1:8090` unless `KS_PILOT_LISTEN` says otherwise.
 
 ```
 rust/
@@ -29,7 +30,7 @@ rust/
 │   │   └── ratelimit.rs    slowapi's fixed window
 │   ├── src/handover.rs     where it steps aside: the 501 nginx turns into Python's answer
 │   ├── src/trend.rs        the endpoint: route + service + repository in one
-│   ├── src/gold.rs         core/pg_gold_read.fetch_series, statement for statement
+│   ├── src/gold.rs         fetch_series and the filters' Silver reads, statement for statement
 │   ├── src/validate.rs     core/validators.py, messages to the character
 │   ├── src/params.rs       FastAPI/pydantic query parsing and its 422s
 │   ├── src/period.rs       core/filters.parse_period, Kyiv "today"
@@ -38,7 +39,7 @@ rust/
 │   ├── src/pytables.rs     GENERATED: Unicode facts CPython 3.14 answers with
 │   ├── gen_pytables.py     writes pytables.rs and tests/fixtures/python_semantics.jsonl
 │   ├── gen_access_fixtures.py   writes tests/fixtures/access_semantics.jsonl
-│   └── tests/              the port against 8 638 CPython answers
+│   └── tests/              the port against 10 189 CPython answers
 ├── crates/ks-loadgen/      the benchmark's closed-loop client
 └── bench/                  bench.sh, the Python side (py_app.py), paths.txt
 ```
@@ -62,15 +63,25 @@ gates, as it ends what this compares: on three SMS routes the audience
 parameters are parsed before the `sms` permission is asked.
 
 The trend: the same status and body as `web/routes/api/analytics.py` for
-every request on the Gold branch — no `category_id`, no `brand`, no
-promocode, a source with a Gold channel (none, 1, 2, 4) — the validators'
-400s, FastAPI's 422s and the 500s Python raises on a date it cannot parse or
-a window outside the years 1–9999 included, and the stored forecast with its
-badge (`include_forecast`, read from `app.revenue_predictions`). 501 for the
-line-level filter, a promocode and source 3; 503 when a statement fails, as
-under `KS_READ_FALLBACK=off`. The month badge's 80% range and Black Friday
-line are not the trend's: the page asks `/api/revenue/forecast` for them,
-which stays in Python.
+every request — the validators' 400s, FastAPI's 422s and the 500s Python
+raises on a date it cannot parse or a window outside the years 1–9999
+included, and the stored forecast with its badge (`include_forecast`, read
+from `app.revenue_predictions`). With no filter, or a source with a Gold
+channel (1, 2, 4, 7), it reads Gold. **The header's filters read Silver**, as
+`RevenueMixin.get_revenue_trend` does: a category (its whole branch, through
+the filter bar's tree, `_CATEGORY_TREE_SQL`) or a brand (`brand_where`, the
+"Unknown" bucket included) reads the order lines and answers `goods_value`; a
+promocode or source 3 reads whole orders. A filtered answer carries no
+forecast, as Python's does not. **It answers a filter only for a request
+carrying `X-Pilot-Filters: serve`**, which nginx sends once the filters are
+switched (below) and the shadow sends to compare them
+(`core/rust_trend_shadow.py`). Without it every filtered request is a 501 by
+its branch — `line_level_filter`, `promocode_filter`,
+`source_without_gold_channel` — and Python answers it, as before. 503 when a
+statement fails, as under `KS_READ_FALLBACK=off`; the category tree's names
+`lookups`, as the filter bar's does. The month badge's 80% range and Black
+Friday line are not the trend's: the page asks `/api/revenue/forecast` for
+them, which stays in Python.
 
 **Where its own answer could be wrong for a reason the request does not
 carry, it hands the request to Python** — a 501 naming the reason, which
@@ -184,10 +195,19 @@ Everything a route needs to move is already in place and routes nothing:
   `ks_rust_api` (below), publishes no port, and its healthcheck (`ks-api healthcheck`)
   asks `/readyz`: Postgres answers that role and the schema is at the
   contract's revision. An image older than the schema shows up unhealthy.
-- **The switch.** `nginx/rust/routes.conf`, mounted as a directory and empty.
+- **The switch.** `nginx/rust/routes.conf`, mounted as a directory; it names the
+  trend alone (the owner's yes, 2026-12-02).
   One line per route switches it —
   `location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }` —
   and deleting the line takes it back.
+- **The trend's filters**, a switch of their own, on their own yes after a
+  clean shadow of them: the trend's line becomes
+  `location = /api/revenue/trend { set $rust_trend_filters serve; include /etc/nginx/rust/proxy.conf; }`,
+  and nginx sends the pilot `X-Pilot-Filters: serve` on that route alone.
+  `server.conf` sets the variable empty for every other request, and
+  `proxy.conf` sends it in place of whatever the client sent, so no client
+  can switch a filter on. Restoring the plain line hands the filters back to
+  Python at the next reload.
 - **The fallback.** `proxy.conf` hands a request back to web on the pilot's own
   501 ("the Python app serves it") and on the 502 nginx makes when the pilot
   does not answer, and passes every other answer through. `ua=` and `us=` in
@@ -227,12 +247,13 @@ hand.
 - **The drift sensor**: `test_python_answers_the_trend_as_recorded` in
   `tests/integration/test_rust_pilot_trend.py`, the `drift` job of
   `.github/workflows/rust-pilot.yml`. Python's answers to the
-  harness's 5 087 requests, on the harness's seed, against the digests
+  harness's 6 204 requests, the filtered ones included, on the harness's
+  seed, against the digests
   recorded in `tests/integration/golden/rust_trend_answers.json`; no Rust is
   built. A Python change that moves the trend's answer fails the pull request
   that made it. Then: port it to `crates/ks-api` and record again with
   `KS_TREND_GOLDEN=write` (the module says how).
-- **Its own role**, `deploy/rust/ks_rust_api.sql`: SELECT on the six tables
+- **Its own role**, `deploy/rust/ks_rust_api.sql`: SELECT on the nine tables
   the pilot reads (`tests/unit/test_rust_api_role.py` holds the list to its
   statements), read-only sessions, five connections, `statement_timeout` 3 s
   and `lock_timeout` 1 s. A statement the role stops is handed to Python

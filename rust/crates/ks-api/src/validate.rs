@@ -7,9 +7,12 @@
 //! check and then matches no shortcut — `parse_period` sees the raw value.
 //! And `validate_promocode` strips a blank promocode to `""`, which is
 //! falsy, so `promocode=%20` is no promocode at all.
+//!
+//! The values the route keeps are returned as it keeps them: the category
+//! as sent, the brand and the promocode stripped.
 
 use crate::params::PyInt;
-use crate::pyrt::{py_isspace, py_lower_strip, py_strip, repr_str};
+use crate::pyrt::{py_isalnum, py_isspace, py_lower_strip, py_strip, repr_str};
 
 const PERIODS: [&str; 9] = [
     "today",
@@ -77,16 +80,16 @@ pub fn source_id(value: Option<&PyInt>) -> Result<Option<i32>, String> {
     }
 }
 
-/// `validate_category_id`; `Ok(true)` when a category was asked for.
-pub fn category_id(value: Option<&PyInt>) -> Result<bool, String> {
+/// `validate_category_id`: the category asked for, if one was.
+pub fn category_id(value: Option<&PyInt>) -> Result<Option<i32>, String> {
     match value {
-        None => Ok(false),
+        None => Ok(None),
         Some(v) if !v.is_positive() => Err(format!(
             "category_id: Must be a positive integer (got: {})",
             v.repr()
         )),
         // `bronze.categories.id` is an integer column.
-        Some(PyInt::Small(n)) if *n <= INT32_MAX => Ok(true),
+        Some(PyInt::Small(n)) if *n <= INT32_MAX => Ok(i32::try_from(*n).ok()),
         Some(v) => Err(format!(
             "category_id: Must be at most {INT32_MAX} (got: {})",
             v.repr()
@@ -117,20 +120,21 @@ pub fn db_int(value: Option<&PyInt>, field: &str, bits: u32) -> Option<String> {
     })
 }
 
-/// Python's `\w` approximated by `char::is_alphanumeric`; they part on
-/// Unicode's Other_Alphabetic marks (a Devanagari vowel sign is a letter
-/// here and not there). On the trend a brand only ever selects the
-/// line-level branch, which the pilot does not serve, so the difference is
-/// 400 against 501; on /reports and /marketing, which it serves, 400 against
-/// 200, and the harness lists it.
+/// One character of `^[\w\s\-\.\'&,()]+$`, the brand validator's pattern:
+/// `\w` is `str.isalnum` or `_`, `\s` is `str.isspace`. Not
+/// `char::is_alphanumeric`, which also takes the Other_Alphabetic marks — a
+/// circled letter, a Devanagari vowel sign — that Python refuses; since the
+/// pilot serves the line-level branch, that would be a 200 where Python
+/// answers 400.
 fn brand_char(c: char) -> bool {
-    c == '_' || c.is_alphanumeric() || py_isspace(c) || "-.'&,()".contains(c)
+    c == '_' || py_isalnum(c) || py_isspace(c) || "-.'&,()".contains(c)
 }
 
-/// `validate_brand_name`; `Ok(true)` when a brand was asked for.
-pub fn brand(value: Option<&str>) -> Result<bool, String> {
+/// `validate_brand_name`: the stripped brand, or `None` when none was sent
+/// (absent or empty).
+pub fn brand(value: Option<&str>) -> Result<Option<String>, String> {
     let Some(value) = value.filter(|v| !v.is_empty()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let value = py_strip(value);
     let length = value.chars().count();
@@ -146,19 +150,30 @@ pub fn brand(value: Option<&str>) -> Result<bool, String> {
             repr_str(value)
         ));
     }
-    Ok(true)
+    Ok(Some(value.to_owned()))
 }
 
-/// What `validate_brand_name` returns: the stripped brand, or `None` when
-/// none was sent (absent or empty).
-pub fn brand_value(value: Option<&str>) -> Result<Option<String>, String> {
-    Ok(brand(value)?.then(|| py_strip(value.unwrap_or_default()).to_owned()))
+/// `brand_where`'s test for the bucket of goods with no brand:
+/// `brand.strip().casefold() == "unknown"`. Of every character outside
+/// ASCII, `casefold` makes one into a letter of "unknown": U+212A KELVIN
+/// SIGN, into `k` (`gen_pytables.py` holds the claim to CPython's answers).
+pub fn unknown_brand(brand: &str) -> bool {
+    let folded: Option<String> = py_strip(brand)
+        .chars()
+        .map(|c| match c {
+            '\u{212A}' => Some('k'),
+            c if c.is_ascii() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    folded.as_deref() == Some("unknown")
 }
 
-/// `validate_promocode`; `Ok(true)` when the stripped code is not empty.
-pub fn promocode(value: Option<&str>) -> Result<bool, String> {
+/// `validate_promocode`: the stripped code, or `None` where the route sees
+/// none — absent, empty, or blank once stripped (`""` is falsy).
+pub fn promocode(value: Option<&str>) -> Result<Option<String>, String> {
     let Some(value) = value.filter(|v| !v.is_empty()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let value = py_strip(value);
     if value.chars().count() > MAX_PROMOCODE_LENGTH {
@@ -167,7 +182,7 @@ pub fn promocode(value: Option<&str>) -> Result<bool, String> {
             repr_str(value)
         ));
     }
-    Ok(!value.is_empty())
+    Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
 /// `validate_sales_type`: the normalised value, `retail` for an empty one.
@@ -221,9 +236,34 @@ mod tests {
     }
 
     #[test]
+    fn the_values_the_route_keeps() {
+        assert_eq!(category_id(Some(&PyInt::Small(12))), Ok(Some(12)));
+        assert_eq!(category_id(None), Ok(None));
+        assert_eq!(
+            brand(Some("  BrandA \u{1c}")),
+            Ok(Some("BrandA".to_owned()))
+        );
+        assert_eq!(brand(Some("")), Ok(None));
+        assert_eq!(promocode(Some(" Sale ")), Ok(Some("Sale".to_owned())));
+        // A circled letter is alphabetic to Rust and not `\w` to Python.
+        assert!('\u{24B6}'.is_alphanumeric());
+        assert!(brand(Some("\u{24B6}bc")).is_err());
+    }
+
+    #[test]
+    fn the_unknown_bucket_is_named_in_any_case() {
+        for name in ["Unknown", "unknown", " UNKNOWN ", "Un\u{212A}nown"] {
+            assert!(unknown_brand(name), "{name}");
+        }
+        for name in ["Unknown.", "Unknowns", "Unk nown", "Ünknown", ""] {
+            assert!(!unknown_brand(name), "{name}");
+        }
+    }
+
+    #[test]
     fn the_quirks_the_route_has() {
         assert_eq!(period(Some("TODAY")), Ok(()));
-        assert_eq!(promocode(Some("   ")), Ok(false));
+        assert_eq!(promocode(Some("   ")), Ok(None));
         assert_eq!(sales_type(" B2B "), Ok("b2b".to_owned()));
         assert_eq!(sales_type("Offline"), Ok("offline".to_owned()));
         assert_eq!(source_id(Some(&PyInt::Small(7))), Ok(Some(7)));

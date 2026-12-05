@@ -68,9 +68,9 @@ key-api-bot/
 ├── tests/                        # 399 test modules. pytest.ini sets testpaths, so only
 │                                # this tree is collected — scripts/ is not.
 │
-├── rust/                         # Pilot, NOT deployed: /api/revenue/trend in Rust,
-│                                # answer for answer with Python (rust/README.md).
-│                                # Checks no session — never reachable by a person.
+├── rust/                         # Rust: /api/revenue/trend (switched in by
+│                                # nginx/rust/routes.conf) and the core's worker,
+│                                # each held to Python's answers (rust/README.md).
 ├── nginx/nginx.conf             # Reverse proxy configuration
 ├── .github/workflows/deploy.yml # GitHub Actions auto-deployment
 ├── Dockerfile                   # Bot container
@@ -102,7 +102,7 @@ BOT_TOKEN=<telegram_bot_token>
 KEYCRM_API_KEY=<keycrm_api_key>
 ADMIN_USER_IDS=123456789,987654321
 DASHBOARD_URL=https://ksanalytics.duckdns.org
-# Optional: the Meta ad spend import (revision 0041), see "Ad spend from Meta"
+# Optional: the Meta ad spend import (revision 0042), see "Ad spend from Meta"
 KS_META_ACCESS_TOKEN=<system_user_token_with_ads_read>
 KS_META_AD_ACCOUNT_IDS=<ad_account_id>[,<another_ad_account_id>]
 KS_META_APP_SECRET=<app_secret>        # optional: adds appsecret_proof
@@ -150,7 +150,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 |----------|-------------|
 | `/api/health` | Health check (status, version, uptime, the blocks the canary judges); `status` is `healthy` and `degraded_by` empty since step 14's S14-17 took DuckDB's block, its ledger and their three causes out |
 | `/api/summary` | Summary statistics |
-| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions) |
+| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). Answered by the Rust pilot since the owner's yes of 2026-12-02 (`nginx/rust/routes.conf`); its 501 or a 502 hands the request back to web. The header's filters (a category, a brand, a promocode, source 3) are ported too, and handed back with a 501 until a switch of their own, `$rust_trend_filters` in that file, on the owner's yes (`rust/README.md`) |
 | `/api/revenue/customer-split` | The trend's sold days split into returning and new customers' money, for the chart's toggle «Постоянные и новые» (tab `dashboard`): the trend's own parameters (period or dates, `source_id`, `category_id`, `brand`, `promocode`, `sales_type`, `granularity` daily\|monthly), read through min(end, today in Kyiv). `points` holds only the days (months) that sold, `{date, returning, new}`, keyed by ISO date or the trend's `MM.YYYY`; on each `returning + new` is the trend's revenue there. Beside them `returning_total`, `new_total`, `returning_share` (0..1) and `previous_returning_share` over the same dates a year earlier, null for `all_time` or a year ago that sold nothing — see "The trend split into returning and new customers". A route of its own: `/api/revenue/trend`'s request and answer are unchanged |
 | `/api/revenue/forecast` | ML revenue forecast for current month, with `month_range` (the month total's 80% range: `lo`, `hi`, `coverage`, `days_left`) and `black_friday` (what last year's Black Friday would add, its days still ahead: `extra`, `total`, `size_days`, `normal_day`, `last_year_start`, `last_year_end`, `kind`) and `planned_promotions` (the calendar's promotions planned for today..the month's end: `id`, `name`, `starts_on`, `ends_on`, `kind`, `extra` — what a past noticeable promotion added, null for `black_friday`; `[]` when nothing is planned; null for a caller without `marketing` view, the calendar being that tab's), retail only, each null when it cannot be said — see "Revenue Prediction" and "Календарь акций". The trend's `forecast` carries none of them |
 | `/api/revenue/forecast/train` | Manually trigger model training (POST, admin). Retail only, as the scheduled training is: there is one model, in memory and in `data/revenue_model.joblib`, and its forecast in `app.revenue_predictions` is read as retail's. Any other `sales_type` is a 400 naming the field: `PredictionService.train` refuses it, for every caller. Until 2026-11-20 a b2b training replaced the retail model |
@@ -176,7 +176,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/customers/sms/channels` | Configured channels and tariff; `include_balance=true` adds the gateway's balance |
 | `/api/customers/sms-audience-presets` | Saved audiences; PUT/DELETE by name (needs `sms` view/edit) |
 | `/api/traffic/funnel` | The site's purchase funnel from GA4, live: the period, the one before and a year ago, by traffic type, channel group and device (tab `traffic`). `country=ua` (default: Ukraine and the visitors GA4 could not place; abroad is mostly bots) or `all`. 503 "not configured" without the key — see "Воронка сайта из GA4" |
-| `/api/marketing/ad-spend` | Ad spend imported from Meta (revision 0041), by day or calendar month (`granularity`), in UAH at each day's NBU rate and in each account's own currency, per account and, with `by_campaign=true`, per campaign; beside it the new retail customers of the same days and `cost_per_new_customer` (tab `marketing`). Only the days the import covers (`spend_from`..`spend_through`). 503 "not configured" or "not imported yet" while nothing is imported — see "Ad spend from Meta" |
+| `/api/marketing/ad-spend` | Ad spend imported from Meta (revision 0042), by day or calendar month (`granularity`), in UAH at each day's NBU rate and in each account's own currency, per account and, with `by_campaign=true`, per campaign; beside it the new retail customers of the same days and `cost_per_new_customer` (tab `marketing`). Only the days the import covers (`spend_from`..`spend_through`). 503 "not configured" or "not imported yet" while nothing is imported — see "Ad spend from Meta" |
 | `/api/me/send-file` | A CSV the page already holds, sent by the bot to the requester's own chat — how every export works inside the Telegram Mini App, whose WebView saves no download (POST, any session; `utils/deliverFile.ts`) |
 | `/api/admin/users/{id}/features` | Which tabs one account may open (PATCH, admin) |
 | `/api/managers` | Managers with sales_type and 365d revenue (admin only) |
@@ -298,7 +298,7 @@ before web and the bot on every deploy). DuckDB held all of this until step
 bronze ── what KeyCRM serves, as one parse writes it        (the write chains)
   orders ─┬─ order_products      products ── categories      offers ── offer_stocks
           └─ expenses ── expense_types     buyers ── buyer_contacts     managers
-  nbu_rates (the NBU's official rate a day, for the ad spend; revision 0041)
+  nbu_rates (the NBU's official rate a day, for the ad spend; revision 0042)
 silver ── derived from bronze by pg_warehouse_derive, on a signal
   orders (one row per order: sales_type, order_date in Kyiv, is_return …)
   order_utm (the parsed attribution)       order_lines (a view)
@@ -327,7 +327,7 @@ meta ──── the store's own bookkeeping
 - `app.promotion_versions` - every saved state of a planned promotion (revision 0039): the current state is the highest `version`, the state as of T the highest recorded at T or earlier; a promotion's id comes from the sequence `app.promotion_ids`. Append-only, one writer, `core/promotions.py` (see "Календарь акций"). `source` is `form`, `form_from_sms`, or `sms_auto` (revision 0040: written by the server when an SMS send creates the promotion; the promotion is unconfirmed while its current version carries it)
 - `app.promotion_checkins` - the answers to the bot's Monday question; `none` is an answer and is kept. Written by the bot through its store port (`core.promo_asks.RECORD_NONE_SQL`)
 - `app.promotion_asks` - one row per ISO week the Monday question went out (`week_start`, its Monday): the ledger of the daily `promo_weekly_ask`
-- `app.ad_spend_daily` / `app.ad_accounts` - the ad spend imported from Meta (revision 0041): one row per (platform, account, campaign, day) in the account's currency, `campaign_id IS NULL` the account's own total (read one grain or the other, never their sum), and the accounts with the import's progress (`synced_from`..`synced_through`). `app` because Meta keeps 37 months and older spend exists here alone; one writer, `core/ad_spend.py`. `bronze.nbu_rates` - the NBU's rate per (currency, day) for them, `rate_date` earlier than `date` when carried forward; one writer, `core/nbu_rates.py` (see "Ad spend from Meta")
+- `app.ad_spend_daily` / `app.ad_accounts` - the ad spend imported from Meta (revision 0042): one row per (platform, account, campaign, day) in the account's currency, `campaign_id IS NULL` the account's own total (read one grain or the other, never their sum), and the accounts with the import's progress (`synced_from`..`synced_through`). `app` because Meta keeps 37 months and older spend exists here alone; one writer, `core/ad_spend.py`. `bronze.nbu_rates` - the NBU's rate per (currency, day) for them, `rate_date` earlier than `date` when carried forward; one writer, `core/nbu_rates.py` (see "Ad spend from Meta")
 - `app.dashboard_users`, `app.role_permissions` - Access (see "Which tabs one person may open"); `app.authorized_users`, `app.user_preferences` - the bot's
 - `app.sms_campaigns`, `app.sms_campaign_members`, `app.sms_dlr_events`, `app.marketing_optouts` - The SMS campaigns, their rosters, delivery reports and opt-outs
 - `app.alert_series` / `app.alert_events` - The alert journal
@@ -423,6 +423,28 @@ deploy, inside web's restart, and the browser got a refused connection
 instead of the error page. Recreated by hand with `--no-deps`, nginx takes up
 to Docker's 10 s stop timeout while the old one waits out its connections (12
 s that afternoon).
+
+### Other sites on this host
+
+nginx holds 80 and 443 for the whole host. Another app on the host that needs
+those ports brings its own server blocks in a folder of its own, under
+`/opt/nginx-sites/<app>/` on the host. That folder is mounted read-only at
+`/etc/nginx/sites` and included by `include /etc/nginx/sites/*/*.conf;` at the
+end of `http`.
+
+- **Not in this repository.** Those files are not this project's. Each app's
+  own installer writes its folder, certificates included, and reloads nginx.
+  No deploy here writes there, and nothing here depends on what is there.
+- **Separate by name.** nginx routes by name, so nothing addressed to
+  ksanalytics.duckdns.org reaches those servers.
+- **Never a subdomain of ksanalytics.duckdns.org.** A subdomain would be the
+  same site as the dashboard, whose session cookie is Lax.
+- **Checked by every `nginx -t`.** A broken file there fails a deploy at
+  `-t`, and nginx goes on serving what it has. It also turns the healthcheck
+  unhealthy until its app fixes it.
+
+`tests/unit/test_nginx_config_reaches_nginx.py` pins the mount and the include.
+Adding the mount recreated nginx once, in its own deploy.
 
 ### Before any rollback to an image from before step 14
 
@@ -523,11 +545,14 @@ only through that revision's own module, and an older migrate image has none.
    (0039) stay too: an image below 0039 has no calendar, no Monday question
    and no `planned_promotions`, and a [Немає] tapped meanwhile is refused by
    a bot that does not know the button. For an image between 0040's PR and
-   0041's, `… alembic downgrade 0040_promotion_source_sms_auto`: the ad spend
-   imported from Meta (0041, three tables) stays, an image below 0041 has
-   no import and no `/api/marketing/ad-spend`, and the next run of a 0041
-   image after the roll forward pulls the days it missed, from where its
-   last completed pull stopped.
+   0041's, `… alembic downgrade 0040_promotion_source_sms_auto`; that one
+   also drops К2's shadow (0041: the thirteen `*_rust` tables and the Rust
+   worker's journal, which hold nothing the live tables do not). For one
+   between 0041's and 0042's, `… alembic downgrade 0041_k2_shadow`. Either
+   way the ad spend imported from Meta (0042, three tables) stays, an image
+   below 0042 has no import and no `/api/marketing/ad-spend`, and the next
+   run of a 0042 image after the roll forward pulls the days it missed,
+   from where its last completed pull stopped.
 2. **The images, at once**: tag the target as `latest` for web, bot and
    migrate — `…:rollback-step14`, or `docker pull …/keycrm-<image>:<VERSION>`
    for an earlier version by number, which every deploy pushes beside
@@ -541,8 +566,8 @@ stay old.** A retag's `up -d`, or a revert's deploy, recreates them, and they
 wait for `migrate` to complete successfully; the older migrate image's own
 `alembic upgrade head` exits 255 ("Can't locate revision identified by" the
 database's revision, `'0036_analytics_captures'`, `'0037_frozen_month_goals'`,
-`'0038_order_discounts'`, `'0039_promotions'`, `'0040_promotion_source_sms_auto'`
-or `'0041_ad_spend'`), so web and bot are left `Created`, not running
+`'0038_order_discounts'`, `'0039_promotions'`, `'0040_promotion_source_sms_auto'`,
+`'0041_k2_shadow'` or `'0042_ad_spend'`), so web and bot are left `Created`, not running
 (measured with Compose 2.23). A revert deployed first is the same outage for
 the whole CI build and deploy, and by then `latest` is the older migrate
 image, which cannot step down. The other order costs seconds: between steps
@@ -735,8 +760,9 @@ The other 1 117 are the baseline. Most of them are:
 - values the code knows are set and the checker cannot see;
 - third-party stubs.
 
-One is a latent defect in code nothing calls (`MeiliClient.get_stats` calls
-`.get` on a pydantic model).
+Two of those were a latent defect in code nothing called:
+`MeiliClient.get_stats` called `.get` on a pydantic model. The method was
+deleted on 2026-12-02.
 
 Run it the way CI does. The findings depend on the installed packages' own
 annotations, and the laptop's fastapi and pandas are not production's:
@@ -1118,14 +1144,14 @@ Telegram-id через запятую, пустой по умолчанию, к�
 `/api/revenue/forecast` отдаёт `planned_promotions` только тому, у кого есть
 её view, остальным — null (`web/routes/api/analytics.py`).
 
-**Фаза 2 — реклама**: расход из Meta по дням импортируется с ревизии 0041
+**Фаза 2 — реклама**: расход из Meta по дням импортируется с ревизии 0042
 («Ad spend from Meta» ниже), без экрана; план бюджета на месяц не построен.
 
 **Откат ниже 0039** — сдвиг штампа (`alembic downgrade 0038_order_discounts`
 образом migrate на 0039, см. «Rolling back below a revision»); таблицы и их
 строки остаются.
 
-### Ad spend from Meta (revision 0041)
+### Ad spend from Meta (revision 0042)
 
 The owner wants to know what a new customer costs: new retail customers fell
 about 40 % since summer 2026, and nothing in this system knew the ad spend
@@ -1134,7 +1160,7 @@ owner chose «Импорт из Meta» on 2026-12-02. This is the backend: no sc
 yet. The chart of the cost per new customer comes after a mockup on real
 data.
 
-**What is stored.** Three tables (revision 0041). `app.ad_spend_daily` holds
+**What is stored.** Three tables (revision 0042). `app.ad_spend_daily` holds
 one row per (platform, ad account, campaign, day): the spend in the account's
 own currency, the currency code, impressions, clicks, the campaign's name, and
 `fetched_at`. `campaign_id IS NULL` is the account's own total for the day,
@@ -2183,12 +2209,13 @@ whole reason the group is read from the source now.
 | `dq_mirror_landing` | 07:30 | Postgres alone and ClickHouse against it, tolerance zero: the UTM verdicts' completeness, Gold's two grains, the order-version archive's liveness, the buyers' completeness, ClickHouse's Silver round trip and Gold, its archive. Reconciliation A against DuckDB went in step 14's S14-12 |
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
 | `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
-| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's shadow of `ch_sync` (`*_rust` tables) against Postgres and against Python's copy, tolerance zero; the first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has. Stands down unless `KS_WORKER_SHADOW` lists `ch_sync`; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
-| `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
+| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
+| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
+| `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |
-| `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0041). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
+| `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0042). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
 | `traffic_report` | daily 09:45 | last complete week's attribution to the admins — sends once, then quiet |
@@ -2244,6 +2271,32 @@ to a Rust worker on its own, and no job runs in two processes at once.
   off — no switch read, no lease — and must never be used while a job is
   switched to Rust. So must a rollback of web to an image from before K0:
   switch every job back to `python` first.
+- **`ch_sync` is the Rust worker's since 2026-12-02 21:34 UTC**
+  (`executor:ch_sync` = `rust`; the way back is `… set ch_sync python`,
+  and Python's next hourly tick ships). The worker ships `silver.orders`,
+  `gold.daily_revenue` and `history.order_versions` at :47 past every hour.
+  `dq_mirror_landing`'s ClickHouse comparison still ships a copy of its own
+  at 07:30 before it compares, so it judges Python's derivation and never
+  the worker's. The worker's copy is judged at night by
+  `rust_shadow_check`, which reads the live copy against Postgres whenever
+  the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
+- **К2's shadow** (revision 0041, the Rust plan's К2 step 3). While
+  `KS_WORKER_SHADOW` lists `k2` (web and the worker read the same `.env`),
+  every call of a К2 writer — the eight `upsert_*` and the buyers step's
+  answers from KeyCRM — is journalled before it writes (`core/k2_journal.py`:
+  `meta.k2_journal`, each payload once in `meta.k2_payloads` by its sha256),
+  and the worker replays the journal every minute into the thirteen `*_rust`
+  tables (`ks-worker k2-replay`, lease `k2:shadow`). Journalling never fails
+  or slows a write past 5 s; a batch it loses is counted on
+  `meta.mirror_state['rust_shadow.k2.journal']`, and it stops at 10 000
+  unreplayed batches or 1 GiB of bodies. `python -m core.rust_k2_shadow seed`
+  (in web, once, after the variable is set) copies the live tables into the
+  shadows under the writers' leases; nothing is replayed before it.
+  `rust_k2_shadow_check` holds the same leases, lets the worker catch up and
+  compares every pair and the movements since the seed; after a judged night
+  it deletes what the previous night compared. The admin's sync of every
+  buyer and the UTM comment restore write outside the journal: a run of
+  either during the shadow shows up as a difference, and is cured by a seed.
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest
@@ -3186,7 +3239,7 @@ migration now stops both in one place instead.
 
 **Deploying it needs all three images, migrate first.** `REQUIRED_REVISION`
 moved to `0010_order_versions` at the time and `require_revision` raises on any
-mismatch, ahead or behind. It is `0041_ad_spend` today, and every
+mismatch, ahead or behind. It is `0042_ad_spend` today, and every
 revision since has inherited the same rule: rebuild and push `keycrm-migrate`
 alongside `keycrm-web`, and let `docker wait ks-migrate` finish first. The bot
 checks it too, but only in `initialise()`, so a running bot survives the

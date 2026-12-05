@@ -1,4 +1,4 @@
-"""Revision 0041: the ad spend imported from Meta, and one writer per table.
+"""Revision 0042: the ad spend imported from Meta, and one writer per table.
 
 Read by replaying the revision against a recorder (`tests/migration_replay.py`),
 so what is asserted is the SQL Alembic would hand the server; the server's
@@ -14,8 +14,8 @@ import pytest
 
 from tests import migration_replay as replay
 
-REV_ID = "0041_ad_spend"
-BEFORE = "0040_promotion_source_sms_auto"
+REV_ID = "0042_ad_spend"
+BEFORE = "0041_k2_shadow"
 TABLES = {"app.ad_accounts", "app.ad_spend_daily", "bronze.nbu_rates"}
 WRITERS = {
     "app.ad_accounts": "core/ad_spend.py",
@@ -38,9 +38,9 @@ def _sql_without_comments() -> str:
 
 
 class TestTheRevision:
-    def test_it_follows_0040_and_is_the_head_the_code_requires(self):
-        """Kills: 0041 hung off anything but 0040, or the pin left behind —
-        web would read tables a database at 0040 does not have.
+    def test_it_follows_0041_and_is_the_head_the_code_requires(self):
+        """Kills: 0042 hung off anything but 0041, or the pin left behind —
+        web would read tables a database at 0041 does not have.
         `test_pg_plumbing` holds the pin to the directory's head."""
         from core import pg
 

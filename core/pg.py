@@ -110,13 +110,20 @@ VERSION_TABLE = "alembic_version"
 # image first, and that downgrade refuses while any version says 'sms_auto' —
 # what those rows become is a person's decision (the revision's docstring).
 #
-# 0041 is the ad spend imported from Meta (the owner's choice of 2026-12-02,
+# 0041 adds К2's shadow (the Rust plan, revision 4): thirteen `*_rust` tables
+# beside the landing tables and the journal the Rust worker replays into them
+# (`meta.k2_journal`, `meta.k2_payloads`). No image before it names any of
+# them, so an image-only rollback below it needs only `alembic downgrade
+# 0040_promotion_source_sms_auto` with the 0041 migrate image, which drops
+# them.
+#
+# 0042 is the ad spend imported from Meta (the owner's choice of 2026-12-02,
 # «Импорт из Meta»): `app.ad_accounts`, `app.ad_spend_daily` and
 # `bronze.nbu_rates`. The shape of 0036 to 0039: an image-only rollback below
-# it needs `alembic downgrade 0040_promotion_source_sms_auto` (or further)
-# with the 0041 migrate image first; the downgrade moves the stamp and keeps
-# the tables, which an older image never names.
-REQUIRED_REVISION = "0041_ad_spend"
+# it needs `alembic downgrade 0041_k2_shadow` (or further) with the 0042
+# migrate image first; the downgrade moves the stamp and keeps the tables,
+# which an older image never names.
+REQUIRED_REVISION = "0042_ad_spend"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

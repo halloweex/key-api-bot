@@ -6,8 +6,9 @@
 # errors, and the tests — the CPython fixtures among them. `harness` builds
 # the images Dockerfile.rust describes, starts the harness build beside a
 # throwaway Postgres set up as ci.yml sets one up, and sends the same
-# requests to the Python app and to the pilot — the trend's matrix and the
-# access matrix: any difference, or a skip, fails the job. Then a short
+# requests to the Python app and to the pilot — the trend's matrix, the
+# header's filters among it as nginx will ask them once they are switched,
+# and the access matrix: any difference, or a skip, fails the job. Then a short
 # benchmark on the runner, printed and not judged. `drift` is the trend's
 # drift sensor, and needs no Rust: Python's answers to the same matrix
 # against the ones the pilot was proven against
@@ -17,8 +18,10 @@
 # worker's on one Postgres and one ClickHouse, tolerance zero, and the nightly
 # judge of the worker's shadow on what they shipped. `k2` is the second's
 # tables, one at a time: chain 6a's expense-type dictionary, chain 5's
-# managers, chain 6's category tree and its products, written by Python and by the worker
-# from the same bytes on one Postgres, tolerance zero.
+# managers, chain 6's category tree and its products, chain 1's offers and
+# stock levels, chain 3's order headers and lines, and chain 4's buyers,
+# written by Python and by the worker from the same bytes on one Postgres,
+# tolerance zero.
 #
 # WHAT THIS DOES NOT DO
 #
@@ -143,7 +146,7 @@ jobs:
         run: alembic upgrade head
 
       # The pilot reads as production will run it (docker-compose.yml): its
-      # own role, SELECT on six tables and the role's time limits, so a read
+      # own role, SELECT on nine tables and the role's time limits, so a read
       # it lacks the grant for, or one the limits stop, fails here. After the
       # migrations: the tables must exist to be granted.
       - name: Create the pilot's role
@@ -426,12 +429,17 @@ jobs:
   # К2 (the plan, revision 4): each ported landing table written by Python and
   # by the Rust worker from the same bytes, on one Postgres, compared with
   # tolerance zero: chain 6a's dictionary, chain 5's managers with their
-  # baseline classifications, and chain 6's category tree and products.
+  # baseline classifications, chain 6's category tree and products, chain
+  # 1's offers and stock levels, chain 3's order headers and their lines, and
+  # chain 4's buyers with their contacts.
   # rust/harness/k2.sh in CI's shape. The worker is
   # the binary of Dockerfile.rust's `worker` stage and writes its shadows as
-  # its own login, made from deploy/rust/ks_rust_worker.sql; each harness
-  # makes its shadow tables and their grants as the revision that brings the
-  # shadows to production will. A skip fails the job.
+  # its own login, made from deploy/rust/ks_rust_worker.sql; revision 0041
+  # makes the shadow tables and the journal, and each harness grants them as
+  # that revision does where the login exists (it is made after the
+  # migrations here). test_rust_k2_shadow.py runs the shadow end to end: the
+  # journal, the seed, `ks-worker k2-replay` and the night's judge. A skip
+  # fails the job.
   k2:
     name: K2, Python against Rust, the landing tables
     runs-on: ubuntu-latest
@@ -496,12 +504,21 @@ jobs:
         run: |
           set -o pipefail
           export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
-          pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k2_expense_types.py \
+          pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k2_buyers.py \
+            tests/integration/test_rust_k2_expense_types.py \
             tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py \
+            tests/integration/test_rust_k2_orders.py \
             tests/integration/test_rust_k2_products.py \
+            tests/integration/test_rust_k2_offers.py \
+            tests/integration/test_rust_k2_stocks.py \
+            tests/integration/test_rust_k2_shadow.py \
+            tests/unit/test_rust_k2_buyers_contract.py \
             tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py \
             tests/unit/test_rust_k2_categories_contract.py \
-            tests/unit/test_rust_k2_products_contract.py | tee k2.out
+            tests/unit/test_rust_k2_orders_contract.py \
+            tests/unit/test_rust_k2_products_contract.py \
+            tests/unit/test_rust_k2_offers_contract.py \
+            tests/unit/test_rust_k2_stocks_contract.py | tee k2.out
           if grep -qE "[0-9]+ skipped" k2.out; then
             echo "::error::the K2 harness skipped instead of comparing"
             exit 1

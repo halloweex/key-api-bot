@@ -620,6 +620,73 @@ async def test_the_night_waits_for_a_silver_the_shadow_has_not_shipped(stores, t
 
 
 @pytest.mark.asyncio
+async def test_the_night_judges_the_workers_live_copy(stores, tmp_path, monkeypatch):
+    """Once `executor:ch_sync` says rust the live tables are the worker's, and
+    the morning check judges only the copy it ships itself. The night reads
+    the worker's, with no shadow listed: clean when it is, and a wrong row,
+    cell or version in the live copy named as the live copy's."""
+    from core import ch_rust_shadow as judge
+
+    await _fresh(stores)
+    await _switch(stores, "rust")
+    try:
+        result, _, _, _ = _rust(tmp_path, target="live")
+        assert "skipped" not in result and not _failed(result), result
+        await _rebuilt_before_the_ships(stores)
+        monkeypatch.delenv(judge.SHADOW_ENV, raising=False)
+
+        verdict = await judge.judge()
+        assert verdict.side is judge.LIVE_SIDE
+        assert verdict.issues == [], [(i.check_name, i.description) for i in verdict.issues]
+        assert verdict.unwatched == []
+        assert set(verdict.compared) == {"silver", "gold", "archive"}
+        first = await judge.run_nightly(final=False)
+        assert first["copy"] == "live" and first["findings"] == [] and first["run_id"], first
+
+        async with stores.acquire() as conn:
+            order = await conn.fetchval("SELECT min(id) FROM silver.orders")
+            day = await conn.fetchval("SELECT min(date) FROM gold.daily_revenue")
+            version = await conn.fetchval("SELECT min(id) FROM app.order_versions")
+
+        # A Silver row: named as the live copy's, and its Gold waits for it.
+        await _ch(f"ALTER TABLE silver.orders UPDATE grand_total = grand_total + "
+                  f"toDecimal64(1, 2) WHERE id = {order} SETTINGS mutations_sync = 2")
+        verdict = await judge.judge()
+        found = _findings(verdict)
+        assert set(found) == {("rust_live_silver_differs", "silver.orders")}, (
+            found, verdict.compared, verdict.unwatched)
+        assert found["rust_live_silver_differs", "silver.orders"].sample_ids == (order,)
+        assert "gold" not in verdict.compared
+
+        # A Gold cell, after a fresh live ship.
+        _rust(tmp_path, target="live")
+        await _ch(f"ALTER TABLE gold.daily_revenue UPDATE revenue = revenue + "
+                  f"toDecimal64(1, 2) WHERE date = '{day}' AND source_id IS NULL "
+                  f"SETTINGS mutations_sync = 2")
+        verdict = await judge.judge()
+        found = _findings(verdict)
+        assert set(found) == {("rust_live_gold_differs", "gold.daily_revenue")}, (
+            found, verdict.compared, verdict.unwatched)
+        sample = day.year * 10000 + day.month * 100 + day.day
+        assert found["rust_live_gold_differs", "gold.daily_revenue"].sample_ids == (sample,)
+
+        # A version lost from the live archive below the cut, after a fresh ship.
+        _rust(tmp_path, target="live")
+        await _ch(f"ALTER TABLE history.order_versions DELETE WHERE id = {version} "
+                  f"SETTINGS mutations_sync = 2")
+        verdict = await judge.judge()
+        found = _findings(verdict)
+        assert set(found) == {("rust_live_history_differs", "history.order_versions")}, (
+            found, verdict.compared, verdict.unwatched)
+        assert found["rust_live_history_differs", "history.order_versions"].sample_ids == (
+            version // judge.BUCKET,)
+        assert verdict.differs and set(verdict.compared) == {"silver", "gold", "archive"}
+        _report(test="live_copy_judged", order=order, day=str(day), version=version)
+    finally:
+        await _switch(stores, None)
+
+
+@pytest.mark.asyncio
 async def test_the_workers_clickhouse_login_cannot_write_the_live_tables(stores, tmp_path):
     """deploy/rust/ks_rust_worker_clickhouse.sql grants the shadow alone. Run
     live as that login — the switch saying rust — and every write is refused,

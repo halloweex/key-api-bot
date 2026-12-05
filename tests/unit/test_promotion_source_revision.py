@@ -46,8 +46,8 @@ class TestTheRevision:
     def test_it_follows_0039_and_is_in_the_lineage_the_code_requires(self):
         """Kills: 0040 hung off anything but the promotions calendar, or left
         out of the line the code requires — web would write a source a
-        database at 0039 refuses. It was the head until 0041, the ad spend,
-        which follows it (`tests/unit/test_ad_spend_revision.py`);
+        database at 0039 refuses. It was the head until 0041, К2's shadow,
+        which follows it (`tests/unit/test_k2_shadow_revision.py`);
         `test_pg_plumbing` holds the pin to the directory's head."""
         from core import pg
 
