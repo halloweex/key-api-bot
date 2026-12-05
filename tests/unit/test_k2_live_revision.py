@@ -27,15 +27,17 @@ def _granted_tables(grants) -> set:
             for name in clause.split(",")}
 
 
-def test_it_follows_0041_and_is_the_head_the_code_requires():
-    """Kills: 0042 hung off anything but 0041, or the pin left behind — web
-    would journal live batches into a column a database at 0041 lacks."""
+def test_it_follows_0041_and_is_in_the_lineage_the_code_requires():
+    """Kills: 0042 hung off anything but 0041, or left out of the lineage —
+    web would journal live batches into a column a database at 0041 lacks.
+    It was the head until 0043, the ad spend, which follows it
+    (`tests/unit/test_ad_spend_revision.py`)."""
     from core import pg
 
     rev = _module()
     assert rev.revision == REV_ID and rev.down_revision == BEFORE
-    assert pg.REQUIRED_REVISION == REV_ID
-    assert [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)][-2:] == [BEFORE, REV_ID]
+    lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
+    assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
 
 def test_it_can_run_twice():

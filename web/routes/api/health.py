@@ -323,6 +323,46 @@ async def _catalogue_sync_step() -> "dict | None":
 # went in the same change.
 
 
+# The Meta ad spend import's stamp, on the stats' TTL; only a successful read
+# is cached.
+_meta_ads_cache: dict = {"data": None, "expires_at": 0}
+_meta_ads_lock = asyncio.Lock()
+_META_ADS_TIMEOUT_S = 5
+
+
+async def _meta_ads_block() -> "dict | None":
+    """The `meta_ads` block: whether the import is configured, and, when it
+    is, its stamp out of `meta.mirror_state` (`core.ad_spend.health_state`):
+    the ages of the last success and the last attempt, the runs failed in a
+    row, the last error's CLASS (never its text: this endpoint is public, and
+    the text is Meta's), and the last day every configured account's import
+    covers. `{"configured": false}` without a token or an account id, read
+    from the environment and nothing else. None when Postgres cannot be read,
+    which the canary takes as "not judged" and holds its page on
+    (`BLOCK_KEY_PREFIXES`). Judged by the canary as `meta_ads_sync_failing`."""
+    from core import ad_spend, meta_ads
+
+    if not meta_ads.configured():
+        return {"configured": False}
+    now = time.time()
+    async with _meta_ads_lock:
+        if _meta_ads_cache["data"] is not None and now < _meta_ads_cache["expires_at"]:
+            return _meta_ads_cache["data"]
+        try:
+            from core.pg import get_pool
+
+            ids = meta_ads.account_ids()
+            state = await asyncio.wait_for(
+                ad_spend.health_state(await get_pool(), ids), _META_ADS_TIMEOUT_S)
+        except Exception as e:  # noqa: BLE001 — public endpoint: class only
+            logger.debug(f"Meta ads import state unavailable: {type(e).__name__}")
+            return None
+        data = {"configured": True, "accounts": len(ids), **state}
+        _meta_ads_cache["data"] = data
+        _meta_ads_cache["expires_at"] = now + _STATS_CACHE_TTL
+        return data
+
+
 def _backups() -> "dict | None":
     """The ages of what the host's backup scripts last proved
     (`core.backup_evidence`) — chain 3's flip evidence once, judged by the
@@ -510,6 +550,7 @@ async def health_check(request: Request):
         "read_fallback_mode": _read_fallback_mode(),
         "buyer_sync": await _buyer_sync_block(),
         "backups": _backups(),
+        "meta_ads": await _meta_ads_block(),
     }
 
 

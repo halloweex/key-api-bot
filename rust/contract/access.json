@@ -9,7 +9,7 @@
     "key_digest": "sha1",
     "mac_digest": "sha1"
   },
-  "required_revision": "0042_k2_live",
+  "required_revision": "0043_ad_spend",
   "public_api_paths": [
     "/api/health",
     "/api/webhooks/turbosms"
@@ -370,6 +370,7 @@
     {"kind": "api", "path": "/api/promotions/{promotion_id}/cancel", "pattern": "^/api/promotions/(?P<promotion_id>[^/]+)/cancel$", "methods": ["POST"], "endpoint": "web.routes.api.promotions.cancel_promotion", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "marketing", "action": "edit"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.promotions.cancel_promotion"}]},
     {"kind": "api", "path": "/api/promotions/{promotion_id}/restore", "pattern": "^/api/promotions/(?P<promotion_id>[^/]+)/restore$", "methods": ["POST"], "endpoint": "web.routes.api.promotions.restore_promotion", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "marketing", "action": "edit"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.promotions.restore_promotion"}]},
     {"kind": "api", "path": "/api/promotions/{promotion_id}/confirm", "pattern": "^/api/promotions/(?P<promotion_id>[^/]+)/confirm$", "methods": ["POST"], "endpoint": "web.routes.api.promotions.confirm_promotion", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "marketing", "action": "edit"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.promotions.confirm_promotion"}]},
+    {"kind": "api", "path": "/api/marketing/ad-spend", "pattern": "^/api/marketing/ad\\-spend$", "methods": ["GET"], "endpoint": "web.routes.api.ad_spend.get_ad_spend", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "marketing", "action": "view"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.ad_spend.get_ad_spend"}]},
     {"kind": "api", "path": "/api/webhooks/turbosms", "pattern": "^/api/webhooks/turbosms$", "methods": ["POST"], "endpoint": "web.routes.api.webhooks.turbosms_delivery_report", "body": false, "dependencies": [{"gate": "api_gate"}], "rate_limits": [{"limit": "12000 per 1 minute", "amount": 12000, "expiry_s": 60, "scope": "web.routes.api.webhooks.turbosms_delivery_report"}]},
     {"kind": "websocket", "path": "/ws/dashboard"},
     {"kind": "websocket", "path": "/ws/admin"},

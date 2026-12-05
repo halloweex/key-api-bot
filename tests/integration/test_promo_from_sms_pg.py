@@ -165,11 +165,14 @@ class TestTheRevisionOnAServer:
             await conn.execute(_alembic_sql("upgrade", f"{BEFORE}:{CURRENT}"))
             assert await _stamp(conn) == CURRENT
             assert await _accepts(conn, "sms_auto")
-            # And once more over itself: the DROP is IF EXISTS.
+            # And once more over itself: the DROP is IF EXISTS. 0040's own
+            # file, not the head's: 0041 to 0043 (К2's shadow, К2's live
+            # write, the ad spend) follow it.
             from tests import migration_replay as replay
 
             for statement in replay.statements(
-                    replay.load(replay.VERSIONS / f"{CURRENT}.py"), "upgrade"):
+                    replay.load(replay.VERSIONS / "0040_promotion_source_sms_auto.py"),
+                    "upgrade"):
                 await conn.execute(statement)
             assert await _accepts(conn, "sms_auto")
         finally:

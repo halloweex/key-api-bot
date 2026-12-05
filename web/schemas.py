@@ -151,6 +151,21 @@ class HealthResponse(BaseModel):
             "until step 14). Ages only — no path, host or account."
         ),
     )
+    meta_ads: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "The daily Meta ad spend import (revision 0043, job "
+            "`meta_ads_sync`). `{\"configured\": false}` without "
+            "`KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS`. Configured, "
+            "also: `accounts` (how many are configured), `last_ok_age_s` and "
+            "`last_attempt_age_s` (seconds, null before the first), "
+            "`failures_since_ok` (runs failed in a row), `last_error_class` "
+            "(the class of the last failure, never its text) and "
+            "`synced_through` (the last day every configured account's import "
+            "covers). Null when Postgres cannot be read. Judged by the canary "
+            "as `meta_ads_sync_failing`."
+        ),
+    )
     derivation: Optional[Dict[str, Any]] = Field(
         None,
         description=(

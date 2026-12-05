@@ -767,6 +767,7 @@ BLOCK_KEY_PREFIXES: "tuple[tuple[str, tuple[str, ...]], ...]" = (
     ("alerting", ("alerting_transport_failing",)),
     ("derivation", ("derivation_marks_",)),
     ("write_chains", ("report_ledger_pending",)),
+    ("meta_ads", ("meta_ads_sync_failing",)),
 )
 
 # The keys a probe judges from its own answer, never from the payload: the
@@ -968,6 +969,40 @@ def check_backup_evidence(payload: Optional[dict]) -> "list[tuple[str, str]]":
     return [("backup_evidence_stale", "Backup evidence stale: " + "; ".join(stale))]
 
 
+# The Meta ad spend import (revision 0043, `core/ad_spend.py`), a daily job.
+# Failing for over a day: two runs in a row failed, the last success over a
+# day old or never. Stalled: no success for three days, whether or not a run
+# was attempted — the job not running at all fails nothing, and one day
+# missed by a deploy is caught up by the next run, so two are tolerated.
+META_ADS_FAILURES = 2
+META_ADS_FAILING_AGE_S = 24 * 3600
+META_ADS_STALE_S = 72 * 3600
+
+
+def check_meta_ads(payload: Optional[dict]) -> "list[tuple[str, str]]":
+    """Judge `/api/health`'s `meta_ads` block: the import failing for over a
+    day, or not succeeding for three. Warn: the spend is kept by Meta for 37
+    months and the next run catches up, but the cost of a new customer stops
+    moving. An absent block, one that is not an object, or an import that is
+    not configured is nothing to judge."""
+    block = (payload or {}).get("meta_ads")
+    if not isinstance(block, dict) or block.get("configured") is not True:
+        return []
+    failures = _number(block.get("failures_since_ok")) or 0
+    ok_age = _number(block.get("last_ok_age_s"))
+    error = block.get("last_error_class")
+    named = f" ({error})" if isinstance(error, str) and error else ""
+    if failures >= META_ADS_FAILURES and (ok_age is None or ok_age > META_ADS_FAILING_AGE_S):
+        since = ("it has never succeeded" if ok_age is None
+                 else f"the last success {_format_age(ok_age)} ago")
+        return [("meta_ads_sync_failing",
+                 f"Meta ads import failing: {failures} runs in a row{named}, {since}")]
+    if ok_age is not None and ok_age > META_ADS_STALE_S:
+        return [("meta_ads_sync_failing",
+                 f"Meta ads import: no successful run for {_format_age(ok_age)}{named}")]
+    return []
+
+
 # ─── Orchestration ──────────────────────────────────────────────────────────
 
 async def run_canary(
@@ -1085,6 +1120,13 @@ async def run_canary(
             fail(key, message)
         if backup_failures and severity == "ok":
             severity = "warn"
+        # The Meta ad spend import failing for over a day: warn. The spend
+        # waits at Meta; the cost of a new customer stops moving meanwhile.
+        meta_ads_failures = check_meta_ads(payload)
+        for key, message in meta_ads_failures:
+            fail(key, message)
+        if meta_ads_failures and severity == "ok":
+            severity = "warn"
         # A delivered report whose ledger row is spooled: warn.
         ledger_failures = check_report_ledger_pending(payload)
         for key, message in ledger_failures:
@@ -1166,6 +1208,9 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
      "on success only, and the next probe clears this"),
     ("report_ledger_pending",
      "Nothing to resend: the next daily tick drains data/report-ledger-pending into the ledger, under either flag; grep -i 'report ledger' in web's log"),
+    ("meta_ads_sync_failing",
+     "/api/health's meta_ads names the error class; grep 'Meta ads import' in web's log. "
+     "MetaAuthError: a new token in .env, up -d web. Then POST /api/jobs/meta_ads_sync/trigger"),
     # Last: when an engine is down its own key names the cause, and a refusal
     # is what that cause cost the pages.
     ("read_refused",

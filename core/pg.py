@@ -124,7 +124,14 @@ VERSION_TABLE = "alembic_version"
 # needs `alembic downgrade 0041_k2_shadow` with the 0042 migrate image, which
 # drops the columns and revokes the grants — after every `executor:k2:*`
 # switch is set back to `python`.
-REQUIRED_REVISION = "0042_k2_live"
+#
+# 0043 is the ad spend imported from Meta (the owner's choice of 2026-12-02,
+# «Импорт из Meta»): `app.ad_accounts`, `app.ad_spend_daily` and
+# `bronze.nbu_rates`. The shape of 0036 to 0039: an image-only rollback below
+# it needs `alembic downgrade 0042_k2_live` (or further) with the 0043
+# migrate image first; the downgrade moves the stamp and keeps the tables,
+# which an older image never names.
+REQUIRED_REVISION = "0043_ad_spend"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

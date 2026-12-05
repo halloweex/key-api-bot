@@ -310,6 +310,9 @@ TABS: Dict[str, Union[str, FrozenSet[str]]] = {
     "inventory": "/api/stocks/",
     "goals": "/api/goals",
     "promotions calendar": "/api/promotions",
+    # The Meta ad spend and the cost of a new customer (revision 0043): its
+    # stored spend is read before anything is said about a token.
+    "ad spend": "/api/marketing/",
     "cohorts": COHORT_ROUTES,
     "filters": FILTER_ROUTES,
 }

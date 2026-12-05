@@ -129,11 +129,15 @@ class TestTheTableIsWhereItsMeaningPutsIt:
         """`REQUIRED_REVISION` is what makes deploying `web` before `migrate`
         fail closed instead of writing into a table that is not there.
 
-        The pin moves with the head migration — 0041 since К2's shadow
-        (thirteen `*_rust` tables and the journal the Rust worker replays,
-        whose downgrade drops them), after 0040, a promotion
+        The pin moves with the head migration — 0043 since the ad spend is
+        imported from Meta (two tables in `app` and one in `bronze`, whose
+        downgrade keeps them), after 0042, К2's live write (two columns of
+        the worker's journal and its grants on the live tables, whose
+        downgrade drops and revokes them), 0041, К2's shadow (thirteen
+        `*_rust` tables and the journal the Rust worker replays, whose
+        downgrade drops them), 0040, a promotion
         recorded from an SMS send (`sms_auto` in the source's CHECK, whose
-        downgrade refuses while such a version exists), after 0039, the
+        downgrade refuses while such a version exists), 0039, the
         promotions calendar (three tables and a sequence in `app`, whose
         downgrade keeps them), 0038, the discount on orders and their lines (eleven
         nullable columns, whose downgrade keeps them), 0037, the month's goal
@@ -152,7 +156,7 @@ class TestTheTableIsWhereItsMeaningPutsIt:
         Moving it obliges the deploy to run `migrate` before `web`, which
         `docker compose up -d` does and the workflow then checks with
         `docker wait ks-migrate`."""
-        assert pg.REQUIRED_REVISION == "0042_k2_live"
+        assert pg.REQUIRED_REVISION == "0043_ad_spend"
 
     def test_money_keeps_the_scale_it_has_everywhere_else(self):
         """NUMERIC(12,2), as in `bronze.orders` and as DECIMAL(12,2) in DuckDB.
