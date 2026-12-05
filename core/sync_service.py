@@ -163,6 +163,45 @@ UPDATE meta.mirror_state
 ORDERS_WATERMARK_TIMEOUT_S = 10
 
 
+async def land_orders(orders: list, *, force_update: bool = False,
+                      skip_products: bool = False) -> tuple:
+    """Chain 3's write of one batch: `(UpsertResult, expense_count)`, what
+    `pg_orders_write.upsert_orders_with_expenses` returns, whoever wrote it.
+
+    К2 step 4: while `executor:k2:orders` says rust, the Rust worker writes
+    the batch live — the decision under lock, the versions archived, the
+    expenses deleted and kept, the watermarks and the derivation's mark — and
+    its answer is read back as the writer's own (`core/k2_executor.py`,
+    `pg_orders_write.result_of_live_answer`). None — not switched, a batch it
+    leaves to Python, a worker that is down — is Python's write, below, as
+    before step 4. An empty batch is Python's without asking: the writer
+    answers it without a connection. Raises what the writer raises, and
+    `k2_executor.WorkerHoldsBatch` when the worker took the batch and never
+    answered.
+    """
+    from core import k2_executor, k2_journal, pg_orders_write
+
+    if orders:
+        answer = await k2_executor.hand_over(
+            "orders", orders, force_update=force_update, skip_products=skip_products)
+        if answer is not None:
+            result, expense_count = pg_orders_write.result_of_live_answer(answer)
+            logger.info(
+                "Upserted %d orders to Postgres (chain 3, Rust: written=%d, "
+                "skipped_unchanged=%d, deferred_to_full_sync=%d, expenses=%d, "
+                "expenses_deleted=%d)", result.count, len(result.changed_ids),
+                result.skipped_unchanged, result.deferred_to_full_sync, expense_count,
+                result.expenses_deleted)
+            return result, expense_count
+
+    # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
+    await k2_journal.record("orders", orders, force_update=force_update,
+                            skip_products=skip_products)
+    return await pg_orders_write.upsert_orders_with_expenses(
+        orders, force_update=force_update, skip_products=skip_products,
+    )
+
+
 class OrdersStepState:
     """What chain 3's half of the tick last did. Published on /api/health as
     `write_chains.pg_orders_write.sync_step`: ages, counts and the error's
@@ -638,16 +677,12 @@ class SyncService:
         Chain 3 (`core/pg_orders_write.py`): the orders and their expenses
         are written to Postgres in one transaction. Raises what the chain
         raises (OD-13 (a)). DuckDB's two writers, and the mirror of what they
-        wrote, went with step 14's S14-09.
+        wrote, went with step 14's S14-09. Every order step reaches the write
+        through here and `land_orders`, where К2 step 4 hands it to the Rust
+        worker once `executor:k2:orders` says rust.
         """
-        from core import k2_journal, pg_orders_write
-
-        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-        await k2_journal.record("orders", orders, force_update=force_update,
-                                skip_products=skip_products)
-        result, expense_count = await pg_orders_write.upsert_orders_with_expenses(
-            orders, force_update=force_update, skip_products=skip_products,
-        )
+        result, expense_count = await land_orders(
+            orders, force_update=force_update, skip_products=skip_products)
         if changed_ids_out is not None:
             changed_ids_out.extend(result.changed_ids)
         self._last_refused = result.failed

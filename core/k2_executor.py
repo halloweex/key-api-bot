@@ -69,7 +69,7 @@ REFUSED = "refused"
 # and its two-database harness. A switch on any other landing does nothing:
 # Python writes it, and `scripts/job_executor.py` refuses to set it.
 LIVE_LANDINGS: Tuple[str, ...] = ("expense-types", "managers", "categories", "products",
-                                  "offers", "stocks")
+                                  "offers", "stocks", "orders")
 
 _down_until = 0.0
 

@@ -995,6 +995,52 @@ async def upsert_orders_with_expenses(
         unparseable=unparseable(), expenses_deleted=len(deleted)), expense_count
 
 
+# ─── К2 step 4: a batch the Rust worker wrote ────────────────────────────────
+#
+# Switched to Rust (`executor:k2:orders`, `core/k2_executor.py`), the order
+# step hands its batch to the worker, which writes it as the writer above
+# does, every side effect included (`landing/orders/live.rs`), and answers
+# what the writer returns under these keys. `orders` is the sync's own name
+# for `count` (`stats["orders"]`) and `expenses` the writer's second return.
+# The refused orders are `refused_orders`, never `refused`: that key is the
+# hand-over's word for a batch the worker leaves to Python. The worker leaves
+# every batch holding an order this writer refuses to Python, whose words
+# for it the repairs ledger, so from it that list is empty.
+LIVE_ANSWER_KEYS: Tuple[str, ...] = (
+    "orders", "changed_ids", "skipped_unchanged", "failed", "deferred_to_full_sync",
+    "refused_orders", "unparseable", "expenses_deleted", "expenses")
+
+
+class LiveAnswerUnreadable(ValueError):
+    """The worker wrote a batch and answered in a shape this build does not
+    read. The batch is written; the step fails as a failed write fails it,
+    and the next tick's batch, handed over again, finds it in its state."""
+
+
+def result_of_live_answer(answer: Mapping[str, Any]) -> Tuple[UpsertResult, int]:
+    """The worker's answer as `upsert_orders_with_expenses`' own return:
+    `(UpsertResult, expense_count)`. Raises `LiveAnswerUnreadable`."""
+    missing = [key for key in LIVE_ANSWER_KEYS if key not in answer]
+    if missing:
+        raise LiveAnswerUnreadable(
+            f"the worker's answer lacks {', '.join(missing)}: {answer!r}"[:500])
+    try:
+        result = UpsertResult(
+            count=int(answer["orders"]),
+            changed_ids=[int(oid) for oid in answer["changed_ids"]],
+            skipped_unchanged=int(answer["skipped_unchanged"]),
+            failed=int(answer["failed"]),
+            deferred_to_full_sync=int(answer["deferred_to_full_sync"]),
+            refused=tuple((int(oid), str(why)) for oid, why in answer["refused_orders"]),
+            unparseable=int(answer["unparseable"]),
+            expenses_deleted=int(answer["expenses_deleted"]))
+        return result, int(answer["expenses"])
+    except (TypeError, ValueError) as exc:
+        raise LiveAnswerUnreadable(
+            f"the worker's answer does not read as the writer's: {exc}: {answer!r}"[:500]
+        ) from exc
+
+
 async def record_backfill_misses(misses: Mapping[int, str]) -> int:
     """Remember ids KeyCRM could not supply, so the repairs stop asking.
 

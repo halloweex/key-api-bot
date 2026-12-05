@@ -89,10 +89,13 @@
 //! version of every header that moved (`app.order_versions`), keeps the
 //! expenses it deletes (`app.expense_deletions`) and raises the derivation
 //! signal, which Silver needs; before it, it reads whether the batch would
-//! write anything, so that an idle tick takes no latch. All of these belong
-//! to the live write; the contract test names each.
+//! write anything, so that an idle tick takes no latch. The shadows take
+//! none of these; the live write ([`live`]), once a person has switched the
+//! landing to the worker (К2 step 4), takes every one, the claim checked
+//! rather than written. The contract test names each.
 
 pub mod expenses;
+pub mod live;
 pub mod py;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -918,6 +921,12 @@ fn key_of(value: &Value, index: usize) -> Result<Option<Int>, Gap> {
 /// The batch as Python handles it, up to its transaction. `Err` refuses
 /// the batch.
 pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Refused> {
+    plan_into(payloads, mode, "the shadow")
+}
+
+/// [`plan`], what it refuses or skips said as not written `into` the
+/// shadow, or into Postgres for the live write ([`live`]).
+pub fn plan_into(payloads: &[Value], mode: Mode, into: &str) -> Result<Plan, Refused> {
     let mut plan = Plan::default();
     // `landed_orders`: every payload on its own.
     let mut landed: Vec<(usize, Header)> = Vec::new();
@@ -1043,7 +1052,7 @@ pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Refused> {
             Err(Judged::Gap(why)) => return Err(gap_at(index, why).into()),
             Err(refused) => {
                 tracing::error!(
-                    "orders: order {} not written to the shadow: {}",
+                    "orders: order {} not written to {into}: {}",
                     key.text(),
                     refused.text()
                 );
@@ -1059,7 +1068,7 @@ pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Refused> {
             Ok(row) => plan.expenses.push(row),
             Err(Judged::Gap(why)) => return Err(gap_at(index, why).into()),
             Err(refused) => tracing::error!(
-                "orders: expense {} not written to the shadow: {}",
+                "orders: expense {} not written to {into}: {}",
                 expense.id,
                 refused.text()
             ),
@@ -1198,6 +1207,31 @@ static SHADOW_EXPENSES_DELETE: LazyLock<String> =
     LazyLock::new(|| expenses::delete_sql(SHADOW_EXPENSES));
 static SHADOW_EXPENSES_UPSERT: LazyLock<String> =
     LazyLock::new(|| expenses::upsert_sql(SHADOW_EXPENSES));
+
+/// The live tables' statements, made once, as the shadows' are; the two
+/// unlocked reads are Python's read before the latch ([`live`]).
+static LIVE_STORED: LazyLock<String> = LazyLock::new(|| stored_sql(LIVE_TABLE));
+static LIVE_STORED_IDLE: LazyLock<String> = LazyLock::new(|| unlocked(&stored_sql(LIVE_TABLE)));
+static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
+static LIVE_LINES_DELETE: LazyLock<String> = LazyLock::new(|| lines_delete_sql(LIVE_LINES));
+static LIVE_LINES_INSERT: LazyLock<String> = LazyLock::new(|| lines_insert_sql(LIVE_LINES));
+static LIVE_EXPENSES_STORED: LazyLock<String> =
+    LazyLock::new(|| expenses::stored_sql(LIVE_EXPENSES));
+static LIVE_EXPENSES_STORED_IDLE: LazyLock<String> =
+    LazyLock::new(|| unlocked(&expenses::stored_sql(LIVE_EXPENSES)));
+static LIVE_EXPENSES_DELETE: LazyLock<String> =
+    LazyLock::new(|| expenses::delete_sql(LIVE_EXPENSES));
+static LIVE_EXPENSES_UPSERT: LazyLock<String> =
+    LazyLock::new(|| expenses::upsert_sql(LIVE_EXPENSES));
+
+/// A locked read without its lock: Python's `lock=False`, the same text
+/// without ` FOR UPDATE`.
+pub fn unlocked(locked: &str) -> String {
+    locked
+        .strip_suffix(" FOR UPDATE")
+        .unwrap_or(locked)
+        .to_owned()
+}
 
 /// The batch into the shadows. The answer carries `UpsertResult`'s counts:
 /// `{"orders": n, …}`, or `{"orders_error": why}` with the failure counted.

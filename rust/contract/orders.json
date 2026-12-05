@@ -174,6 +174,18 @@
   "\nINSERT INTO bronze.expenses (id, order_id, expense_type_id, amount, description, status, payment_date, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\nON CONFLICT (id) DO UPDATE SET order_id = EXCLUDED.order_id, expense_type_id = EXCLUDED.expense_type_id, amount = EXCLUDED.amount, description = EXCLUDED.description, status = EXCLUDED.status, payment_date = EXCLUDED.payment_date, created_at = EXCLUDED.created_at, mirrored_at = now()\n",
   "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n"
  ],
+ "chain_tables": [
+  "bronze.orders",
+  "bronze.order_products",
+  "bronze.expenses",
+  "app.order_backfill_misses"
+ ],
+ "statement_timeout_sql": "SET LOCAL statement_timeout = '60s'",
+ "versions_capture_sql": "\nWITH latest AS (\n    SELECT DISTINCT ON (order_id) order_id, source_id, status_id, status_group_id, grand_total, ordered_at, buyer_id, manager_id, manager_comment, promocode\n    FROM app.order_versions\n    WHERE order_id = ANY($1::int[])\n    ORDER BY order_id, captured_at DESC, id DESC\n)\nINSERT INTO app.order_versions (order_id, kind, source_id, status_id, status_group_id, grand_total, ordered_at, buyer_id, manager_id, manager_comment, promocode, updated_at)\nSELECT o.id,\n       CASE WHEN l.order_id IS NULL THEN 'create' ELSE $2::text END,\n       o.source_id, o.status_id, o.status_group_id, o.grand_total, o.ordered_at, o.buyer_id, o.manager_id, o.manager_comment, o.promocode, o.updated_at\nFROM bronze.orders o\nLEFT JOIN latest l ON l.order_id = o.id\nWHERE o.id = ANY($1::int[])\n  AND (l.order_id IS NULL\n       OR ROW(o.source_id, o.status_id, o.status_group_id, o.grand_total, o.ordered_at, o.buyer_id, o.manager_id, o.manager_comment, o.promocode) IS DISTINCT FROM ROW(l.source_id, l.status_id, l.status_group_id, l.grand_total, l.ordered_at, l.buyer_id, l.manager_id, l.manager_comment, l.promocode))\nRETURNING order_id\n",
+ "version_kind": "change",
+ "deletions_capture_sql": "INSERT INTO app.expense_deletions (expense_id, order_id, expense_type_id, amount) SELECT * FROM unnest($1::int[], $2::int[], $3::int[], $4::numeric[])",
+ "deletions_state_row": "capture.app.expense_deletions",
+ "capture_timeout_s": 5.0,
  "parse_cases": [
   {
    "label": "an order as the list serves it",
