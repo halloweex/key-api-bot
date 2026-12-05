@@ -204,9 +204,13 @@ def test_a_night_files_only_the_modules_conditions():
                    "first": 4},
         lost={"failures_since_ok": 2, "last_error": "orders: TimeoutError"},
         unwatched=["the worker left 3 batches unreplayed after 240 s"],
-        refused=[(11, "orders", '{"orders_error": "x"}')])
+        refused=[(11, "orders", '{"orders_error": "x"}')],
+        live={"written": 40, "taken_back": 1, "refused": 2, "stood_aside": 5, "first": 12,
+              "fallbacks_since_ok": 0, "last_error": None})
     issues = shadow.findings(night)
     assert {i.check_name for i in issues} == set(shadow.CONDITIONS)
+    fell_back = next(i for i in issues if i.check_name == shadow.LIVE_FALLBACK)
+    assert fell_back.count == 3, "the batches the worker should have written, not the others"
     for issue in issues:
         expected = Severity.INFO if issue.check_name == shadow.REFUSED else Severity.WARN
         assert issue.severity is expected, issue.check_name
@@ -263,3 +267,30 @@ async def test_off_the_night_stands_down(monkeypatch):
     with patch.object(shadow, "_journal_holds_rows", new=AsyncMock(return_value=False)):
         result = await shadow.run_nightly()
     assert result == {"skipped": "KS_WORKER_SHADOW does not list k2"}
+
+
+def test_a_switched_landing_is_skipped_and_the_night_is_whole_without_it():
+    """Kills: a switched landing's stale shadow read as a difference, or a
+    night that never completes once a landing is switched."""
+    night = _night(switched=["expense-types", "stocks"])
+    skipped = set(night.skipped())
+    assert skipped == {"bronze.expense_types", "bronze.offer_stocks", shadow.MOVEMENTS}
+    assert skipped.isdisjoint(night.expected())
+    night.compared = list(night.expected())
+    assert night.complete
+    night.compared.append("bronze.expense_types")
+    assert not night.complete
+
+
+def test_every_landing_names_its_pairs_and_every_pair_has_a_landing():
+    from core import k2_journal
+
+    assert set(shadow.LANDING_TABLES) == set(k2_journal.LANDINGS)
+    tables = [t for ts in shadow.LANDING_TABLES.values() for t in ts]
+    assert sorted(tables) == sorted([p.live for p in shadow.PAIRS] + [shadow.MOVEMENTS])
+
+
+def test_the_expected_live_refusals_are_not_named():
+    night = _night(live={"written": 3, "taken_back": 0, "refused": 0, "stood_aside": 9,
+                         "first": None, "fallbacks_since_ok": 0, "last_error": None})
+    assert not [i for i in shadow.findings(night) if i.check_name == shadow.LIVE_FALLBACK]

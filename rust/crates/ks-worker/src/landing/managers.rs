@@ -349,6 +349,21 @@ pub fn baseline_sql(managers: &str, classifications: &str) -> String {
     .concat()
 }
 
+/// The chain's owner rows Python's write claims (`chain_latch.claim`, chain
+/// 5): the live write checks they stand instead (`k2_live::owned`).
+pub const OWNED: [&str; 2] = [LIVE_TABLE, LIVE_CLASSIFICATIONS];
+/// Chain 5's advisory key, `pg_managers_write.CHAIN_LOCK_KEY`, which the
+/// managers' writer, a person's classification and the stats each take
+/// first in their transaction.
+pub const CHAIN_LOCK_KEY: i64 = 0x6B73_0000_0000_0005;
+/// `pg_managers_write.STATEMENT_TIMEOUT`, set as it sets it.
+const STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '15s'";
+
+/// The live tables' statements, made once, as the shadows' are.
+static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
+static LIVE_BASELINE: LazyLock<String> =
+    LazyLock::new(|| baseline_sql(LIVE_TABLE, LIVE_CLASSIFICATIONS));
+
 /// The shadows' statements, made once. sqlx takes only `&'static str` for a
 /// query, so that a text built from data cannot reach one: these are built
 /// from the constants above and nothing else.
@@ -364,6 +379,83 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -
         Ok(written) => json!({ ANSWER_KEY: written }),
         Err(error) => refused(pool, timeout, &error).await,
     }
+}
+
+/// К2 step 4: the batch into the live tables, as
+/// `pg_managers_write.upsert_managers` writes it — one transaction: the
+/// statement timeout, the chain's advisory lock, the owner rows, the rows in
+/// id order, the baselines, the derivation's mark; no state row — and the
+/// step's answer, `{"managers": n}`. A row Python skips is skipped and said
+/// here; a batch Python refuses, or a write that fails, is refused whole,
+/// nothing written, for Python to write (or refuse) itself.
+pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
+    let batch = match batch(payloads) {
+        Ok(batch) => batch,
+        Err(refused) => {
+            return crate::k2_live::refusal(crate::k2_live::Reason::Write, refused.to_string());
+        }
+    };
+    for refusal in &batch.skipped {
+        tracing::error!("managers: {refusal}; not written");
+    }
+    match write_live(pool, timeout, &batch.rows).await {
+        Ok(()) => json!({ ANSWER_KEY: batch.rows.len() }),
+        Err(refused) => refused,
+    }
+}
+
+async fn write_live(pool: &PgPool, timeout: Duration, rows: &[ManagerRow]) -> Result<(), Value> {
+    let failed = |error: ks_core::pg::PgError| {
+        crate::k2_live::refusal(crate::k2_live::Reason::Write, error.to_string())
+    };
+    // The writer's clock, as the store passes `datetime.now(timezone.utc)`.
+    let set_at = Utc::now();
+    let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;
+    within(
+        timeout,
+        sqlx::query(STATEMENT_TIMEOUT_SQL).execute(&mut *tx),
+    )
+    .await
+    .map_err(failed)?;
+    within(
+        timeout,
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(CHAIN_LOCK_KEY)
+            .execute(&mut *tx),
+    )
+    .await
+    .map_err(failed)?;
+    crate::k2_live::owned(&mut tx, timeout, &OWNED).await?;
+    for row in rows {
+        within(
+            timeout,
+            sqlx::query(LIVE_UPSERT.as_str())
+                .bind(row.id)
+                .bind(&row.name)
+                .bind(&row.email)
+                .bind(&row.status)
+                .bind(row.is_retail)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failed)?;
+    }
+    if !rows.is_empty() {
+        within(
+            timeout,
+            sqlx::query(LIVE_BASELINE.as_str())
+                .bind(set_at)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failed)?;
+    }
+    let marked = crate::k2_live::mark(&mut tx).await;
+    within(timeout, tx.commit()).await.map_err(failed)?;
+    if let Err(why) = marked {
+        crate::k2_live::mark_dropped(pool, timeout, &why).await;
+    }
+    Ok(())
 }
 
 /// A batch that never reached the parse, a file that is not JSON this port

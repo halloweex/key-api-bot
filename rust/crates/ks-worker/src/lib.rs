@@ -6,6 +6,7 @@
 //! `src/main.rs` is the process that runs them.
 
 pub mod ch_sync;
+pub mod k2_live;
 pub mod k2_replay;
 pub mod landing;
 pub mod py;
