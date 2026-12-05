@@ -420,6 +420,16 @@ services:
       # block says GA4 is not connected and nothing is asked of Google.
       - KS_GA4_PROPERTY_ID=${KS_GA4_PROPERTY_ID:-461490434}
       - KS_GA4_KEY_FILE=/run/secrets/ks/ga4-reader.json
+      # The daily ad spend import from Meta's Marketing API (revision 0043,
+      # job meta_ads_sync, core/ad_spend.py). All four come from .env and
+      # all may be absent: without the token or an account id the job stands
+      # down and /api/marketing/ad-spend answers 503 "not configured". The
+      # token is a system user's, with ads_read; it and the app secret live in
+      # .env and nowhere else. The version defaults to core.meta_ads'.
+      - KS_META_ACCESS_TOKEN=${KS_META_ACCESS_TOKEN:-}
+      - KS_META_AD_ACCOUNT_IDS=${KS_META_AD_ACCOUNT_IDS:-}
+      - KS_META_APP_SECRET=${KS_META_APP_SECRET:-}
+      - KS_META_API_VERSION=${KS_META_API_VERSION:-}
     volumes:
       - ./data:/app/data
       # The GA4 key's folder (see KS_GA4_KEY_FILE). A folder rather than the

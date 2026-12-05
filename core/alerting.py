@@ -162,6 +162,9 @@ REGISTRY: Dict[str, ConditionSpec] = {
     # A report delivered and its ledger row still spooled (chains 11a/11b,
     # OD-16 (a)): the next tick of that report drains it into Postgres.
     "report_ledger_pending": _c("the report's next daily tick lands the spooled row"),
+    # The Meta ad spend import (revision 0043): two runs in a row failed with
+    # the last success over a day old, or no success for three days. Warn.
+    "meta_ads_sync_failing": _c("a Meta ads import run succeeds"),
     # The buyers step stopped succeeding: no success for 90 min, or three
     # failures in a row that are neither KeyCRM nor data errors (chain 4 PR-1).
     "buyer_sync_stalled": _c("a buyers step that completes"),

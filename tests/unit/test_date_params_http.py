@@ -168,6 +168,29 @@ def ga4_faked(monkeypatch, tmp_path):
     ga4._reset_token()
 
 
+# The route that answers from the ad spend Meta's import keeps (revision
+# 0043). Nothing imported is its 503 "not configured", so it is answered by
+# one account imported through yesterday and no spend: the question here is
+# the dates.
+AD_SPEND_ROUTES = ("/api/marketing/ad-spend",)
+
+
+@pytest.fixture
+def ad_spend_imported(monkeypatch):
+    from datetime import date as _date
+
+    from core import ad_spend_read
+
+    account = ad_spend_read.Account("meta", "1", "KS", "UAH", "Europe/Kiev", 1,
+                                    _date(2023, 12, 1), _date.today() - timedelta(days=1), None)
+
+    async def read(start, end, *, campaigns, active_ids):
+        first, last = ad_spend_read.served_window([account], start, end, active_ids)
+        return ad_spend_read.Readings((account,), first, last, (), {})
+
+    monkeypatch.setattr(ad_spend_read, "read", read)
+
+
 DATED = sorted(
     (e for e in iter_endpoints(app)
      if "GET" in e.methods and e.path.startswith("/api/")
@@ -283,6 +306,8 @@ INSIDE = [
 def test_dates_inside_the_window_are_answered(admin_client, endpoint, start, end, request):
     if endpoint.path in GA4_ROUTES:
         request.getfixturevalue("ga4_faked")
+    elif endpoint.path in AD_SPEND_ROUTES:
+        request.getfixturevalue("ad_spend_imported")
     else:
         _needs_postgres(endpoint.path)
     r = _get(admin_client, endpoint, start_date=start, end_date=end)
