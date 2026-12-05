@@ -7,8 +7,11 @@
 //! differently. Then this fails until the Rust side follows: the tables and
 //! their columns, every statement of Python's transaction in its order, what
 //! every payload is sent as or the column that refuses it, which rows a batch
-//! keeps, and the movements planned over a stored state. The write is the
-//! harness's to prove (`tests/integration/test_rust_k2_stocks.py`).
+//! keeps, the movements planned over a stored state, and the tables whose
+//! owner rows Python's transaction claims and the live write checks. The
+//! write is the harnesses' to prove (`tests/integration/test_rust_k2_stocks.py`
+//! for the shadows, `tests/integration/test_rust_k2_live.py` for the live
+//! tables).
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -23,8 +26,9 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
 /// What Python's transaction sends besides the six statements the port
-/// sends to its shadows, and the shadow leaves to the switch: the claim of
-/// the inventory chain's owner rows.
+/// sends to its shadows and, switched, to the live tables: the claim of the
+/// inventory chain's owner rows, which the shadow leaves out and the live
+/// write checks instead.
 const LEFT_TO_THE_SWITCH: [&str; 1] = ["<chain_latch.claim>"];
 
 fn contract() -> Value {
@@ -110,6 +114,9 @@ fn the_tables_their_columns_and_every_statement_are_pythons() {
         .map(|(_, statement)| statement.as_str())
         .collect();
     assert_eq!(rest, ours, "Python's transaction, in its order");
+    // The claim's tables, which the live write checks where Python claims
+    // them: the offers' and the levels' writes claim the same six.
+    assert_eq!(texts(&contract["chain_tables"]), offers::OWNED);
 }
 
 #[test]

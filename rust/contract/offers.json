@@ -14,6 +14,14 @@
   "INSERT INTO bronze.offers (id, product_id, sku, synced_at) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO UPDATE SET product_id = EXCLUDED.product_id, sku = EXCLUDED.sku, synced_at = EXCLUDED.synced_at",
   "UPDATE bronze.offers SET synced_at = now() WHERE id = ANY($1::int[])"
  ],
+ "chain_tables": [
+  "bronze.offers",
+  "bronze.offer_stocks",
+  "app.stock_movements",
+  "app.sku_inventory_status",
+  "app.inventory_sku_history",
+  "app.inventory_history"
+ ],
  "parse_cases": [
   {
    "label": "an offer",

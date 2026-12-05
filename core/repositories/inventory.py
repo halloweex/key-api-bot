@@ -91,9 +91,17 @@ class InventoryMixin:
         if not offers:
             return 0
 
-        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-        from core import k2_journal
+        # К2 step 4: switched to Rust, the worker writes the batch live, the
+        # chain's owner rows checked where this writer claims them, and
+        # answers the step's count (`core/k2_executor.py`); None is Python's
+        # write, below.
+        from core import k2_executor, k2_journal
 
+        answer = await k2_executor.hand_over("offers", offers)
+        if answer is not None:
+            return int(answer["offers"])
+
+        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
         await k2_journal.record("offers", offers)
         rows = offer_rows(offers)
         return await pg_inventory_write.upsert_offers(rows)
@@ -112,7 +120,15 @@ class InventoryMixin:
         if not stocks:
             return 0
 
-        from core import k2_journal
+        # К2 step 4: switched to Rust, the worker writes the levels and the
+        # movements they imply live, its ids from the same allocator, and
+        # answers the step's count (`core/k2_executor.py`); None is Python's
+        # write, below.
+        from core import k2_executor, k2_journal
+
+        answer = await k2_executor.hand_over("stocks", stocks)
+        if answer is not None:
+            return int(answer["stocks"])
 
         await k2_journal.record("stocks", stocks)
         written, _movements = await pg_inventory_write.upsert_stocks(stocks)

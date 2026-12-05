@@ -5,8 +5,8 @@
 //! `core.landing_rows.offer_row` parses it, judged as
 //! `core.pg_inventory_write.offer_refusal` judges it, and written as
 //! `upsert_offers` writes it: into the shadow beside the live table,
-//! [`SHADOW_TABLE`]. The live table stays Python's. Nothing here writes it,
-//! and only the contract test names it.
+//! [`SHADOW_TABLE`], and, once a person has switched the landing to the
+//! worker (К2 step 4), into the live table itself ([`ship_live`]).
 //!
 //! WHAT PYTHON REFUSES, AND HOW MUCH
 //!
@@ -33,27 +33,34 @@
 //! Loud, never a different row, and the harness pins it. `-0` is no
 //! difference here: asyncpg sends a float id truncated, so both store 0.
 //!
-//! LEFT TO THE SWITCH
+//! THE LIVE WRITE
 //!
-//! Python's transaction also claims the inventory chain's owner rows; the
-//! contract test names it. And Python retries a batch row by row when
-//! Postgres refuses a value with a data error. Every value `offer_refusal`
-//! lets through fits the columns, so that retry is unreachable from what
-//! this port writes. Here a data error fails the batch loudly instead.
+//! Python's transaction also claims the inventory chain's six owner rows
+//! ([`OWNED`]), which the shadow leaves out and the live write checks
+//! instead (`k2_live::owned`): the worker may write no row of
+//! `meta.chain_watermarks`. Nothing else: no statement timeout, no lock, no
+//! state row, no derivation signal. And Python retries a batch row by row
+//! when Postgres refuses a value with a data error. Every value
+//! `offer_refusal` lets through fits the columns, so that retry is
+//! unreachable from what this port writes. Here a data error, like any
+//! failed statement, rolls the batch back and refuses it whole, and Python
+//! writes it, its retry included.
 
 use std::fmt;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ks_core::pg::within;
+use ks_core::pg::{PgError, within};
 use ks_core::watermark;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::got;
+use super::{got, stocks};
+use crate::k2_live;
 
-/// The live table, Python's (chain 1). Named for the contract test alone.
+/// The live table (chain 1): Python's, and the worker's once a person has
+/// switched the landing to it (`executor:k2:offers`).
 pub const LIVE_TABLE: &str = "bronze.offers";
 /// The shadow: the live name with `_rust`, as the other К2 shadows are.
 pub const SHADOW_TABLE: &str = "bronze.offers_rust";
@@ -64,6 +71,18 @@ pub const COLUMNS: [&str; 4] = ["id", "product_id", "sku", "synced_at"];
 /// The answer's keys: the offers step's count, and its failure.
 pub const ANSWER_KEY: &str = "offers";
 pub const ERROR_KEY: &str = "offers_error";
+/// `core.pg_inventory_write.CHAIN_TABLES`, in its order: the inventory
+/// chain's tables, whose owner rows Python's offers and stocks writes claim
+/// (`chain_latch.claim`, first in each transaction) and the live writes
+/// check (`k2_live::owned`), the stock levels' included.
+pub const OWNED: [&str; 6] = [
+    LIVE_TABLE,
+    stocks::LIVE_TABLE,
+    stocks::LIVE_MOVEMENTS,
+    "app.sku_inventory_status",
+    "app.inventory_sku_history",
+    "app.inventory_history",
+];
 
 /// Which part of a payload a refusal is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +291,10 @@ pub fn synced_sql(table: &str) -> String {
 static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
 static SHADOW_SYNCED: LazyLock<String> = LazyLock::new(|| synced_sql(SHADOW_TABLE));
 
+/// The live table's statements, made once, as the shadow's are.
+static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
+static LIVE_SYNCED: LazyLock<String> = LazyLock::new(|| synced_sql(LIVE_TABLE));
+
 /// The batch into the shadow, then its state row. The answer is the offers
 /// step's: `{"offers": n}`, or `{"offers_error": why}` with nothing written
 /// and the failure counted.
@@ -280,6 +303,63 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -
         Ok(written) => json!({ ANSWER_KEY: written }),
         Err(error) => refused(pool, timeout, &error).await,
     }
+}
+
+/// К2 step 4: the batch into the live table, as
+/// `pg_inventory_write.upsert_offers` writes it — one transaction: the owner
+/// rows, every kept row upserted in the order served with a null
+/// `synced_at`, then the stamp over their ids; no state row — and the
+/// step's answer, `{"offers": n}`, `n` the rows kept, an id served twice
+/// counted twice, as Python counts them. A row Python skips is skipped and
+/// said here. A batch with none kept writes nothing, the owner rows
+/// unchecked, as Python's writer returns before its transaction. A batch
+/// Python refuses, or a write that fails, is refused whole, nothing
+/// written, for Python to write (or refuse) itself.
+pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
+    let batch = match batch(payloads) {
+        Ok(batch) => batch,
+        Err(refusal) => return k2_live::refusal(k2_live::Reason::Write, refusal.to_string()),
+    };
+    for refusal in &batch.skipped {
+        tracing::error!("inventory: {refusal}; not written");
+    }
+    if batch.rows.is_empty() {
+        return json!({ ANSWER_KEY: 0 });
+    }
+    match write_live(pool, timeout, &batch.rows).await {
+        Ok(()) => json!({ ANSWER_KEY: batch.rows.len() }),
+        Err(refused) => refused,
+    }
+}
+
+async fn write_live(pool: &PgPool, timeout: Duration, rows: &[OfferRow]) -> Result<(), Value> {
+    let failed = |error: PgError| k2_live::refusal(k2_live::Reason::Write, error.to_string());
+    let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;
+    k2_live::owned(&mut tx, timeout, &OWNED).await?;
+    for row in rows {
+        within(
+            timeout,
+            sqlx::query(LIVE_UPSERT.as_str())
+                .bind(row.id)
+                .bind(row.product_id)
+                .bind(&row.sku)
+                .bind(None::<DateTime<Utc>>)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(failed)?;
+    }
+    let ids: Vec<i32> = rows.iter().map(|row| row.id).collect();
+    within(
+        timeout,
+        sqlx::query(LIVE_SYNCED.as_str())
+            .bind(ids)
+            .execute(&mut *tx),
+    )
+    .await
+    .map_err(failed)?;
+    within(timeout, tx.commit()).await.map_err(failed)?;
+    Ok(())
 }
 
 /// A batch that never reached the parse, a file that is not JSON this port
@@ -430,5 +510,17 @@ mod tests {
     fn the_statements_name_the_table_they_are_given() {
         assert!(upsert_sql(SHADOW_TABLE).starts_with("INSERT INTO bronze.offers_rust ("));
         assert!(synced_sql(SHADOW_TABLE).contains("bronze.offers_rust SET synced_at"));
+        assert!(LIVE_UPSERT.starts_with("INSERT INTO bronze.offers ("));
+        assert!(LIVE_SYNCED.starts_with("UPDATE bronze.offers SET synced_at"));
+    }
+
+    #[test]
+    fn the_owner_rows_are_the_whole_chains_the_two_landings_first() {
+        // `CHAIN_TABLES`' order, held to Python's by the contract test.
+        assert_eq!(
+            OWNED[..3],
+            [LIVE_TABLE, stocks::LIVE_TABLE, stocks::LIVE_MOVEMENTS]
+        );
+        assert!(OWNED.iter().all(|table| !table.ends_with("_rust")));
     }
 }

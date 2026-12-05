@@ -10,8 +10,10 @@ Python modules that own them, into `rust/contract/stocks.json`:
 * every statement `core.pg_inventory_write.upsert_stocks` sends in its
   transaction, in order: the read of the stored levels and of the offers'
   products, the batch's instant, the upsert, the allocator's floor and the
-  movements, which the port sends to its shadows, and the owner-row claim it
-  leaves to the switch;
+  movements, which the port sends to its shadows and, switched, to the live
+  tables, and the owner-row claim, which the live write checks instead;
+* the tables whose owner rows that claim writes, in their order
+  (`core.pg_inventory_write.CHAIN_TABLES`);
 * what `core.pg_inventory_write.stock_refusal` says of every payload below
   and, for a row it lets through, what Postgres stores from what asyncpg is
   handed: the integers as its int4 encoder sends them, the money as
@@ -331,6 +333,7 @@ def render() -> str:
         "floor_sql": floor,
         "movements_sql": insert,
         "transaction": transaction,
+        "chain_tables": list(chain.CHAIN_TABLES),
         "movement_source": chain.MOVEMENT_SOURCE,
         "movement_types": {"initial": MOVEMENT_INITIAL, "in": MOVEMENT_IN,
                            "out": MOVEMENT_OUT, "reserve": MOVEMENT_RESERVE},

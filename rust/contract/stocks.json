@@ -42,6 +42,14 @@
   "SELECT setval('app.stock_movements_id_seq', GREATEST(  (SELECT COALESCE(MAX(id), 0) FROM app.stock_movements),  (SELECT last_value FROM app.stock_movements_id_seq)), true)",
   "INSERT INTO app.stock_movements (offer_id, product_id, movement_type, quantity_before, quantity_after, delta, reserve_before, reserve_after, recorded_at, source) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"
  ],
+ "chain_tables": [
+  "bronze.offers",
+  "bronze.offer_stocks",
+  "app.stock_movements",
+  "app.sku_inventory_status",
+  "app.inventory_sku_history",
+  "app.inventory_history"
+ ],
  "movement_source": "sync",
  "movement_types": {
   "initial": "initial",

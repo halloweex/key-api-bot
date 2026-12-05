@@ -5,17 +5,19 @@
 //! `tests/unit/test_rust_k2_offers_contract.py` fails the Python suite the day
 //! the app parses, judges or writes the offers differently. Then this fails
 //! until the Rust side follows: the table, its columns, the upsert, the
-//! `synced_at` stamp, the rest of Python's transaction, what every payload
-//! parses to and the column that refuses it. The batch's rules and the write
-//! are the harness's to prove (`tests/integration/test_rust_k2_offers.py`).
+//! `synced_at` stamp, the rest of Python's transaction, the tables whose
+//! owner rows it claims, what every payload parses to and the column that
+//! refuses it. The batch's rules and the write are the harnesses' to prove
+//! (`tests/integration/test_rust_k2_offers.py` for the shadow,
+//! `tests/integration/test_rust_k2_live.py` for the live write).
 
-use ks_worker::landing::offers::{self, COLUMNS, Field, LIVE_TABLE};
+use ks_worker::landing::offers::{self, COLUMNS, Field, LIVE_TABLE, OWNED};
 use serde_json::Value;
 
 /// What Python's transaction sends besides the upsert and the stamp, and the
-/// shadow leaves to the switch: the claim of the inventory chain's owner
-/// rows. A statement that matches none of these is one the port neither
-/// makes nor names.
+/// shadow leaves out: the claim of the inventory chain's owner rows, which
+/// the live write checks instead. A statement that matches none of these is
+/// one the port neither makes nor names.
 const LEFT_TO_THE_SWITCH: [&str; 1] = ["<chain_latch.claim>"];
 
 fn contract() -> Value {
@@ -25,6 +27,32 @@ fn contract() -> Value {
 
 fn text(value: &Value) -> &str {
     value.as_str().expect("a string in the contract")
+}
+
+fn texts(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .expect("a list in the contract")
+        .iter()
+        .map(text)
+        .collect()
+}
+
+/// The live write takes Python's transaction: the owner rows of every table
+/// Python claims, in its order, checked first, then the upsert and the
+/// stamp on the live table, nothing between them.
+#[test]
+fn the_live_write_checks_the_owner_rows_python_claims_then_writes_as_it_does() {
+    let contract = contract();
+    assert_eq!(texts(&contract["chain_tables"]), OWNED);
+    let sent = texts(&contract["transaction"]);
+    let ours = [
+        offers::upsert_sql(LIVE_TABLE),
+        offers::synced_sql(LIVE_TABLE),
+    ];
+    let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
+    assert_eq!(sent.first(), Some(&LEFT_TO_THE_SWITCH[0]), "{sent:#?}");
+    assert_eq!(sent[1..], ours[..], "Python's transaction, in its order");
 }
 
 #[test]

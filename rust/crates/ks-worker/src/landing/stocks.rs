@@ -9,8 +9,11 @@
 //! transaction. Into the shadows beside the live tables, [`SHADOW_TABLE`]
 //! and [`SHADOW_MOVEMENTS`], reading the previous levels from the shadow and
 //! the products from the offers' shadow, with an allocator of their own
-//! ([`MOVEMENT_SEQUENCE`]). The live tables stay Python's. Nothing here
-//! writes them, and only the contract test names them.
+//! ([`MOVEMENT_SEQUENCE`]). And, once a person has switched the landing to
+//! the worker (К2 step 4), into the live tables themselves ([`ship_live`]),
+//! reading the live levels and offers and drawing from the live allocator
+//! ([`LIVE_SEQUENCE`]), whose writer the worker then is. Both writes take
+//! one body (`land`), so the delta is computed in one place.
 //!
 //! PYTHON'S VALUES, NOT JSON'S
 //!
@@ -55,13 +58,23 @@
 //!   one asyncpg refuses; here the batch is refused.
 //!
 //! All are loud, none writes a row Python does not, and the harness pins
-//! them. KeyCRM serves its numbers as JSON numbers.
+//! them. KeyCRM serves its numbers as JSON numbers. A batch the port
+//! refuses is written by Python when the landing is switched, as every
+//! refused live batch is.
 //!
-//! LEFT TO THE SWITCH
+//! THE LIVE WRITE
 //!
-//! The claim of the chain's owner rows, which the contract test names, and
-//! Python's row-by-row retry on a data error, reachable only from the batches
-//! named above.
+//! Python's transaction also claims the inventory chain's six owner rows
+//! (`offers::OWNED`), which the shadow leaves out and the live write checks
+//! instead (`k2_live::owned`): the worker may write no row of
+//! `meta.chain_watermarks`. Nothing else: no statement timeout, no lock on
+//! what it reads, no state row, no derivation signal. A movement takes its
+//! id from the live allocator, put above every stored id first, as Python's
+//! does: `app.stock_movements` has one writer at a time, the landing's
+//! switch says which. Python's row-by-row retry on a data error is
+//! reachable only from the batches named above, which the port refuses
+//! whole, and a write that fails here rolls back and is refused whole too:
+//! Python then writes the batch, its retry included.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -74,16 +87,18 @@ use ks_core::pg::{PgError, within};
 use ks_core::watermark;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use super::offers;
+use crate::k2_live;
 use crate::py::{self, DecimalText};
 
-/// The live tables, Python's (chain 1). Named for the contract test alone.
+/// The live tables (chain 1): Python's, and the worker's once a person has
+/// switched the landing to it (`executor:k2:stocks`).
 pub const LIVE_TABLE: &str = "bronze.offer_stocks";
 pub const LIVE_MOVEMENTS: &str = "app.stock_movements";
-/// The live allocator of movement ids (revision 0030), for the contract test
-/// alone, like the live tables.
+/// The live allocator of movement ids (revision 0030), which the live write
+/// draws from as Python's does.
 pub const LIVE_SEQUENCE: &str = "app.stock_movements_id_seq";
 /// The batch's one instant, read from the database as Python reads it.
 pub const NOW_SQL: &str = "SELECT now()";
@@ -657,6 +672,48 @@ static SHADOW_FLOOR: LazyLock<String> =
 static SHADOW_LEVELS: LazyLock<String> = LazyLock::new(|| levels_sql(SHADOW_TABLE));
 static SHADOW_PRODUCTS: LazyLock<String> = LazyLock::new(|| products_sql(offers::SHADOW_TABLE));
 
+/// The live tables' statements, made once, as the shadows' are.
+static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
+static LIVE_INSERT: LazyLock<String> = LazyLock::new(|| movements_sql(LIVE_MOVEMENTS));
+static LIVE_FLOOR: LazyLock<String> = LazyLock::new(|| floor_sql(LIVE_MOVEMENTS, LIVE_SEQUENCE));
+static LIVE_LEVELS: LazyLock<String> = LazyLock::new(|| levels_sql(LIVE_TABLE));
+static LIVE_PRODUCTS: LazyLock<String> = LazyLock::new(|| products_sql(offers::LIVE_TABLE));
+
+/// `_write_stock_rows`' five statements for one set of tables: the levels
+/// and the products read, the levels' upsert, the allocator's floor and the
+/// movements' insert.
+struct Statements {
+    levels: &'static str,
+    products: &'static str,
+    upsert: &'static str,
+    floor: &'static str,
+    insert: &'static str,
+}
+
+impl Statements {
+    /// The shadows', the offers' shadow and the shadow's own allocator.
+    fn shadow() -> Statements {
+        Statements {
+            levels: SHADOW_LEVELS.as_str(),
+            products: SHADOW_PRODUCTS.as_str(),
+            upsert: SHADOW_UPSERT.as_str(),
+            floor: SHADOW_FLOOR.as_str(),
+            insert: SHADOW_INSERT.as_str(),
+        }
+    }
+
+    /// The live tables', the live offers and the live allocator.
+    fn live() -> Statements {
+        Statements {
+            levels: LIVE_LEVELS.as_str(),
+            products: LIVE_PRODUCTS.as_str(),
+            upsert: LIVE_UPSERT.as_str(),
+            floor: LIVE_FLOOR.as_str(),
+            insert: LIVE_INSERT.as_str(),
+        }
+    }
+}
+
 /// The batch into the shadows, then their state row: `{"stocks": n}` or
 /// `{"stocks_error": why}`.
 pub async fn ship_shadow(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Value {
@@ -666,16 +723,62 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> 
     }
 }
 
+/// К2 step 4: the batch into the live tables, as
+/// `pg_inventory_write.upsert_stocks` writes it — one transaction: the owner
+/// rows, then `_write_stock_rows` on the live levels, offers and allocator
+/// (`land`); no state row — and the step's answer, `{"stocks": n}`, `n` the
+/// rows written once the batch is deduplicated. A row Python skips is
+/// skipped and said here. A batch with none kept writes nothing, the owner
+/// rows unchecked, as Python's writer returns before its transaction. A
+/// batch Python refuses or writes row by row, or a write that fails, is
+/// refused whole, nothing written, for Python to write itself.
+pub async fn ship_live(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Value {
+    let (rows, skipped) = match rows(stocks) {
+        Ok(kept) => kept,
+        Err(refusal) => return k2_live::refusal(k2_live::Reason::Write, refusal.to_string()),
+    };
+    for refusal in &skipped {
+        tracing::error!("inventory: {refusal}; not written");
+    }
+    if rows.is_empty() {
+        return json!({ ANSWER_KEY: 0 });
+    }
+    match write_live(pool, timeout, &rows).await {
+        Ok(moved) => {
+            tracing::info!(
+                "inventory: {} stock row(s) written live, {moved} movement(s) recorded",
+                rows.len()
+            );
+            json!({ ANSWER_KEY: rows.len() })
+        }
+        Err(refused) => refused,
+    }
+}
+
+async fn write_live(pool: &PgPool, timeout: Duration, rows: &[StockRow]) -> Result<usize, Value> {
+    let failed = |why: String| k2_live::refusal(k2_live::Reason::Write, why);
+    let mut tx = within(timeout, pool.begin())
+        .await
+        .map_err(|error| failed(error.to_string()))?;
+    k2_live::owned(&mut tx, timeout, &offers::OWNED).await?;
+    let moved = land(&mut tx, timeout, &Statements::live(), rows)
+        .await
+        .map_err(failed)?;
+    within(timeout, tx.commit())
+        .await
+        .map_err(|error| failed(error.to_string()))?;
+    Ok(moved)
+}
+
 /// A batch refused before it was written, counted on the state row.
 pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
     watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
     json!({ ERROR_KEY: error })
 }
 
-/// One transaction: the previous levels and the products read, the plan,
-/// the levels upserted with the transaction's `now()`, the allocator put
-/// above every id, the movements inserted, the state row. Rows skipped are
-/// logged; a batch with none kept writes the state row alone.
+/// One transaction: the batch into the shadows (`land`), then the state
+/// row. Rows skipped are logged; a batch with none kept writes the state row
+/// alone.
 async fn write(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Result<usize, String> {
     let fail = |error: PgError| error.to_string();
     let (rows, skipped) = rows(stocks).map_err(|refusal| refusal.to_string())?;
@@ -684,75 +787,7 @@ async fn write(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Result<usi
     }
     let mut tx = within(timeout, pool.begin()).await.map_err(fail)?;
     if !rows.is_empty() {
-        // The previous state inside the transaction that overwrites it: the
-        // whole correctness of the delta.
-        let current: HashMap<i32, (i32, i32)> = within(
-            timeout,
-            sqlx::query(SHADOW_LEVELS.as_str()).fetch_all(&mut *tx),
-        )
-        .await
-        .map_err(fail)?
-        .iter()
-        .map(|row| (row.get(0), (row.get(1), row.get(2))))
-        .collect();
-        let products: HashMap<i32, Option<i32>> = within(
-            timeout,
-            sqlx::query(SHADOW_PRODUCTS.as_str()).fetch_all(&mut *tx),
-        )
-        .await
-        .map_err(fail)?
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-        let movements = plan(&rows, &current, &products)
-            .map_err(|reason| format!("a movement asyncpg cannot send: {reason:?}"))?;
-        let now: DateTime<Utc> = within(timeout, sqlx::query(NOW_SQL).fetch_one(&mut *tx))
-            .await
-            .map_err(fail)?
-            .get(0);
-        for row in &rows {
-            within(
-                timeout,
-                sqlx::query(SHADOW_UPSERT.as_str())
-                    .bind(row.id)
-                    .bind(&row.sku)
-                    .bind(row.price)
-                    .bind(row.purchased_price)
-                    .bind(row.quantity)
-                    .bind(row.reserve)
-                    .bind(now)
-                    .execute(&mut *tx),
-            )
-            .await
-            .map_err(fail)?;
-        }
-        if !movements.is_empty() {
-            within(
-                timeout,
-                sqlx::query(SHADOW_FLOOR.as_str()).execute(&mut *tx),
-            )
-            .await
-            .map_err(fail)?;
-            for movement in &movements {
-                within(
-                    timeout,
-                    sqlx::query(SHADOW_INSERT.as_str())
-                        .bind(movement.offer_id)
-                        .bind(movement.product_id)
-                        .bind(movement.movement_type)
-                        .bind(movement.quantity_before)
-                        .bind(movement.quantity_after)
-                        .bind(movement.delta)
-                        .bind(movement.reserve_before)
-                        .bind(movement.reserve_after)
-                        .bind(now)
-                        .bind(MOVEMENT_SOURCE)
-                        .execute(&mut *tx),
-                )
-                .await
-                .map_err(fail)?;
-            }
-        }
+        land(&mut tx, timeout, &Statements::shadow(), &rows).await?;
     }
     let written = i64::try_from(rows.len()).unwrap_or(i64::MAX);
     within(
@@ -768,6 +803,95 @@ async fn write(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Result<usi
     Ok(rows.len())
 }
 
+/// `_write_stock_rows` on `tx`, for a batch of one row or more: the
+/// previous levels and the products read, the plan, the batch's one
+/// instant, the levels upserted with it, then, when anything moved, the
+/// allocator put above every id and the movements inserted. The movements
+/// recorded, or why the batch stops, its transaction to be rolled back.
+async fn land(
+    tx: &mut Transaction<'_, Postgres>,
+    timeout: Duration,
+    statements: &Statements,
+    rows: &[StockRow],
+) -> Result<usize, String> {
+    let fail = |error: PgError| error.to_string();
+    let unread = |error: sqlx::Error| PgError::Sql(error).to_string();
+    // The previous state inside the transaction that overwrites it: the
+    // whole correctness of the delta.
+    let mut current: HashMap<i32, (i32, i32)> = HashMap::new();
+    let stored_levels = within(timeout, sqlx::query(statements.levels).fetch_all(&mut **tx))
+        .await
+        .map_err(fail)?;
+    for row in &stored_levels {
+        let level = (
+            row.try_get(1).map_err(unread)?,
+            row.try_get(2).map_err(unread)?,
+        );
+        current.insert(row.try_get(0).map_err(unread)?, level);
+    }
+    let mut products: HashMap<i32, Option<i32>> = HashMap::new();
+    let stored_offers = within(
+        timeout,
+        sqlx::query(statements.products).fetch_all(&mut **tx),
+    )
+    .await
+    .map_err(fail)?;
+    for row in &stored_offers {
+        products.insert(
+            row.try_get(0).map_err(unread)?,
+            row.try_get(1).map_err(unread)?,
+        );
+    }
+    let movements = plan(rows, &current, &products)
+        .map_err(|reason| format!("a movement asyncpg cannot send: {reason:?}"))?;
+    let now: DateTime<Utc> = within(timeout, sqlx::query(NOW_SQL).fetch_one(&mut **tx))
+        .await
+        .map_err(fail)?
+        .try_get(0)
+        .map_err(unread)?;
+    for row in rows {
+        within(
+            timeout,
+            sqlx::query(statements.upsert)
+                .bind(row.id)
+                .bind(&row.sku)
+                .bind(row.price)
+                .bind(row.purchased_price)
+                .bind(row.quantity)
+                .bind(row.reserve)
+                .bind(now)
+                .execute(&mut **tx),
+        )
+        .await
+        .map_err(fail)?;
+    }
+    if !movements.is_empty() {
+        within(timeout, sqlx::query(statements.floor).execute(&mut **tx))
+            .await
+            .map_err(fail)?;
+        for movement in &movements {
+            within(
+                timeout,
+                sqlx::query(statements.insert)
+                    .bind(movement.offer_id)
+                    .bind(movement.product_id)
+                    .bind(movement.movement_type)
+                    .bind(movement.quantity_before)
+                    .bind(movement.quantity_after)
+                    .bind(movement.delta)
+                    .bind(movement.reserve_before)
+                    .bind(movement.reserve_after)
+                    .bind(now)
+                    .bind(MOVEMENT_SOURCE)
+                    .execute(&mut **tx),
+            )
+            .await
+            .map_err(fail)?;
+        }
+    }
+    Ok(movements.len())
+}
+
 #[cfg(test)]
 mod tests {
     //! What the contract cannot say: how serde_json reads numbers, the
@@ -778,6 +902,23 @@ mod tests {
 
     fn row(payload: Value) -> StockRow {
         bind(0, &payload).unwrap()
+    }
+
+    #[test]
+    fn the_live_write_names_the_live_tables_and_allocator_and_the_shadow_its_own() {
+        let live = Statements::live();
+        assert!(live.levels.ends_with(" FROM bronze.offer_stocks"));
+        assert!(live.products.ends_with(" FROM bronze.offers"));
+        assert!(live.upsert.starts_with("INSERT INTO bronze.offer_stocks ("));
+        assert!(
+            live.floor
+                .starts_with("SELECT setval('app.stock_movements_id_seq', ")
+        );
+        assert!(live.insert.starts_with("INSERT INTO app.stock_movements ("));
+        let shadow = Statements::shadow();
+        let all = |s: &Statements| [s.levels, s.products, s.upsert, s.floor, s.insert];
+        assert!(all(&live).iter().all(|sql| !sql.contains("_rust")));
+        assert!(all(&shadow).iter().all(|sql| sql.contains("_rust")));
     }
 
     #[test]

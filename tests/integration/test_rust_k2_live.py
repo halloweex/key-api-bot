@@ -3,12 +3,18 @@
 A landing switched to Rust is written live by the worker, through Python's own
 writer call, and the live tables, the writer's answer and the derivation's
 signal are what Python writes itself: every batch of the expense types', the
-managers', the category tree's and the products' harnesses, their skipped
-rows, refusals and named gaps included — the worker refuses the last two
-before writing anything, for Python to write or refuse. A worker that is down,
-a chain whose owner rows are missing, a batch older than Python's wait, or a
-switch set back leave the batch to Python (`core/k2_executor.py`, the
-worker's `k2_live`).
+managers', the category tree's, the products', the offers' and the stock
+levels' harnesses, their skipped rows, refusals and named gaps included — the
+worker refuses the last two before writing anything, for Python to write or
+refuse. A worker that is down, a chain whose owner rows are missing, a batch
+older than Python's wait, or a switch set back leave the batch to Python
+(`core/k2_executor.py`, the worker's `k2_live`).
+
+Chain 1 is compared whole, whichever of its landings wrote: the offers and the
+levels, which rows the batch stamped, the movements it recorded with their ids
+— both runs start the live allocator from one seed — each stamped with its
+level's instant and above every stored id, where the allocator stands, and the
+six owner rows.
 
 Chain 6 is compared whole: the table, which rows the batch stamped, the
 watermark, the chain's record of its write instants (revision 0044's
@@ -39,7 +45,9 @@ from tests import migration_replay as replay
 from tests.integration import test_rust_k2_categories as tree
 from tests.integration import test_rust_k2_expense_types as dictionary
 from tests.integration import test_rust_k2_managers as staff
+from tests.integration import test_rust_k2_offers as variants
 from tests.integration import test_rust_k2_products as catalogue
+from tests.integration import test_rust_k2_stocks as stockroom
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [
@@ -70,6 +78,11 @@ EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # Every seed is from 2000 or 2001: any instant after this one a run stamped.
 FRESH = datetime(2020, 1, 1, tzinfo=timezone.utc)
 
+# Chain 1: its two landings, and its six owner rows in `CHAIN_TABLES`' order,
+# which each of Python's two writes claims whole.
+CHAIN1 = (variants, stockroom)
+INVENTORY_OWNERS = tuple(variants.CHAIN_KEYS)
+
 
 @dataclass(frozen=True)
 class Case:
@@ -83,13 +96,15 @@ class Case:
             return await dictionary._rows(pool, dictionary.LIVE)
         if self.harness in CHAIN6:
             return await _chain6(pool, self.harness)
+        if self.harness in CHAIN1:
+            return await _chain1(pool)
         return (await staff._managers(pool, staff.LIVE),
                 await staff._intervals(pool, staff.LIVE_CLASSIFICATIONS))
 
     async def stamps(self, pool) -> int:
         if self.harness is dictionary:
             return (await dictionary._touched(pool, dictionary.LIVE))[1]
-        if self.harness in CHAIN6:
+        if self.harness in CHAIN6 or self.harness in CHAIN1:
             return (await self.harness._touched(pool, self.harness.LIVE))[1]
         return (await staff._touched(pool, staff.LIVE, staff.LIVE_CLASSIFICATIONS))[2]
 
@@ -99,8 +114,10 @@ CASES = (
     Case("managers", staff, tuple(staff.OWNERS)),
     Case("categories", tree, CATALOGUE_OWNERS),
     Case("products", catalogue, CATALOGUE_OWNERS),
+    Case("offers", variants, INVENTORY_OWNERS),
+    Case("stocks", stockroom, INVENTORY_OWNERS),
 )
-CATEGORIES, PRODUCTS = CASES[2], CASES[3]
+CATEGORIES, PRODUCTS, OFFERS, STOCKS = CASES[2], CASES[3], CASES[4], CASES[5]
 
 
 def _us(at: datetime) -> int:
@@ -202,6 +219,31 @@ async def _chain6(pool, harness) -> Dict[str, Any]:
             "history": history, "capture": capture}
 
 
+async def _chain1(pool) -> Dict[str, Any]:
+    """Chain 1 as a batch leaves it, both landings' tables whichever wrote:
+    the offers and the levels with the rows the batch stamped, the movements
+    it recorded with their ids (each run starts the live allocator from one
+    seed, `_seed`), how many of those are not stamped with their level's
+    instant or lie at or below a stored id, where the allocator stands, and
+    the owner rows."""
+    async with pool.acquire() as conn:
+        moved = [tuple(r) for r in await conn.fetch(
+            f"SELECT id, {stockroom.MOVE_COLUMNS} FROM {stockroom.LIVE_MOVES} "
+            f"WHERE recorded_at > TIMESTAMPTZ '{stockroom.SEEDED_AT}' ORDER BY id")]
+        allocator = tuple(await conn.fetchrow(
+            f"SELECT last_value, is_called FROM {stockroom.LIVE_SEQUENCE}"))
+        owners = [tuple(r) for r in await conn.fetch(
+            "SELECT key, value FROM meta.chain_watermarks WHERE key = ANY($1::text[]) "
+            "ORDER BY key", list(INVENTORY_OWNERS))]
+    return {"offers": await variants._rows(pool, variants.LIVE),
+            "offers stamped": (await variants._touched(pool, variants.LIVE))[0],
+            "levels": await stockroom._levels(pool, stockroom.LIVE),
+            "levels stamped": (await stockroom._touched(pool, stockroom.LIVE))[0],
+            "movements": moved,
+            "astray": await stockroom._astray(pool, stockroom.LIVE, stockroom.LIVE_MOVES),
+            "allocator": allocator, "owners": owners}
+
+
 async def _forget_history(pool) -> None:
     async with pool.acquire() as conn:
         await conn.execute(f"DELETE FROM {VERSIONS}")
@@ -253,6 +295,12 @@ async def _seed(pool, *, owned: bool = True, case: Case = CASES[0]) -> None:
                 [(owner,) for owner in case.owners])
     if case.harness in CHAIN6:
         await _seed_chain6(pool, case.harness)
+    if case.harness in CHAIN1:
+        # Both runs draw from one allocator, behind the seeded movement's id,
+        # so the floor is what puts every new id above it, and each run's ids
+        # are the other's.
+        async with pool.acquire() as conn:
+            await conn.execute(f"SELECT setval('{stockroom.LIVE_SEQUENCE}', 1, false)")
 
 
 async def _signal(pool) -> Optional[int]:
@@ -300,6 +348,8 @@ async def live(monkeypatch):
         # The harnesses' seeds lay their rows into the shadows too.
         for harness in CHAIN6:
             await conn.execute(harness.SHADOW_DDL)
+        for ddl in (variants.SHADOW_DDL, *stockroom.SHADOW_DDL):
+            await conn.execute(ddl)
         if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
             for grant in _grants():
                 await conn.execute(grant)
@@ -326,6 +376,8 @@ async def live(monkeypatch):
         await staff._clean(pool)
         for harness in CHAIN6:
             await harness._clean(pool)
+        # The levels' clean takes the offers and the movements with it.
+        await stockroom._clean(pool)
         await _forget_history(pool)
         await pool.close()
         assert "panicked" not in err, err[-4000:]
@@ -672,3 +724,94 @@ async def test_the_worker_reaches_the_chains_watermarks_through_two_functions_al
                                  "VALUES ('executor:ch_sync', 'rust')")
     finally:
         await worker.close()
+
+
+# ─── Chain 1: the owner rows, the allocator and the two landings together ────
+
+
+async def _live_answers(pool) -> List[Tuple[str, Any]]:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT landing, answer FROM meta.k2_journal WHERE live ORDER BY id")
+    return [(r["landing"], json.loads(r["answer"]) if isinstance(r["answer"], str)
+             else r["answer"]) for r in rows]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case, missing, payloads", [
+    (OFFERS, "owner:app.inventory_history", [{"id": 70, "product_id": 7}]),
+    (STOCKS, "owner:bronze.offers", [{"id": 1, "quantity": 9}]),
+], ids=["offers", "stocks"])
+async def test_an_inventory_chain_missing_an_owner_row_is_left_to_python_which_claims_it(
+        live, case, missing, payloads):
+    """The worker checks all six of the chain's owner rows, as each of
+    Python's two writes claims all six, a table the landing never writes
+    included. Kills: a live write of a chain that has not latched, or one
+    that checks only its own landing's tables."""
+    pool, _ = live
+    from core.store import AnalyticsStore
+
+    await _seed(pool, case=case)
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1", missing)
+    await _switch(pool, "rust", case.landing)
+    store = AnalyticsStore()
+    write = store.upsert_offers if case is OFFERS else store.upsert_stocks
+    assert await write(payloads) == 1
+    entry = await _last_live(pool)
+    assert entry is not None and entry["answer"]["reason"] == "owner", entry
+    assert entry["answer"]["refused"].startswith("5 of the owner rows "), entry
+    chain = await case.rows(pool)
+    assert [key for key, _ in chain["owners"]] == sorted(INVENTORY_OWNERS), (
+        "Python's write claims the row the worker found missing")
+    if case is OFFERS:
+        assert (70, 7, None) in chain["offers"]
+    else:
+        assert [m[1:4] for m in chain["movements"]] == [(1, 10, "stock_in")]
+
+
+@pytest.mark.asyncio
+async def test_the_movements_take_their_ids_from_the_live_allocator_never_moved_back(
+        live, tmp_path):
+    """An allocator already ahead of every stored id stays ahead, on both
+    sides. Kills: a worker that allocates from the shadow's sequence, puts the
+    floor on `MAX(id)` alone, or names its movements itself."""
+    pool, _ = live
+
+    async def ahead(pool) -> None:
+        async with pool.acquire() as conn:
+            await conn.execute(f"SELECT setval('{stockroom.LIVE_SEQUENCE}', 500, true)")
+
+    text = json.dumps([{"id": 1, "quantity": 9}, {"id": 12, "quantity": 2}])
+    (python, by_python), (handed, by_rust), entry = await _both(
+        pool, STOCKS, text, tmp_path, ahead)
+    assert handed == python == {"written": 2}
+    assert entry is not None and entry["answer"] == {"stocks": 2}, entry
+    assert by_rust == by_python
+    assert [(m[0], m[1], m[3]) for m in by_rust["movements"]] == [
+        (501, 1, "stock_in"), (502, 12, "initial")]
+    assert by_rust["allocator"] == (502, True)
+
+
+@pytest.mark.asyncio
+async def test_a_new_offers_first_movement_names_the_product_the_worker_wrote_for_it(live):
+    """One inventory step, both landings switched: the stock levels read the
+    offers the worker has just written. Kills: a live stock write that reads
+    the offers' shadow, or the offers as they stood before their write."""
+    pool, _ = live
+    from core.store import AnalyticsStore
+
+    offers = [{"id": 70, "product_id": 7, "sku": "NEW-70"}]
+    stocks = [{"id": 70, "quantity": 3, "sku": "NEW-70", "price": 12.5}]
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed(pool, case=STOCKS)
+        for landing in ("offers", "stocks"):
+            await _switch(pool, switch, landing)
+        store = AnalyticsStore()
+        runs.append((await store.upsert_offers(offers), await store.upsert_stocks(stocks),
+                     await STOCKS.rows(pool)))
+    assert runs[1] == runs[0]
+    assert runs[1][:2] == (1, 1)
+    assert [m[1:4] for m in runs[1][2]["movements"]] == [(70, 7, "initial")]
+    assert await _live_answers(pool) == [("offers", {"offers": 1}), ("stocks", {"stocks": 1})]
