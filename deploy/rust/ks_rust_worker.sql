@@ -42,7 +42,9 @@
 --   ~50 000 versions in one statement, which takes about a second), a lock
 --   not had within five seconds is given up, and so is a transaction left
 --   open for a minute. Four connections: the pool holds two
---   (`KS_PG_POOL_MAX` in docker-compose.yml) and the lease one more.
+--   (`KS_PG_POOL_MAX` in docker-compose.yml) and the lease one more; the К2
+--   live loop takes the pool's and opens none of its own
+--   (tests/unit/test_rust_worker_connections.py adds them up).
 
 \set ON_ERROR_STOP on
 
