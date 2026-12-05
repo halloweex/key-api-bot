@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.388
+
+- fix(rust): K2's live loop takes the worker's pool — #444 left the login one connection short
+
+
 ## 3.0.387
 
 - fix(ads): a throttled answer's usage paces nothing after the retry
