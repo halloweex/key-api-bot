@@ -91,6 +91,8 @@ REVISION_TABLES = LANDING_SHADOWS | JOURNAL_TABLES | (LIVE_GRANTED - _SCRIPT_SEL
 # write nothing granted and nothing hands over.
 LIVE_WRITES = {
     "expense_types.rs": ("expense-types", ("upsert_sql(LIVE_TABLE)",)),
+    "managers.rs": ("managers", ("upsert_sql(LIVE_TABLE)",
+                                 "baseline_sql(LIVE_TABLE, LIVE_CLASSIFICATIONS)")),
 }
 
 

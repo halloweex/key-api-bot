@@ -1,10 +1,11 @@
 """К2 step 4 on a real Postgres and the real worker (`ks-worker k2-live`).
 
 A landing switched to Rust is written live by the worker, through Python's own
-writer call, and the live table and the writer's answer are what Python
-writes itself: every batch of the dictionary's harness, its refusals and its
-two named gaps included — those the worker refuses, before writing anything,
-for Python to write or refuse. A worker that is down, a chain whose owner rows
+writer call, and the live tables, the writer's answer and the derivation's
+signal are what Python writes itself: every batch of the expense types' and
+the managers' harnesses, their skipped rows, refusals and named gaps included
+— the worker refuses the last two before writing anything, for Python to
+write or refuse. A worker that is down, a chain whose owner rows
 are missing, a batch older than Python's wait, or a switch set back leave the
 batch to Python (`core/k2_executor.py`, the worker's `k2_live`).
 """
@@ -14,7 +15,8 @@ import asyncio
 import json
 import os
 import subprocess
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, patch
 
 import asyncpg
@@ -23,6 +25,7 @@ import pytest_asyncio
 
 from tests import migration_replay as replay
 from tests.integration import test_rust_k2_expense_types as dictionary
+from tests.integration import test_rust_k2_managers as staff
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [
@@ -37,6 +40,31 @@ WORKER = "ks_rust_worker"
 LANDING = "expense-types"
 LIVE = dictionary.LIVE
 OWNER = dictionary.OWNER
+
+
+@dataclass(frozen=True)
+class Case:
+    """A landing the worker writes live, and its harness."""
+    landing: str
+    harness: Any
+    owners: Tuple[str, ...]
+
+    async def rows(self, pool) -> Any:
+        if self.harness is dictionary:
+            return await dictionary._rows(pool, dictionary.LIVE)
+        return (await staff._managers(pool, staff.LIVE),
+                await staff._intervals(pool, staff.LIVE_CLASSIFICATIONS))
+
+    async def stamps(self, pool) -> int:
+        if self.harness is dictionary:
+            return (await dictionary._touched(pool, dictionary.LIVE))[1]
+        return (await staff._touched(pool, staff.LIVE, staff.LIVE_CLASSIFICATIONS))[2]
+
+
+CASES = (
+    Case("expense-types", dictionary, (dictionary.OWNER,)),
+    Case("managers", staff, tuple(staff.OWNERS)),
+)
 
 
 def _grants() -> List[str]:
@@ -66,21 +94,27 @@ def _stop(worker: subprocess.Popen) -> str:
     return err or ""
 
 
-async def _switch(pool, value: str) -> None:
+async def _switch(pool, value: str, landing: str = LANDING) -> None:
     from core import job_lease, k2_executor
 
     async with pool.acquire() as conn:
-        await conn.execute(job_lease.WRITE_SWITCH_SQL, k2_executor.switch_key(LANDING), value)
+        await conn.execute(job_lease.WRITE_SWITCH_SQL, k2_executor.switch_key(landing), value)
 
 
-async def _seed(pool, *, owned: bool = True) -> None:
-    await dictionary._seed(pool)
+async def _seed(pool, *, owned: bool = True, case: Case = CASES[0]) -> None:
+    await case.harness._seed(pool)
     if owned:
         async with pool.acquire() as conn:
-            await conn.execute(
+            await conn.executemany(
                 "INSERT INTO meta.chain_watermarks (key, value, updated_at) "
                 "VALUES ($1, '2001-01-01T00:00:00+00:00', now()) ON CONFLICT (key) DO NOTHING",
-                OWNER)
+                [(owner,) for owner in case.owners])
+
+
+async def _signal(pool) -> Optional[int]:
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT requested FROM meta.derivation_signal WHERE layer = 'warehouse'")
 
 
 async def _last_live(pool) -> Optional[Dict[str, Any]]:
@@ -105,12 +139,14 @@ async def live(monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
     async with pool.acquire() as conn:
         await conn.execute(dictionary.SHADOW_DDL)
+        for ddl in staff.SHADOW_DDL:
+            await conn.execute(ddl)
         if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
             for grant in _grants():
                 await conn.execute(grant)
     from core import k2_executor
 
-    monkeypatch.setattr(k2_executor, "LIVE_LANDINGS", (LANDING,))
+    monkeypatch.setattr(k2_executor, "LIVE_LANDINGS", tuple(c.landing for c in CASES))
     monkeypatch.setattr(k2_executor, "_down_until", 0.0)
     await _forget_live(pool)
     worker = _start_worker()
@@ -122,50 +158,59 @@ async def live(monkeypatch):
     finally:
         err = _stop(state["worker"])
         async with pool.acquire() as conn:
-            await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
-                               k2_executor.switch_key(LANDING))
+            await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
+                               [k2_executor.switch_key(c.landing) for c in CASES])
             await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = $1",
                                k2_executor.STATE)
         await _forget_live(pool)
         await dictionary._clean(pool)
+        await staff._clean(pool)
         await pool.close()
         assert "panicked" not in err, err[-4000:]
 
 
+BATCHES = [(case, label, text, expected)
+           for case in CASES for label, text, expected in case.harness.BATCHES]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("label, text, expected", dictionary.BATCHES,
-                         ids=[b[0] for b in dictionary.BATCHES])
-async def test_the_worker_writes_live_what_python_writes(live, tmp_path, label, text,
+@pytest.mark.parametrize("case, label, text, expected", BATCHES,
+                         ids=[f"{b[0].landing}: {b[1]}" for b in BATCHES])
+async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, label, text,
                                                          expected):
     pool, _ = live
     path = tmp_path / "payloads.json"
     path.write_text(text, encoding="utf-8")
 
-    await _seed(pool)
-    await _switch(pool, "python")
-    python = await dictionary._python(path)
-    by_python = await dictionary._rows(pool, LIVE)
+    await _seed(pool, case=case)
+    await _switch(pool, "python", case.landing)
+    before = await _signal(pool)
+    python = await case.harness._python(path)
+    by_python = await case.rows(pool)
+    python_marks = (await _signal(pool) or 0) - (before or 0)
     assert await _last_live(pool) is None, f"{label}: not switched, yet handed over"
 
-    await _seed(pool)
-    await _switch(pool, "rust")
-    handed = await dictionary._python(path)
-    by_rust = await dictionary._rows(pool, LIVE)
+    await _seed(pool, case=case)
+    await _switch(pool, "rust", case.landing)
+    before = await _signal(pool)
+    handed = await case.harness._python(path)
+    by_rust = await case.rows(pool)
+    rust_marks = (await _signal(pool) or 0) - (before or 0)
     entry = await _last_live(pool)
 
     assert handed == python, f"{label}: the writer answered otherwise through the worker"
-    assert by_rust == by_python, f"{label}: the live table differs"
+    assert by_rust == by_python, f"{label}: the live tables differ"
+    assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
     if text == "[]":
         assert entry is None, "an empty batch is answered before any hand-over"
         return
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
-    if expected == dictionary.WRITES:
+    if expected in ("writes", "skips"):
         assert "refused" not in entry["answer"], entry
-        assert entry["answer"] == {dictionary.ANSWER: python["written"]}
-        _, stamps = await dictionary._touched(pool, LIVE)
-        assert stamps <= 1, "a batch is one transaction"
+        assert entry["answer"] == {case.harness.ANSWER: python["written"]}
+        assert await case.stamps(pool) <= 1, "a batch is one transaction"
     else:
-        # Refused by Python too, or one of the two named gaps Python writes:
+        # Refused by Python too, or one of the named gaps Python writes:
         # either way the worker wrote nothing and Python had the batch.
         assert entry["answer"]["reason"] == "write", entry
 

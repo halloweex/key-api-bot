@@ -31,7 +31,7 @@ use std::time::Duration;
 use ks_core::pg::within;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions};
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
 use crate::k2_replay::{batch_text, landing_of};
 
@@ -152,6 +152,63 @@ pub async fn owned(
             ),
         ))
     }
+}
+
+/// `pg_derivation.SIGNAL_TABLE`, and the layer every К2 writer marks.
+pub const SIGNAL_TABLE: &str = "meta.derivation_signal";
+pub const SIGNAL_LAYER: &str = "warehouse";
+/// `pg_derivation.MARK_LOCK_TIMEOUT`.
+const MARK_LOCK_TIMEOUT: &str = "1s";
+/// `pg_derivation._MARK`, its text as Python sends it.
+const MARK_SQL: &str = "
+    UPDATE meta.derivation_signal
+       SET requested = requested + 1, requested_at = now()
+     WHERE layer = $1
+";
+
+/// `pg_derivation.mark`, last in a live write's transaction, in its order:
+/// a savepoint, a lock timeout of 1 s for it, the warehouse's counter, the
+/// previous timeout back. A failure rolls the savepoint back and the write
+/// goes on, as Python's never raises; why it was dropped comes back, for the
+/// caller to record on the signal's state row once its transaction is done
+/// (Python records it at once, on a second connection, which the live loop
+/// does not have to spare).
+pub async fn mark(tx: &mut Transaction<'_, Postgres>) -> Result<(), String> {
+    let raised = async {
+        let mut savepoint = (&mut **tx).begin().await?;
+        let previous: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&mut *savepoint)
+            .await?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(MARK_LOCK_TIMEOUT)
+            .execute(&mut *savepoint)
+            .await?;
+        let raised = sqlx::query(MARK_SQL)
+            .bind(SIGNAL_LAYER)
+            .execute(&mut *savepoint)
+            .await?
+            .rows_affected();
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(&previous)
+            .execute(&mut *savepoint)
+            .await?;
+        savepoint.commit().await?;
+        Ok::<u64, sqlx::Error>(raised)
+    }
+    .await;
+    match raised {
+        Ok(0) => Err(format!(
+            "LookupError: {SIGNAL_TABLE} has no row for layer '{SIGNAL_LAYER}'"
+        )),
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// A mark `mark` dropped, recorded as Python's `_record_failure` records it.
+pub async fn mark_dropped(pool: &PgPool, timeout: Duration, why: &str) {
+    tracing::error!("derivation mark dropped for {SIGNAL_LAYER}: {why}");
+    ks_core::watermark::mark_failed(pool, timeout, SIGNAL_TABLE, why).await;
 }
 
 /// The revision this build was proven against.

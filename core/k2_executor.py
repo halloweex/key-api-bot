@@ -68,7 +68,7 @@ REFUSED = "refused"
 # The landings the worker writes live, each added with its port's live write
 # and its two-database harness. A switch on any other landing does nothing:
 # Python writes it, and `scripts/job_executor.py` refuses to set it.
-LIVE_LANDINGS: Tuple[str, ...] = ("expense-types",)
+LIVE_LANDINGS: Tuple[str, ...] = ("expense-types", "managers")
 
 _down_until = 0.0
 

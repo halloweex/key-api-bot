@@ -2145,7 +2145,7 @@ to a Rust worker on its own, and no job runs in two processes at once.
   k2:<landing> rust`, and back with `python` (the row `executor:k2:<landing>`
   of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
   refuses a landing the worker does not write live yet
-  (`core.k2_executor.LIVE_LANDINGS`: `expense-types` so far). A switched
+  (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers` so far). A switched
   writer journals its batch `live`, `NOTIFY k2_live`, and waits up to 30 s;
   the worker's live loop (`k2_live.rs`, in `run`, two connections of its
   login's four) claims the oldest live batch younger than 30 s
