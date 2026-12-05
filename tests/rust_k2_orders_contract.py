@@ -15,6 +15,11 @@ into `rust/contract/orders.json`:
   leaves to the switch; and, for a batch whose expenses moved, the
   expenses' read, delete, upsert and watermark, with the capture of what
   was deleted, which it leaves to the switch too;
+* what the live write (К2 step 4, `landing/orders/live.rs`) sends where the
+  shadow leaves a step to the switch, in Python's words: the statement
+  timeout, the tables whose owner rows the claim writes and the live write
+  checks, the archive's capture and the label of a header that moved, and
+  the capture of the deleted expenses with its state row and its timeout;
 * what `core.landing_rows.landed_orders` makes of every payload below, and
   the column `order_refusal` and `product_refusal` refuse it on; what
   `expense_row` makes of every expense below, the column `expense_refusal`
@@ -565,7 +570,7 @@ def _builtins() -> Dict[str, Any]:
 # ─── The write ───────────────────────────────────────────────────────────────
 
 def _transaction(*, force_update: bool, skip_products: bool,
-                 expenses: bool = False) -> List[str]:
+                 expenses: bool = False, kinds: Optional[List[str]] = None) -> List[str]:
     """Every statement `upsert_orders_with_expenses` sends for one order and
     its lines, in order, through a pool that records them. For the refresh
     the order is stored, older, so that it is written. The latch is not
@@ -574,8 +579,11 @@ def _transaction(*, force_update: bool, skip_products: bool,
     With `expenses` the order is stored and newer, so it is skipped, and its
     payload lists one expense that is new while a stored one it no longer
     lists is deleted: every statement of the expenses' write, the capture of
-    what it deleted named rather than run."""
+    what it deleted named rather than run.
+
+    `kinds`, when given, collects the label the archive's capture is handed."""
     from core import pg_orders_write as chain
+    from core.pg_order_versions import CAPTURE_SQL
 
     sent: List[str] = []
     stored = ([{"id": 1001, "updated_at": datetime(2000, 1, 1, tzinfo=timezone.utc)}]
@@ -605,6 +613,8 @@ def _transaction(*, force_update: bool, skip_products: bool,
 
         async def fetch(self, sql, *args):
             sent.append(sql)
+            if sql == CAPTURE_SQL and kinds is not None:
+                kinds.append(args[1])
             if "updated_at FROM bronze.orders" in sql:
                 return stored
             return [stale] if expenses and "bronze.expenses" in sql else []
@@ -653,17 +663,22 @@ def render() -> str:
         EXPENSE_COLUMNS, LINE_DISCOUNT_NUMERICS, LINE_ITEM_ID_STRIDE, ORDER_COLUMNS,
         ORDER_DISCOUNT_NUMERICS, ORDER_PRODUCT_COLUMNS,
     )
+    from core import analytics_captures, pg_order_versions
     from core.models import OrderProduct
     from core.pg_orders_write import _MONEY
 
-    transaction = _transaction(force_update=False, skip_products=False)
-    refresh = _transaction(force_update=True, skip_products=True)
+    kinds: List[str] = []
+    transaction = _transaction(force_update=False, skip_products=False, kinds=kinds)
+    refresh = _transaction(force_update=True, skip_products=True, kinds=kinds)
     with_expenses = _transaction(force_update=False, skip_products=False, expenses=True)
     expenses_upsert = pg_landing._statement("bronze.expenses", EXPENSE_COLUMNS)
     expenses_stored = chain._EXPENSES_STORED_SQL.format(cols=", ".join(EXPENSE_COLUMNS))
     for statement in (expenses_upsert, expenses_stored, expenses_stored + " FOR UPDATE",
                       chain._EXPENSES_DELETE_SQL, CAPTURE):
         assert statement in with_expenses, (statement, with_expenses)
+    # The label the writer hands the archive, the same for the sync and the
+    # refresh: what a header that moved is called there.
+    assert len(kinds) == 2 and len(set(kinds)) == 1, kinds
     upserts = [s for s in transaction if s == pg_landing._ORDER_UPSERT]
     inserts = [s for s in transaction if s == pg_landing._ORDER_PRODUCT_INSERT]
     stamps = [s for s in transaction if s == pg_landing.WATERMARK_OK_SQL]
@@ -689,6 +704,13 @@ def render() -> str:
         "expenses_stored_sql": expenses_stored,
         "expenses_delete_sql": chain._EXPENSES_DELETE_SQL,
         "transaction_expenses": with_expenses,
+        "chain_tables": list(chain.CHAIN_TABLES),
+        "statement_timeout_sql": f"SET LOCAL statement_timeout = '{chain.STATEMENT_TIMEOUT}'",
+        "versions_capture_sql": pg_order_versions.CAPTURE_SQL,
+        "version_kind": kinds[0],
+        "deletions_capture_sql": chain._EXPENSE_DELETIONS_CAPTURE_SQL,
+        "deletions_state_row": analytics_captures.state_row("app.expense_deletions"),
+        "capture_timeout_s": analytics_captures.CAPTURE_TIMEOUT_S,
         "parse_cases": [_case(*case) for case in CASES],
         "expense_cases": [{"expenses": e, "python": _expenses_raise(_with(expenses=e))}
                           for e in EXPENSE_CASES],

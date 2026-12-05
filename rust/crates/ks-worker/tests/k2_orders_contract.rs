@@ -5,15 +5,19 @@
 //! `tests/unit/test_rust_k2_orders_contract.py` fails the Python suite the
 //! day the app parses, judges or writes the orders differently. Then this
 //! fails until the Rust side follows: the tables and their columns, the
-//! statements and every other step of Python's write, what every payload
+//! statements and every other step of Python's write, the live write's
+//! steps where the shadow leaves one to the switch, what every payload
 //! and every expense parses to and the column that refuses it, and
 //! CPython's own answers for the builtins the parse calls. The batch's rules and the write are the
-//! harness's to prove against a real Postgres
-//! (`tests/integration/test_rust_k2_orders.py`).
+//! harnesses' to prove against a real Postgres
+//! (`tests/integration/test_rust_k2_orders.py` for the shadows,
+//! `tests/integration/test_rust_k2_live.py` for the live tables).
 
 use std::collections::BTreeSet;
 
 use ks_core::watermark;
+use ks_worker::k2_live;
+use ks_worker::landing::orders::live;
 use ks_worker::landing::orders::{
     self, COLUMNS, EXPENSE_COLUMNS, Header, LINE_COLUMNS, LINE_DISCOUNTS, LINE_ITEM_ID_STRIDE,
     LIVE_EXPENSES, LIVE_LINES, LIVE_TABLE, Line, LineId, MONEY, ORDER_DISCOUNTS, Parse,
@@ -28,7 +32,9 @@ use serde_json::{Value, json};
 /// watermarks, and the shadows leave to the switch (the module's docs): the
 /// statement timeout, the claim of the chain's owner rows, the version
 /// archive, the capture of the expenses it deletes, and the derivation
-/// signal with the lock timeout it sets and puts back. The reads before the
+/// signal with the lock timeout it sets and puts back. The live write takes
+/// each, the claim checked rather than written
+/// (`the_live_writes_steps_are_pythons_in_its_order`). The reads before the
 /// latch are named apart, by their whole text. Anything else is a step the
 /// port neither takes nor names.
 const LEFT_TO_THE_SWITCH: [&str; 7] = [
@@ -242,6 +248,85 @@ fn the_expenses_statements_are_pythons_and_the_rest_is_named() {
     );
     let stamp = text(&contract["watermark_sql"]);
     the_expenses_statements_in(&texts(&contract["transaction_expenses"]), stamp);
+}
+
+/// The claim of the owner rows, named in the contract where Python runs it.
+const CLAIM: &str = "<chain_latch.claim>";
+/// The capture of the deleted expenses, named likewise.
+const CAPTURE: &str = "<analytics_captures.capture_in_transaction app.expense_deletions>";
+
+/// Where Python's write takes `statement`, in the statements it sent.
+fn place(sent: &[&str], statement: &str) -> usize {
+    sent.iter()
+        .position(|sent| *sent == statement)
+        .unwrap_or_else(|| panic!("Python's write lost a step: {statement}\n{sent:#?}"))
+}
+
+#[test]
+fn the_live_writes_steps_are_pythons_in_its_order() {
+    let contract = contract();
+    // Each step the shadow leaves to the switch, in Python's words.
+    assert_eq!(texts(&contract["chain_tables"]), live::OWNED);
+    assert_eq!(
+        text(&contract["statement_timeout_sql"]),
+        live::STATEMENT_TIMEOUT_SQL
+    );
+    assert_eq!(
+        text(&contract["versions_capture_sql"]),
+        live::VERSIONS_CAPTURE_SQL
+    );
+    assert_eq!(text(&contract["version_kind"]), live::VERSION_KIND);
+    assert_eq!(
+        text(&contract["deletions_capture_sql"]),
+        live::DELETIONS_CAPTURE_SQL
+    );
+    assert_eq!(
+        text(&contract["deletions_state_row"]),
+        live::DELETIONS_STATE
+    );
+    assert_eq!(
+        contract["capture_timeout_s"].as_f64(),
+        Some(live::CAPTURE_TIMEOUT.as_secs_f64())
+    );
+    let stamp = text(&contract["watermark_sql"]);
+    let upsert = orders::upsert_sql(LIVE_TABLE);
+    let locked = orders::stored_sql(LIVE_TABLE);
+    let idle = orders::unlocked(&locked);
+    for (key, lines) in [("transaction", true), ("transaction_refresh", false)] {
+        let sent = texts(&contract[key]);
+        let at = |statement: &str| place(&sent, statement);
+        // The read before the latch, then the transaction: its timeout,
+        // the owner rows, the decision under lock.
+        assert!(at(&idle) < at(live::STATEMENT_TIMEOUT_SQL), "{key}");
+        assert!(at(live::STATEMENT_TIMEOUT_SQL) < at(CLAIM), "{key}");
+        assert!(at(CLAIM) < at(&locked), "{key}");
+        // A version of every header written, read as written: after the
+        // upsert, before the lines.
+        let captured = at(live::VERSIONS_CAPTURE_SQL);
+        assert!(at(&upsert) < captured, "{key}");
+        if lines {
+            assert!(
+                captured < at(&orders::lines_delete_sql(LIVE_LINES)),
+                "{key}"
+            );
+        }
+        // The derivation's mark last, after the watermarks, then the lock
+        // timeout put back.
+        let marked = at(k2_live::MARK_SQL);
+        assert_eq!(marked, sent.len() - 2, "{key}: {sent:#?}");
+        let stamped = sent.iter().rposition(|sent| *sent == stamp);
+        assert!(stamped.is_some_and(|last| last < marked), "{key}");
+    }
+    // Expenses that moved under an order in its state: the stale deleted,
+    // what was deleted kept, then the rest written; no header is, so no
+    // version is archived and no mark raised.
+    let sent = texts(&contract["transaction_expenses"]);
+    let at = |statement: &str| place(&sent, statement);
+    let deleted = at(&expenses::delete_sql(LIVE_EXPENSES));
+    assert!(at(CLAIM) < deleted);
+    assert!(deleted < at(CAPTURE) && at(CAPTURE) < at(&expenses::upsert_sql(LIVE_EXPENSES)));
+    assert!(!sent.contains(&live::VERSIONS_CAPTURE_SQL));
+    assert!(!sent.contains(&k2_live::MARK_SQL));
 }
 
 fn expense_as_python(expense: &expenses::Expense) -> Value {

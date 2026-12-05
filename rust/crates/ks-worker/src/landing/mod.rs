@@ -176,6 +176,7 @@ impl Landing {
             Landing::Products => products::ship_live(pool, timeout, payloads).await,
             Landing::Offers => offers::ship_live(pool, timeout, payloads).await,
             Landing::Stocks => stocks::ship_live(pool, timeout, payloads).await,
+            Landing::Orders(mode) => orders::live::ship_live(pool, timeout, payloads, mode).await,
             _ => crate::k2_live::refusal(
                 crate::k2_live::Reason::Unported,
                 format!("the worker does not write {} live yet", self.command()),

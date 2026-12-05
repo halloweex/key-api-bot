@@ -9,10 +9,10 @@ and the batch — the same list the writer receives, in the same order:
 
 - `expense-types`, `managers`, `categories`, `products`, `offers`, `stocks`:
   the KeyCRM payloads `AnalyticsStore.upsert_*` is handed;
-- `orders`: what `SyncService._upsert_orders_with_expenses` hands
-  `pg_orders_write.upsert_orders_with_expenses`, every caller of it — the
+- `orders`: what `core.sync_service.land_orders` hands
+  `pg_orders_write.upsert_orders_with_expenses`, for every caller of it — the
   minute's window, the weekly full sync, the 05:15 status refresh, and the
-  repairs by id;
+  repairs by id, all through `SyncService._upsert_orders_with_expenses`;
 - `buyers`: KeyCRM's answers to the buyers step's fetch by id, before
   `Buyer.from_api` reads them — the worker's port reads the answers the way
   the step does (`tests/rust_k2_buyers_contract.run_step`). The admin's

@@ -24,10 +24,24 @@ guard and self-check. Every instant a run stamps is named by what stamped it —
 the write, the capture's clock, the capture's stamp — and each must be one
 instant: the two runs are two transactions, and those instants are all that
 may differ between them.
+
+Chain 3 is compared whole, through the one call every order step makes
+(`core.sync_service.land_orders`), with every batch of the orders' harness and
+each of its three ways of writing (the minute's, the repairs' forced write and
+the 05:15 refresh): the three tables and the rows each batch stamped, the
+archive of versions — seeded as the migration's baseline left it, one order's a
+status behind and one order without — the deleted expenses kept and their
+stamp, the tables' watermarks, the owner rows, the derivation's signal and the
+writer's whole answer. Every instant a run stamps is named by its rank: a batch
+the worker writes is one transaction, and one Python writes order by order is
+the same transactions on both sides. The worker writes every batch Python
+writes with no order refused; a batch holding one, a value Postgres refuses, a
+gap and a batch Python's write raises on are Python's.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -47,6 +61,7 @@ from tests.integration import test_rust_k2_categories as tree
 from tests.integration import test_rust_k2_expense_types as dictionary
 from tests.integration import test_rust_k2_managers as staff
 from tests.integration import test_rust_k2_offers as variants
+from tests.integration import test_rust_k2_orders as sales
 from tests.integration import test_rust_k2_products as catalogue
 from tests.integration import test_rust_k2_stocks as stockroom
 
@@ -83,6 +98,20 @@ FRESH = datetime(2020, 1, 1, tzinfo=timezone.utc)
 # which each of Python's two writes claims whole.
 CHAIN1 = (variants, stockroom)
 INVENTORY_OWNERS = tuple(variants.CHAIN_KEYS)
+
+# Chain 3: its one landing, its four owner rows in `CHAIN_TABLES`' order, the
+# archive of versions, the deleted expenses kept, and the state rows a batch
+# stamps: the three tables', the capture's, and the derivation signal's, which
+# only a dropped mark writes.
+ORDERS = "orders"
+ORDERS_OWNERS = ("owner:bronze.orders", "owner:bronze.order_products",
+                 "owner:bronze.expenses", "owner:app.order_backfill_misses")
+ORDER_VERSIONS = "app.order_versions"
+DELETIONS = "app.expense_deletions"
+DELETIONS_ROW = "capture.app.expense_deletions"
+SIGNAL_ROW = "meta.derivation_signal"
+ORDER_STATES = (sales.LIVE, sales.LIVE_LINES, sales.LIVE_EXPENSES, DELETIONS_ROW, SIGNAL_ROW)
+ORDERS_SEEDED_AT = datetime(2001, 1, 1, tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -357,14 +386,16 @@ async def live(monkeypatch):
         # The harnesses' seeds lay their rows into the shadows too.
         for harness in CHAIN6:
             await conn.execute(harness.SHADOW_DDL)
-        for ddl in (variants.SHADOW_DDL, *stockroom.SHADOW_DDL):
+        for ddl in (variants.SHADOW_DDL, *stockroom.SHADOW_DDL, *sales.SHADOW_DDL):
             await conn.execute(ddl)
         if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
-            for grant in _grants():
+            # The orders' harness's grants carry the bronze schema's USAGE.
+            for grant in (*_grants(), *sales.SHADOW_GRANTS):
                 await conn.execute(grant)
     from core import k2_executor
 
-    monkeypatch.setattr(k2_executor, "LIVE_LANDINGS", tuple(c.landing for c in CASES))
+    monkeypatch.setattr(k2_executor, "LIVE_LANDINGS",
+                        tuple(c.landing for c in CASES) + (ORDERS,))
     monkeypatch.setattr(k2_executor, "_down_until", 0.0)
     await _forget_live(pool)
     worker = _start_worker()
@@ -377,10 +408,16 @@ async def live(monkeypatch):
         err = _stop(state["worker"])
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
-                               [k2_executor.switch_key(c.landing) for c in CASES])
+                               [k2_executor.switch_key(c.landing) for c in CASES]
+                               + [k2_executor.switch_key(ORDERS)])
             await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = $1",
                                k2_executor.STATE)
+            await conn.execute(f"DELETE FROM {DELETIONS}")
+            await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
+                               [DELETIONS_ROW, SIGNAL_ROW])
         await _forget_live(pool)
+        # The orders' clean takes the archive and the chain's owner rows too.
+        await sales._clean(pool)
         await dictionary._clean(pool)
         await staff._clean(pool)
         for harness in CHAIN6:
@@ -824,3 +861,362 @@ async def test_a_new_offers_first_movement_names_the_product_the_worker_wrote_fo
     assert runs[1][:2] == (1, 1)
     assert [m[1:4] for m in runs[1][2]["movements"]] == [(70, 7, "initial")]
     assert await _live_answers(pool) == [("offers", {"offers": 1}), ("stocks", {"stocks": 1})]
+
+
+# ─── Chain 3: the orders, their archive, the deleted expenses and the mark ───
+
+
+@dataclass(frozen=True)
+class _Clock:
+    """An instant a run stamped, named by its rank once the run is read."""
+    at: datetime
+
+
+def _ranked(value: Any, names: Dict[datetime, str]) -> Any:
+    if isinstance(value, _Clock):
+        return names[value.at]
+    if isinstance(value, list):
+        return [_ranked(v, names) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_ranked(v, names) for v in value)
+    if isinstance(value, dict):
+        return {k: _ranked(v, names) for k, v in value.items()}
+    return value
+
+
+async def _seed_orders(pool, *, owned: bool = True) -> None:
+    """Chain 3 as an earlier sync left it: the orders' harness's seed, the
+    archive as the migration's baseline left it for orders 1, 2 and 3 —
+    order 2's a status behind its row, so any write of it archives a change
+    — and none for 900, the chain's owner rows, nothing kept of a deletion
+    and no stamp of one."""
+    await sales._seed(pool)
+    async with pool.acquire() as conn:
+        await conn.execute(
+            f"INSERT INTO {ORDER_VERSIONS} (order_id, captured_at, kind, source_id, status_id, "
+            "status_group_id, grand_total, ordered_at, buyer_id, manager_id, manager_comment, "
+            "promocode, updated_at) SELECT id, $1, 'baseline', source_id, "
+            "CASE WHEN id = 2 THEN status_id + 1 ELSE status_id END, status_group_id, "
+            "grand_total, ordered_at, buyer_id, manager_id, manager_comment, promocode, "
+            f"updated_at FROM {sales.LIVE} WHERE id IN (1, 2, 3) ORDER BY id", ORDERS_SEEDED_AT)
+        await conn.execute(f"DELETE FROM {DELETIONS}")
+        await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
+                           [DELETIONS_ROW, SIGNAL_ROW])
+        if owned:
+            await conn.executemany(
+                "INSERT INTO meta.chain_watermarks (key, value, updated_at) "
+                "VALUES ($1, '2001-01-01T00:00:00+00:00', now()) ON CONFLICT (key) DO NOTHING",
+                [(owner,) for owner in ORDERS_OWNERS])
+
+
+async def _chain3(pool) -> Dict[str, Any]:
+    """Chain 3 as a batch leaves it: the three tables, the rows each batch
+    stamped, the archive, the deleted expenses kept, the state rows and the
+    owner rows; every instant a run stamped named by its rank, and how many
+    there were."""
+    clocks: Set[datetime] = set()
+
+    def clock(at: Optional[datetime]) -> Any:
+        if at is None or at < FRESH:
+            return at
+        clocks.add(at)
+        return _Clock(at)
+
+    tables = await sales._tables(pool, sales.LIVE, sales.LIVE_LINES, sales.LIVE_EXPENSES)
+    async with pool.acquire() as conn:
+        stamped = {}
+        for table in (sales.LIVE, sales.LIVE_LINES, sales.LIVE_EXPENSES):
+            stamped[table] = [(r["id"], clock(r["mirrored_at"])) for r in await conn.fetch(
+                f"SELECT id, mirrored_at FROM {table} ORDER BY id")]
+        versions = [
+            (r["order_id"], r["kind"], r["source_id"], r["status_id"], r["status_group_id"],
+             r["grand_total"], r["ordered_at"], r["buyer_id"], r["manager_id"],
+             r["manager_comment"], r["promocode"], r["updated_at"], clock(r["captured_at"]))
+            for r in await conn.fetch(
+                f"SELECT * FROM {ORDER_VERSIONS} ORDER BY order_id, captured_at, id")]
+        kept = [(r["expense_id"], r["order_id"], r["expense_type_id"], r["amount"],
+                 clock(r["deleted_at"]))
+                for r in await conn.fetch(
+                    f"SELECT * FROM {DELETIONS} ORDER BY expense_id, deleted_at")]
+        states = {r["table_name"]: (clock(r["last_attempted_at"]), clock(r["last_ok_at"]),
+                                    r["failures_since_ok"], r["last_error"], r["last_rows"])
+                  for r in await conn.fetch(
+                      "SELECT table_name, last_attempted_at, last_ok_at, failures_since_ok, "
+                      "last_error, last_rows FROM meta.mirror_state "
+                      "WHERE table_name = ANY($1::text[]) ORDER BY table_name",
+                      list(ORDER_STATES))}
+        owners = [tuple(r) for r in await conn.fetch(
+            "SELECT key, value FROM meta.chain_watermarks WHERE key = ANY($1::text[]) "
+            "ORDER BY key", list(ORDERS_OWNERS))]
+    names = {at: f"<instant {rank}>" for rank, at in enumerate(sorted(clocks))}
+    return _ranked({
+        "headers": _comparable(tables[0]), "lines": _comparable(tables[1]),
+        "expenses": _comparable(tables[2]), "stamped": stamped, "versions": versions,
+        "kept": kept, "states": states, "owners": owners, "instants": len(names),
+    }, names)
+
+
+async def _orders(path, flags: Tuple[str, ...]) -> Dict[str, Any]:
+    """What the order steps' one write call answers (`land_orders`, where the
+    hand-over sits): `UpsertResult` whole, and the expenses in their state."""
+    from core.sync_service import land_orders
+
+    try:
+        payloads = json.loads(path.read_text(encoding="utf-8"))
+        result, expenses = await land_orders(
+            payloads, force_update="--force-update" in flags,
+            skip_products="--skip-products" in flags)
+    except Exception as exc:  # the order step's failure
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    return {"count": result.count, "changed_ids": list(result.changed_ids),
+            "skipped_unchanged": result.skipped_unchanged, "failed": result.failed,
+            "deferred_to_full_sync": result.deferred_to_full_sync,
+            "refused": [[oid, why] for oid, why in result.refused],
+            "unparseable": result.unparseable, "expenses_deleted": result.expenses_deleted,
+            "expenses": expenses}
+
+
+def _as_the_worker_answers(python: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer the worker stamps for a batch it wrote: Python's own, under
+    the keys `pg_orders_write.result_of_live_answer` reads."""
+    return {"orders": python["count"], "changed_ids": python["changed_ids"],
+            "skipped_unchanged": python["skipped_unchanged"], "failed": python["failed"],
+            "deferred_to_full_sync": python["deferred_to_full_sync"],
+            "refused_orders": python["refused"], "unparseable": python["unparseable"],
+            "expenses_deleted": python["expenses_deleted"], "expenses": python["expenses"]}
+
+
+# The orders' named gaps the journal closes: it hands the worker what Python
+# parsed, written again, and Python reads `-0` as the integer 0.
+ORDERS_JOURNAL_CLOSES = {"gap: -0 as an id", "gap: -0 as an expense id"}
+# Batches Postgres refuses a value of, which Python writes order by order:
+# the worker leaves them to it before it writes anything.
+ORDERS_DATA_ERRORS = {
+    "an instant past year 9999 is written order by order",
+    "an expense instant past year 9999 is written order by order; one under no order is left",
+}
+ORDER_BATCHES = list(sales.BATCHES)
+
+
+def _the_workers(label: str, expected: str, python: Dict[str, Any]) -> bool:
+    """Whether the worker writes the batch: one Python writes with no order
+    refused, but for a value Postgres refuses; a gap the journal closes."""
+    if "error" in python or label in ORDERS_DATA_ERRORS:
+        return False
+    if expected != sales.WRITES and label not in ORDERS_JOURNAL_CLOSES:
+        return False
+    return python["failed"] == 0
+
+
+def test_the_orders_batches_named_here_are_the_harnesses():
+    """Kills: a renamed batch, whose expectation would then be the default."""
+    labels = {label for label, _, _, _ in ORDER_BATCHES}
+    assert ORDERS_JOURNAL_CLOSES | ORDERS_DATA_ERRORS <= labels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label, text, flags, expected", ORDER_BATCHES,
+                         ids=[b[0] for b in ORDER_BATCHES])
+async def test_the_worker_writes_the_orders_live_as_python_writes_them(
+        live, tmp_path, label, text, flags, expected):
+    pool, _ = live
+    path = tmp_path / "payloads.json"
+    path.write_text(text, encoding="utf-8")
+
+    await _seed_orders(pool)
+    await _switch(pool, "python", ORDERS)
+    before = await _signal(pool)
+    python = await _orders(path, flags)
+    by_python = await _chain3(pool)
+    python_marks = (await _signal(pool) or 0) - (before or 0)
+    assert await _last_live(pool) is None, f"{label}: not switched, yet handed over"
+
+    await _seed_orders(pool)
+    await _switch(pool, "rust", ORDERS)
+    before = await _signal(pool)
+    handed = await _orders(path, flags)
+    by_rust = await _chain3(pool)
+    rust_marks = (await _signal(pool) or 0) - (before or 0)
+    entry = await _last_live(pool)
+
+    assert _answered(handed) == _answered(python), (
+        f"{label}: the writer answered otherwise through the worker")
+    for part, theirs in by_python.items():
+        assert by_rust[part] == theirs, f"{label}: {part} differ"
+    assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
+    if text == "[]":
+        assert entry is None, "an empty batch is answered before any hand-over"
+        return
+    assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
+    if _the_workers(label, expected, python):
+        assert entry["answer"] == _as_the_worker_answers(python), entry
+        assert by_rust["instants"] <= 1, "a batch is one transaction"
+    else:
+        # Python refuses an order of it, Postgres a value, Python's write
+        # raises on it, or a named gap: the worker wrote nothing, Python had it.
+        assert entry["answer"]["reason"] == "write", entry
+
+
+async def _both_orders(pool, batch: List[Dict[str, Any]], *, force_update: bool = False):
+    """The batch through the order step's write with the switch off, then
+    on, each from the same seed: each answer and chain 3 after it."""
+    from core.sync_service import land_orders
+
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed_orders(pool)
+        await _switch(pool, switch, ORDERS)
+        result = await land_orders(batch, force_update=force_update)
+        runs.append((result, await _chain3(pool)))
+    return runs[0], runs[1], await _last_live(pool)
+
+
+@pytest.mark.asyncio
+async def test_a_header_rewritten_as_it_stands_archives_nothing(live):
+    """Order 3 forced back over itself: written, stamped and marked, and no
+    version, as its latest is its row; order 2 the same, whose latest is a
+    status behind, archives a change. Kills: a worker that compares the
+    payload with the archive, archives every write, or labels a moved
+    header otherwise."""
+    pool, _ = live
+    same = {"id": 3, "source_id": 2, "status_id": 1, "status_group_id": 4, "grand_total": 70,
+            "ordered_at": "2026-01-03T09:00:00Z", "updated_at": "2026-01-05T00:00:00Z",
+            "buyer": {"id": 503}, "products": []}
+    behind = {"id": 2, "source_id": 1, "status_id": 1, "grand_total": 50,
+              "ordered_at": "2026-01-02T09:00:00Z", "promocode": "OLD", "products": []}
+    (python, by_python), (handed, by_rust), entry = await _both_orders(
+        pool, [same, behind], force_update=True)
+    assert handed == python
+    assert python[0].changed_ids == [3, 2]
+    assert by_rust == by_python
+    assert entry is not None and "refused" not in entry["answer"], entry
+    fresh = [v for v in by_rust["versions"] if v[1] != "baseline"]
+    assert [(v[0], v[1]) for v in fresh] == [(2, "change")]
+
+
+@pytest.mark.asyncio
+async def test_an_orders_chain_missing_an_owner_row_is_left_to_python_which_claims_it(live):
+    """The worker checks all four of chain 3's owner rows, as Python's
+    transaction claims all four, the misses' ledger included, which this
+    landing never writes. Kills: a live write of a chain that has not
+    latched, or one that checks only the tables it writes."""
+    pool, _ = live
+    from core.sync_service import land_orders
+
+    await _seed_orders(pool)
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
+                           "owner:app.order_backfill_misses")
+    await _switch(pool, "rust", ORDERS)
+    result, _ = await land_orders([sales._order(70)])
+    assert result.changed_ids == [70]
+    entry = await _last_live(pool)
+    assert entry is not None and entry["answer"]["reason"] == "owner", entry
+    assert entry["answer"]["refused"].startswith("3 of the owner rows "), entry
+    chain = await _chain3(pool)
+    assert [key for key, _ in chain["owners"]] == sorted(ORDERS_OWNERS), (
+        "Python's write claims the row the worker found missing")
+    assert 70 in [row[0] for row in chain["headers"]]
+
+
+@pytest.mark.asyncio
+async def test_an_orders_batch_older_than_the_wait_is_never_the_workers(live):
+    """Kills: a worker back from a stop writing an old batch of orders over a
+    newer one."""
+    pool, _ = live
+    await _seed_orders(pool)
+    await _switch(pool, "rust", ORDERS)
+    body = json.dumps(sales._order(1, updated_at="2026-06-01T00:00:00Z", grand_total=1))
+    digest = hashlib.sha256(body.encode("utf-8")).digest()
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO meta.k2_payloads (sha256, body) VALUES ($1, $2) "
+                           "ON CONFLICT DO NOTHING", digest, body)
+        entry = await conn.fetchval(
+            "INSERT INTO meta.k2_journal (landing, payloads, live, journalled_at) "
+            "VALUES ($1, ARRAY[$2::bytea], TRUE, now() - interval '1 minute') RETURNING id",
+            ORDERS, digest)
+    before = await _chain3(pool)
+    await asyncio.sleep(6)
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT replayed_at, claimed_at FROM meta.k2_journal WHERE id = $1", entry)
+        await conn.execute("DELETE FROM meta.k2_journal WHERE id = $1", entry)
+        await conn.execute("DELETE FROM meta.k2_payloads WHERE sha256 = $1", digest)
+    assert row["replayed_at"] is None and row["claimed_at"] is None
+    assert await _chain3(pool) == before
+
+
+@pytest.mark.asyncio
+async def test_a_batch_holding_an_order_python_refuses_is_pythons_in_its_own_words(live):
+    """The step's ledger of refusals, which the repairs write into
+    `app.order_backfill_misses`, holds Python's words on both sides. Kills: a
+    worker that writes round a refused order and words the refusal itself."""
+    pool, _ = live
+    from core.store import AnalyticsStore
+    from core.sync_service import SyncService
+
+    batch = [sales._order(70), sales._order(71, source_id=None)]
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed_orders(pool)
+        await _switch(pool, switch, ORDERS)
+        service = SyncService(AnalyticsStore())
+        changed: List[int] = []
+        counted = await service._upsert_orders_with_expenses(batch, changed_ids_out=changed)
+        runs.append((counted, changed, service._last_refused, service._last_refused_ids,
+                     service._last_unparseable, await _chain3(pool)))
+    assert runs[1] == runs[0]
+    assert runs[1][3] == ((71, "source_id is NULL"),)
+    entry = await _last_live(pool)
+    assert entry is not None and entry["answer"]["reason"] == "write", entry
+    assert entry["answer"]["refused"].startswith(
+        "the batch holds 1 order(s) Python refuses (ids 71)"), entry
+
+
+@pytest.mark.asyncio
+async def test_the_order_step_reads_the_workers_answer_as_its_own(live):
+    """What every order step reads after the write — the counts, the ids
+    written, the refusals and the unparseable — is the same whoever wrote,
+    for a batch that writes headers, replaces lines, deletes and keeps
+    expenses, skips one and archives versions. Kills: an answer the step
+    reads otherwise than the writer's return."""
+    pool, _ = live
+    from core.store import AnalyticsStore
+    from core.sync_service import SyncService
+
+    batch = [sales._order(1, updated_at="2026-01-02T00:00:00Z", expenses=[sales.STORED_9001]),
+             sales._order(2, expenses=[]), sales._order(70, expenses=[sales._cost(9701, 12)]),
+             sales._order(3, updated_at="2026-01-04T00:00:00Z")]
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed_orders(pool)
+        await _switch(pool, switch, ORDERS)
+        service = SyncService(AnalyticsStore())
+        changed: List[int] = []
+        counted = await service._upsert_orders_with_expenses(batch, changed_ids_out=changed)
+        runs.append((counted, changed, service._last_refused, service._last_refused_ids,
+                     service._last_unparseable, await _chain3(pool)))
+    assert runs[1] == runs[0]
+    assert runs[1][:2] == ((4, 2), [1, 2, 70])
+    entry = await _last_live(pool)
+    assert entry is not None and "refused" not in entry["answer"], entry
+    assert entry["answer"]["expenses_deleted"] == 3, entry
+    assert [k[0] for k in runs[1][5]["kept"]] == [9002, 9003, 9004]
+
+
+@pytest.mark.asyncio
+async def test_with_captures_off_neither_side_keeps_the_deleted_expenses(live, monkeypatch):
+    """`KS_ANALYTICS_CAPTURES=off`, each side reading its own environment:
+    the expenses are deleted, nothing is kept and nothing stamped. Kills: a
+    worker that keeps the deletions whatever the switch says."""
+    pool, state = live
+    _stop(state["worker"])
+    state["worker"] = _start_worker({CAPTURES: "off"})
+    monkeypatch.setenv(CAPTURES, "off")
+    batch = [sales._order(1, expenses=[sales.STORED_9001]), sales._order(2, expenses=[])]
+    (python, by_python), (handed, by_rust), entry = await _both_orders(pool, batch)
+    assert handed == python
+    assert python[0].expenses_deleted == 3
+    assert by_rust == by_python
+    assert by_rust["kept"] == [] and DELETIONS_ROW not in by_rust["states"]
+    assert entry is not None and "refused" not in entry["answer"], entry

@@ -90,6 +90,18 @@ _SCRIPT_SELECT = {
                              STATEMENTS, re.S)
     for name in clause.split(",")}
 REVISION_TABLES = LANDING_SHADOWS | JOURNAL_TABLES | (LIVE_GRANTED - _SCRIPT_SELECT)
+# What those revisions grant the worker to write: the live orders' write
+# inserts into `app.order_versions`, whose SELECT is this file's, and the
+# grant to insert there is 0042's. This file grants writes on the state rows
+# alone.
+LIVE_WRITE_GRANTED = {
+    name.strip()
+    for grant in (*_load(LIVE_REVISION, "k2_live_revision").LIVE_GRANTS,
+                  *_load(CATALOGUE_REVISION, "k2_catalogue_live_revision").CATALOGUE_GRANTS)
+    for privileges, clause in re.findall(
+        r"GRANT\s+(.*?)\s+ON\s+(?:SEQUENCE\s+)?(.*?)\s+TO\s+ks_rust_worker", grant)
+    if re.search(r"\b(?:INSERT|UPDATE|DELETE)\b", privileges)
+    for name in clause.split(",")}
 # The landings the worker writes live, as Python names them
 # (`core.k2_executor.LIVE_LANDINGS`), and the renderings of each module's live
 # constants its live write uses. Any other rendering of a live table is a
@@ -104,6 +116,11 @@ LIVE_WRITES = {
     "stocks.rs": ("stocks", ("upsert_sql(LIVE_TABLE)", "levels_sql(LIVE_TABLE)",
                              "products_sql(offers::LIVE_TABLE)", "movements_sql(LIVE_MOVEMENTS)",
                              "floor_sql(LIVE_MOVEMENTS, LIVE_SEQUENCE)")),
+    "orders.rs": ("orders", ("stored_sql(LIVE_TABLE)", "upsert_sql(LIVE_TABLE)",
+                             "lines_delete_sql(LIVE_LINES)", "lines_insert_sql(LIVE_LINES)",
+                             "expenses::stored_sql(LIVE_EXPENSES)",
+                             "expenses::delete_sql(LIVE_EXPENSES)",
+                             "expenses::upsert_sql(LIVE_EXPENSES)")),
 }
 # A table a statement reads: after FROM or JOIN, but not the right side of
 # `IS [NOT] DISTINCT FROM`, which compares (the catalogue history's
@@ -113,6 +130,17 @@ READS = r"(?<!DISTINCT\s)\b(?:FROM|JOIN)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)"
 
 def _revision():
     return _load(REVISION, "k2_shadow_revision")
+
+
+def _module_source(module: str) -> str:
+    """A landing module's text with its submodules': `orders.rs` with
+    `orders/*.rs`, where its live write lives."""
+    path = LANDING / module
+    nested = LANDING / path.stem
+    texts = [path.read_text()]
+    if nested.is_dir():
+        texts += [p.read_text() for p in sorted(nested.rglob("*.rs"))]
+    return "\n".join(texts)
 
 
 def _granted(kind: str) -> set:
@@ -137,7 +165,10 @@ def test_insert_and_update_on_exactly_what_it_writes():
     written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)",
                              SOURCES))
     written |= LANDING_SHADOWS
-    assert _granted(r"INSERT,\s*UPDATE") == written - REVISION_TABLES == {"meta.mirror_state"}
+    assert _granted(r"INSERT,\s*UPDATE") == (
+        written - REVISION_TABLES - LIVE_WRITE_GRANTED) == {"meta.mirror_state"}
+    # The one write a revision grants on a table this file grants SELECT on.
+    assert written & _SCRIPT_SELECT & LIVE_WRITE_GRANTED == {"app.order_versions"}
 
 
 def test_k2s_shadows_and_journal_are_the_revisions():
@@ -219,7 +250,7 @@ def test_k2s_shadows_and_journal_are_the_revisions():
                           "products_sql(offers::LIVE_", "movements_sql(LIVE_",
                           "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
         for module in K2_HARNESSES:
-            if rendered_live in (LANDING / module).read_text():
+            if rendered_live in _module_source(module):
                 ported = LIVE_WRITES.get(module, ("", ()))[1]
                 assert any(rendered_live in mine for mine in ported), (module, rendered_live)
     # A live write is handed over only for a landing Python knows the worker
@@ -228,7 +259,7 @@ def test_k2s_shadows_and_journal_are_the_revisions():
 
     assert set(k2_executor.LIVE_LANDINGS) == {landing for landing, _ in LIVE_WRITES.values()}
     for module in LIVE_WRITES:
-        source = (LANDING / module).read_text()
+        source = _module_source(module)
         for table in re.findall(r'^pub const LIVE_[A-Z_]*: &str = "([a-z_]+\.[a-z_]+)";',
                                 source, re.M):
             assert table in LIVE_GRANTED, (module, table)
