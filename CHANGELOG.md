@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.386
+
+- test(k2-live): compare a refused batch's error without the row's now()
+- feat(rust): K2 step 4 — managers written live (chain 5)
+- feat(rust): K2 step 4 — the worker writes a switched landing live, expense types first
+
+
 ## 3.0.385
 
 - fix(migrations): 0041's journal is created IF NOT EXISTS
