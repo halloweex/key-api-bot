@@ -435,11 +435,16 @@ async fn k2_live_alone() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    tracing::info!("ks-worker: К2 live writes on {}", k2_live::CHANNEL);
+    let pool = settings.pool();
+    tracing::info!(
+        "ks-worker: К2 live writes, looked for every {} s",
+        k2_live::POLL.as_secs()
+    );
     tokio::select! {
-        _ = k2_live::serve(settings.options.clone(), settings.timeout) => {}
+        _ = k2_live::serve(pool.clone(), settings.timeout) => {}
         _ = shutdown() => {}
     }
+    pool.close().await;
     ExitCode::SUCCESS
 }
 
@@ -468,13 +473,15 @@ async fn run() -> ExitCode {
             k2_replay::PERIOD.as_secs()
         );
     }
-    // К2 step 4: the live writes, on their own connections. Always on: the
-    // per-landing switch in Postgres decides whether a batch is ever handed
-    // over (`executor:k2:<landing>`), and nothing is written live without it.
-    tokio::spawn(k2_live::serve(settings.options.clone(), settings.timeout));
+    // К2 step 4: the live writes, on this pool and no connection of their
+    // own (the login has four: the pool's two and the lease's one). Always
+    // on: the per-landing switch in Postgres decides whether a batch is ever
+    // handed over (`executor:k2:<landing>`), and nothing is written live
+    // without it.
+    tokio::spawn(k2_live::serve(pool.clone(), settings.timeout));
     tracing::info!(
-        "ks-worker: К2 live writes on {}, for the landings switched to rust",
-        k2_live::CHANNEL
+        "ks-worker: К2 live writes looked for every {} s, for the landings switched to rust",
+        k2_live::POLL.as_secs()
     );
     let stop = shutdown();
     tokio::pin!(stop);

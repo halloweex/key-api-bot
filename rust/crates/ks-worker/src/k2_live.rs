@@ -3,14 +3,13 @@
 //! `rust` journals its batch `live` and waits for the answer this module
 //! stamps on the row (`core.k2_executor`).
 //!
-//! One connection LISTENs on [`CHANNEL`]; on every notification, and on a
-//! sweep every [`SWEEP`] for one that was missed, the worker claims the oldest
-//! live row that is unanswered, unclaimed and younger than [`FRESH_S`] — one
-//! conditional UPDATE of `claimed_at`, the same row Python's take-back
-//! updates, so exactly one of the two wins — writes the batch live and stamps
-//! the answer on the row. The batch's own transactions are the landing's, as
-//! Python's writer has them, on the loop's second connection: the worker's
-//! login has four, and the hourly copy and the shadow's replay keep two.
+//! Every [`POLL`] the worker claims the oldest live row that is unanswered,
+//! unclaimed and younger than [`FRESH_S`] — one conditional UPDATE of
+//! `claimed_at`, the same row Python's take-back updates, so exactly one of
+//! the two wins — writes the batch live and stamps the answer on the row. The
+//! batch's own transactions are the landing's, as Python's writer has them.
+//! The loop opens no connection of its own: it takes the worker's pool, the
+//! one the hourly copy and the shadow's replay take (see [`serve`]).
 //!
 //! A row past [`FRESH_S`] is Python's again: Python takes it back at its
 //! `WAIT_S`, equal to [`FRESH_S`], and writes it itself, so a late worker never
@@ -30,17 +29,16 @@ use std::time::Duration;
 
 use ks_core::pg::within;
 use serde_json::{Value, json};
-use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
 use crate::k2_replay::{batch_text, landing_of};
 
-/// Python's `core.k2_executor.CHANNEL`.
-pub const CHANNEL: &str = "k2_live";
 /// Python's `core.k2_executor.WAIT_S`.
 pub const FRESH_S: f64 = 30.0;
-/// A notification missed while the listener reconnects is found by this.
-pub const SWEEP: Duration = Duration::from_secs(5);
+/// How often the live loop looks for a batch handed over: Python waits
+/// [`FRESH_S`] for the claim, so a look a second costs a batch at most a
+/// second of it.
+pub const POLL: Duration = Duration::from_secs(1);
 /// Python's `core.k2_executor.switch_key`, before the landing.
 pub const SWITCH_PREFIX: &str = "executor:k2:";
 /// Python's `core.k2_executor.REFUSED`: the key of an answer Python writes
@@ -319,47 +317,24 @@ async fn drain(pool: &PgPool, timeout: Duration) {
     }
 }
 
-/// The live loop's own connections — the listener's and the work's — beside
-/// the two of the hourly copy and the shadow's replay (`KS_PG_POOL_MAX` in
-/// docker-compose.yml): the worker's login has four
-/// (`deploy/rust/ks_rust_worker.sql`).
-pub const CONNECTIONS: u32 = 2;
-
-/// The live loop: listen, and take what waits on every notification and
-/// every [`SWEEP`]. Never returns; a lost listener is reconnected.
-pub async fn serve(options: PgConnectOptions, timeout: Duration) {
-    let pool = PgPoolOptions::new()
-        .max_connections(CONNECTIONS)
-        .acquire_timeout(timeout)
-        .connect_lazy_with(options);
-    let mut sweep = tokio::time::interval(SWEEP);
-    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+/// The live loop: every [`POLL`], take what waits. Never returns.
+///
+/// It runs on the worker's pool — `KS_PG_POOL_MAX` in docker-compose.yml,
+/// the pool the hourly copy and the shadow's replay take — and opens no
+/// connection of its own: the worker's login has four
+/// (`deploy/rust/ks_rust_worker.sql`), the pool's two and the lease's one,
+/// which the run loop takes for one run at a time. A batch is taken one
+/// statement or one transaction at a time, never on two connections at once,
+/// so the loop never holds one pooled connection while it waits for the
+/// other, and a run that needs both waits only for the batch's statement.
+/// With a pool of its own beside them (#444) the login was one short, and
+/// the shadow's replay could not connect.
+pub async fn serve(pool: PgPool, timeout: Duration) {
+    let mut poll = tokio::time::interval(POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        let mut listener = match PgListener::connect_with(&pool).await {
-            Ok(listener) => listener,
-            Err(e) => {
-                tracing::warn!("К2 live: cannot listen ({e}); retrying");
-                tokio::time::sleep(SWEEP).await;
-                continue;
-            }
-        };
-        if let Err(e) = listener.listen(CHANNEL).await {
-            tracing::warn!("К2 live: cannot listen on {CHANNEL} ({e}); retrying");
-            tokio::time::sleep(SWEEP).await;
-            continue;
-        }
-        loop {
-            tokio::select! {
-                note = listener.recv() => {
-                    if let Err(e) = note {
-                        tracing::warn!("К2 live: the listener dropped ({e}); reconnecting");
-                        break;
-                    }
-                    drain(&pool, timeout).await;
-                }
-                _ = sweep.tick() => drain(&pool, timeout).await,
-            }
-        }
+        poll.tick().await;
+        drain(&pool, timeout).await;
     }
 }
 
@@ -395,6 +370,6 @@ mod tests {
         assert!(required_revision().is_some_and(|r| r.starts_with("00")));
     }
 
-    // The loop fits the login's four connections beside the main pool's two.
-    const _: () = assert!(CONNECTIONS + 2 <= 4);
+    // A batch is looked for well inside Python's wait for its claim.
+    const _: () = assert!(POLL.as_secs_f64() * 10.0 <= FRESH_S);
 }

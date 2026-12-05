@@ -615,10 +615,10 @@ services:
   # every minute the journal of what web's К2 writers were handed into the
   # landing tables' `*_rust` shadows (revision 0041, `ks-worker k2-replay`),
   # and web journals and judges them (core/rust_k2_shadow.py). Whatever the
-  # variable says, it listens on `k2_live` and writes live the К2 batches a
-  # person switched to it (`executor:k2:<landing>`, revision 0042,
-  # core/k2_executor.py), on two connections of its own beside the two of
-  # KS_PG_POOL_MAX below: its login has four.
+  # variable says, it looks every second for the К2 batches a person switched
+  # to it (`executor:k2:<landing>`, revision 0042, core/k2_executor.py) and
+  # writes them live, on the pool of KS_PG_POOL_MAX below and no connection
+  # of its own: its login has four, the pool's two and the lease's one.
   #
   # Its own logins, both created by hand on the owner's yes, until then it
   # cannot sign in and its log says so: Postgres `ks_rust_worker`, SELECT on
@@ -637,7 +637,8 @@ services:
     networks: [default, ks-data]
     environment:
       KS_PG_DSN: postgresql://ks_rust_worker:${KS_RUST_WORKER_PASSWORD:-}@postgres:5432/ks
-      # A run holds one pooled connection and the lease's own.
+      # A run holds one pooled connection and the lease's own; the К2 live
+      # loop takes the pool's other one while it writes a batch.
       KS_PG_POOL_MAX: "2"
       KS_CH_URL: ${KS_CH_URL:-}
       KS_CH_USER: ks_rust_worker

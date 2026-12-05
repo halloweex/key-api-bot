@@ -291,7 +291,6 @@ async def test_a_batch_older_than_the_wait_is_never_the_workers(live):
             "INSERT INTO meta.k2_journal (landing, payloads, live, journalled_at) "
             "VALUES ($1, ARRAY[$2::bytea], TRUE, now() - interval '1 minute') RETURNING id",
             LANDING, digest)
-        await conn.execute(f"SELECT pg_notify('k2_live', '{entry}')")
     await asyncio.sleep(6)
     async with pool.acquire() as conn:
         row = await conn.fetchrow(

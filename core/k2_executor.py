@@ -12,15 +12,16 @@ as before step 4, and the way back: live, with nothing deployed or restarted.
 THE HAND-OVER
 
 1. The batch goes into `meta.k2_journal` the way the shadow's do (revision
-   0041), marked `live`, with `NOTIFY k2_live` in the same transaction.
-2. The worker claims the row — `claimed_at`, one conditional UPDATE, while
+   0041), marked `live`.
+2. The worker, which looks for one every second (`k2_live::POLL`), claims
+   the row — `claimed_at`, one conditional UPDATE, while
    the row is unanswered, unclaimed and younger than `WAIT_S` — writes the
    batch live with every side effect Python's writer has, and stamps its
    answer on the row.
 3. Python reads the row every `POLL_S` for `WAIT_S`.
 
 A batch is claimed once and in the order Python handed it: the worker's live
-loop is one connection claiming the oldest fresh row first.
+loop is one task claiming the oldest fresh row first.
 
 THE FALLBACK
 
@@ -51,7 +52,6 @@ from core import job_lease, k2_journal
 
 logger = logging.getLogger(__name__)
 
-CHANNEL = "k2_live"
 STATE = "rust_k2.live"
 
 # The worker takes a live row only while it is younger than WAIT_S (the
@@ -86,7 +86,6 @@ def switch_key(landing: str) -> str:
 _APPEND = (f"INSERT INTO {k2_journal.JOURNAL} "
            "(landing, force_update, skip_products, payloads, live) "
            "VALUES ($1, $2, $3, $4::bytea[], TRUE) RETURNING id")
-_NOTIFY = f"SELECT pg_notify('{CHANNEL}', $1::text)"
 _READ = (f"SELECT replayed_at IS NOT NULL AS answered, answer "
          f"FROM {k2_journal.JOURNAL} WHERE id = $1")
 _TAKE_BACK = (f"UPDATE {k2_journal.JOURNAL} SET replayed_at = now(), "
@@ -146,7 +145,6 @@ async def _journal(conn: Any, landing: str, payloads: Sequence[Any], *,
             await conn.executemany(k2_journal._STORE, new)
         entry = int(await conn.fetchval(_APPEND, landing, force_update, skip_products,
                                         hashes))
-        await conn.execute(_NOTIFY, str(entry))
     return entry
 
 

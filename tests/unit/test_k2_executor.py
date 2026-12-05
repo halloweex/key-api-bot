@@ -109,11 +109,10 @@ def test_a_landing_not_switched_is_written_by_python_and_nothing_is_journalled()
         assert conn.sent == [job_lease.READ_SWITCH_SQL]
 
 
-def test_the_workers_answer_is_returned_and_its_row_announced():
+def test_the_workers_answer_is_returned():
     conn = _Conn("rust", {"orders": 1})
     assert _hand_over(conn) == {"orders": 1}
     assert k2_executor._APPEND in conn.sent
-    assert k2_executor._NOTIFY in conn.sent
     assert k2_executor._OK in conn.sent
     assert k2_executor._TAKE_BACK not in conn.sent
 
@@ -164,7 +163,6 @@ def test_a_batch_that_cannot_be_journalled_is_written_by_python():
     conn = _Conn("rust", append=OSError("disk"))
     assert _hand_over(conn) is None
     assert k2_executor._FELL_BACK in conn.sent
-    assert k2_executor._NOTIFY not in conn.sent
 
 
 def test_a_switch_that_cannot_be_read_leaves_the_write_to_python():
@@ -192,9 +190,12 @@ def _rust_const(name: str) -> str:
 
 def test_python_and_the_worker_agree_on_the_protocol():
     """Kills: a worker that takes a row Python has already taken back (its
-    freshness longer than Python's wait), or one that listens elsewhere."""
+    freshness longer than Python's wait), or one that looks for a batch so
+    seldom that Python takes most of them back first."""
     assert float(_rust_const("FRESH_S")) == 30.0
-    assert _rust_const("CHANNEL") == f'"{k2_executor.CHANNEL}"'
+    poll = re.fullmatch(r"Duration::from_secs\((\d+)\)", _rust_const("POLL"))
+    assert poll, _rust_const("POLL")
+    assert int(poll.group(1)) * 10 <= 30.0
     assert _rust_const("REFUSED") == f'"{k2_executor.REFUSED}"'
     assert _rust_const("SWITCH_PREFIX") == f'"{job_lease.SWITCH_PREFIX}k2:"'
 
