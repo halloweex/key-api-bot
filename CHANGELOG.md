@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.387
+
+- fix(ads): a throttled answer's usage paces nothing after the retry
+- docs: the Meta ad spend import (revision 0041)
+- rust: the access contract names /api/marketing/ad-spend at 0041
+- feat(ads): the import in /api/health, and the canary's meta_ads_sync_failing
+- feat(ads): GET /api/marketing/ad-spend, the cost of a new customer
+- feat(ads): import Meta's daily ad spend, with the NBU's rates (revision 0041)
+
+
 ## 3.0.386
 
 - test(k2-live): compare a refused batch's error without the row's now()
