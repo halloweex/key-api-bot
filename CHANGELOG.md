@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.390
+
+- test(k2-live): compare the stock levels' NaN price by its text
+- feat(rust): K2 step 4 — the inventory chain written live (chain 1)
+
+
 ## 3.0.389
 
 - feat(rust): K2 step 4 — the catalogue written live (chain 6)
