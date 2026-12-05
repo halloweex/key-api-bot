@@ -2315,7 +2315,7 @@ to a Rust worker on its own, and no job runs in two processes at once.
   of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
   refuses a landing the worker does not write live yet
   (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
-  `products` so far). A switched
+  `products`, `offers`, `stocks` so far). A switched
   writer journals its batch `live` and waits up to 30 s; the worker's live
   loop (`k2_live.rs`, in `run`) looks every second and claims the oldest live
   batch younger than 30 s
@@ -2330,6 +2330,18 @@ to a Rust worker on its own, and no job runs in two processes at once.
   `app.catalogue_versions`, as Python does and by the same
   `KS_ANALYTICS_CAPTURES` (`catalogue_versions.rs`), and a history that
   fails is stamped on its row and said at ERROR, never refusing the batch.
+  The inventory chain's two (`landing/offers.rs`, `landing/stocks.rs`)
+  check all six of its owner rows, as each of Python's two writes claims
+  all six, and a stocks write names its movements from the live allocator,
+  `app.stock_movements_id_seq`, after Python's floor puts it above every
+  stored id: one writer of `app.stock_movements` at a time, and the
+  landing's switch says which. Revision 0042's grants cover both; nothing
+  is added. Switch `stocks` before `offers`, or both in one sitting: the
+  stocks shadow reads the offers' shadow for each movement's product, a
+  switched landing's shadow is fed no longer, and with `offers` alone
+  switched an offer new since would show at night as
+  `rust_k2_movements_differ`, a difference of the shadow and not of the
+  live tables.
   Python writes the batch
   itself when the worker refuses it (`answer.reason`: `write`, `owner`,
   `payloads` — named; `switch`, `revision`, `unported` — the protocol), or

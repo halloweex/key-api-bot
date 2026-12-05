@@ -8,7 +8,10 @@ Python modules that own them, into `rust/contract/offers.json`:
   `synced_at`);
 * every statement `core.pg_inventory_write.upsert_offers` sends in its
   transaction, in order: the upsert and the `synced_at` stamp, which the port
-  sends into its shadow, and the owner-row claim it leaves to the switch;
+  sends into its shadow and, switched, into the live table, and the owner-row
+  claim, which the live write checks instead;
+* the tables whose owner rows that claim writes, in their order
+  (`core.pg_inventory_write.CHAIN_TABLES`);
 * what `core.landing_rows.offer_row` makes of every payload below, and the
   column `core.pg_inventory_write.offer_refusal` refuses the row on, if any.
 
@@ -133,6 +136,7 @@ def _transaction() -> List[str]:
 
 def render() -> str:
     from core.landing_rows import OFFER_COLUMNS
+    from core.pg_inventory_write import CHAIN_TABLES
 
     transaction = _transaction()
     upserts = [sql for sql in transaction if sql.startswith("INSERT INTO bronze.offers ")]
@@ -146,6 +150,7 @@ def render() -> str:
         "upsert_sql": upserts[0],
         "synced_sql": stamps[0],
         "transaction": transaction,
+        "chain_tables": list(CHAIN_TABLES),
         "parse_cases": [{"label": label, "payload": payload, "python": _judged(payload)}
                         for label, payload in CASES],
     }

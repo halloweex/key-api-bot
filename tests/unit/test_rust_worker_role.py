@@ -100,6 +100,10 @@ LIVE_WRITES = {
                                  "baseline_sql(LIVE_TABLE, LIVE_CLASSIFICATIONS)")),
     "categories.rs": ("categories", ("upsert_sql(LIVE_TABLE)",)),
     "products.rs": ("products", ("upsert_sql(LIVE_TABLE)",)),
+    "offers.rs": ("offers", ("upsert_sql(LIVE_TABLE)", "synced_sql(LIVE_TABLE)")),
+    "stocks.rs": ("stocks", ("upsert_sql(LIVE_TABLE)", "levels_sql(LIVE_TABLE)",
+                             "products_sql(offers::LIVE_TABLE)", "movements_sql(LIVE_MOVEMENTS)",
+                             "floor_sql(LIVE_MOVEMENTS, LIVE_SEQUENCE)")),
 }
 # A table a statement reads: after FROM or JOIN, but not the right side of
 # `IS [NOT] DISTINCT FROM`, which compares (the catalogue history's
@@ -204,13 +208,16 @@ def test_k2s_shadows_and_journal_are_the_revisions():
                      "movements_sql(SHADOW_MOVEMENTS)",
                      "floor_sql(SHADOW_MOVEMENTS, MOVEMENT_SEQUENCE)"):
         assert f"LazyLock::new(|| {rendered})" in stocks, rendered
+    offers = (LANDING / "offers.rs").read_text()
+    assert "LazyLock::new(|| synced_sql(SHADOW_TABLE))" in offers
     for rendered_live in ("upsert_sql(LIVE_TABLE)", "baseline_sql(LIVE_TABLE",
                           "delete_contacts_sql(LIVE", "insert_contact_sql(LIVE",
                           "stored_sql(LIVE_TABLE)", "lines_delete_sql(LIVE_LINES)",
                           "lines_insert_sql(LIVE_LINES)", "stored_sql(LIVE_EXPENSES)",
                           "delete_sql(LIVE_EXPENSES)", "upsert_sql(LIVE_EXPENSES)",
-                          "levels_sql(LIVE_", "products_sql(offers::LIVE_",
-                          "movements_sql(LIVE_", "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
+                          "synced_sql(LIVE_", "levels_sql(LIVE_",
+                          "products_sql(offers::LIVE_", "movements_sql(LIVE_",
+                          "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
         for module in K2_HARNESSES:
             if rendered_live in (LANDING / module).read_text():
                 ported = LIVE_WRITES.get(module, ("", ()))[1]
