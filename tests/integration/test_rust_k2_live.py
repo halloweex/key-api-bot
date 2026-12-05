@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -129,6 +130,18 @@ async def _last_live(pool) -> Optional[Dict[str, Any]]:
             "answer": json.loads(answer) if isinstance(answer, str) else answer}
 
 
+_NOW = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?[+-]\d{2}(?::?\d{2})?")
+
+
+def _answered(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The writer's result with the moment a refused row would have been
+    written taken out: Postgres quotes the failing row, `now()` included,
+    and the two runs are two transactions."""
+    if isinstance(result.get("error"), str):
+        return {**result, "error": _NOW.sub("<now>", result["error"])}
+    return result
+
+
 async def _forget_live(pool) -> None:
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM meta.k2_journal WHERE live")
@@ -198,7 +211,8 @@ async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, l
     rust_marks = (await _signal(pool) or 0) - (before or 0)
     entry = await _last_live(pool)
 
-    assert handed == python, f"{label}: the writer answered otherwise through the worker"
+    assert _answered(handed) == _answered(python), (
+        f"{label}: the writer answered otherwise through the worker")
     assert by_rust == by_python, f"{label}: the live tables differ"
     assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
     if text == "[]":
