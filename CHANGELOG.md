@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.389
+
+- feat(rust): K2 step 4 — the catalogue written live (chain 6)
+
+
 ## 3.0.388
 
 - fix(rust): K2's live loop takes the worker's pool — #444 left the login one connection short
