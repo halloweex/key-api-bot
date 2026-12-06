@@ -78,10 +78,9 @@ class TestOnlyTheTrendIsSwitched:
     def test_routes_conf_names_the_trend_alone(self):
         """The one promise the rest depends on: as merged, this file routes
         the trend's exact location and nothing else, so every other request
-        still goes to web through nginx.conf. A second route is a second yes."""
-        assert _directives(ROUTES) == (
-            "location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }"
-        ), _directives(ROUTES)
+        still goes to web through nginx.conf. A second route is a second yes.
+        Its filters are switched on (the owner's yes of 2026-12-06)."""
+        assert _directives(ROUTES) == SWITCHED_TREND_LINE, _directives(ROUTES)
 
     def test_the_line_it_documents_is_the_one_proxy_conf_serves(self):
         """The commented example is what an operator copies when switching."""
@@ -113,11 +112,16 @@ class TestTheTrendFiltersSwitch:
     def test_server_conf_leaves_it_empty(self):
         assert 'set $rust_trend_filters "";' in _directives(SERVER)
 
-    def test_as_merged_routes_conf_does_not_switch_it(self):
-        assert "rust_trend_filters" not in _directives(ROUTES)
+    def test_routes_conf_switches_them_on_the_trend_alone(self):
+        """The owner's yes of 2026-12-06, after three clean evenings of their
+        shadow: the trend's line sets the variable, and no other line does."""
+        directives = _directives(ROUTES).splitlines()
+        assert SWITCHED_TREND_LINE in directives
+        assert sum("rust_trend_filters" in line for line in directives) == 1
 
-    def test_routes_conf_documents_the_switched_line(self):
-        assert SWITCHED_TREND_LINE in ROUTES
+    def test_routes_conf_documents_the_way_back(self):
+        assert TREND_LINE in ROUTES
+        assert TREND_LINE not in _directives(ROUTES).splitlines()
         assert SWITCHED_TREND_LINE.replace("set $rust_trend_filters serve; ", "") == TREND_LINE
 
     def test_the_pilot_reads_the_header_nginx_sends_and_the_value_it_sets(self):

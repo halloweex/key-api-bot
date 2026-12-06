@@ -6,9 +6,9 @@ the rate limit in front of every route — and one endpoint behind it,
 the same Postgres. It exists to measure what a port costs and what it buys.
 **It answers one route.** `docker-compose.yml` runs it (service `rust-api`,
 profile `rust`), and nginx sends it what `nginx/rust/routes.conf` names:
-`GET /api/revenue/trend` alone, since the owner's yes of 2026-12-02, and of
-that route only what reads Gold until the header's filters are switched too —
-see "Switching a route" below. It checks sessions as the app does, and it is
+`GET /api/revenue/trend` alone, since the owner's yes of 2026-12-02, and its
+header's filters since the owner's yes of 2026-12-06 — see "Switching a
+route" below. It checks sessions as the app does, and it is
 still a pilot nobody has reviewed for exposure; it listens on
 `127.0.0.1:8090` unless `KS_PILOT_LISTEN` says otherwise.
 
@@ -73,8 +73,9 @@ the filter bar's tree, `_CATEGORY_TREE_SQL`) or a brand (`brand_where`, the
 "Unknown" bucket included) reads the order lines and answers `goods_value`; a
 promocode or source 3 reads whole orders. A filtered answer carries no
 forecast, as Python's does not. **It answers a filter only for a request
-carrying `X-Pilot-Filters: serve`**, which nginx sends once the filters are
-switched (below) and the shadow sends to compare them
+carrying `X-Pilot-Filters: serve`**, which nginx sends on the trend's route
+since the filters were switched (2026-12-06, below) and the shadow sends to
+compare them
 (`core/rust_trend_shadow.py`). Without it every filtered request is a 501 by
 its branch — `line_level_filter`, `promocode_filter`,
 `source_without_gold_channel` — and Python answers it, as before. 503 when a
@@ -200,8 +201,8 @@ Everything a route needs to move is already in place and routes nothing:
   One line per route switches it —
   `location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }` —
   and deleting the line takes it back.
-- **The trend's filters**, a switch of their own, on their own yes after a
-  clean shadow of them: the trend's line becomes
+- **The trend's filters**, a switch of their own, switched on the owner's yes
+  of 2026-12-06 after three clean evenings of their shadow: the trend's line is
   `location = /api/revenue/trend { set $rust_trend_filters serve; include /etc/nginx/rust/proxy.conf; }`,
   and nginx sends the pilot `X-Pilot-Filters: serve` on that route alone.
   `server.conf` sets the variable empty for every other request, and
