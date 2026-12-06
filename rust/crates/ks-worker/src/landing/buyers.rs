@@ -6,8 +6,8 @@
 //! parses it, judged as `core.pg_buyers_write._refusal` judges it, and
 //! written as `upsert_buyers` writes it: into the two shadows beside the
 //! live tables, [`SHADOW_TABLE`] and [`SHADOW_CONTACTS`]. The live tables
-//! stay Python's. Nothing here writes them, and only the contract test
-//! names them.
+//! are written only by [`live`], and only for a batch Python hands over once
+//! a person has switched the landing to Rust.
 //!
 //! A BATCH IS THE STEP'S
 //!
@@ -95,21 +95,18 @@
 //! Python writes them. Nothing written at all and such a buyer skipped is a
 //! refusal here, where Python writes it.
 //!
-//! LEFT TO THE SWITCH
+//! THE LIVE WRITE
 //!
-//! Python's transaction also claims the three tables' owner rows, sets its
-//! statement timeout, raises the derivation signal, and writes each buyer's
-//! gender verdict beside the name it was decided from
-//! (`core.gender.classify`, a component of its own; `app.buyer_gender`).
-//! All of them belong to the live write and stay out of the shadows'. The
-//! contract test names each, so a statement Python adds to that transaction
-//! fails it. At the switch the verdicts need a decision of their own: the
-//! classifier ported, or the batch's verdicts marked stale for the hourly
-//! derivation as Python itself does when it cannot write them. So do the
-//! write's clocks, which hold the step's heavy-job lock and no shadow: the
-//! 10 s wait for a connection (`ACQUIRE_TIMEOUT_S`) and the 120 s deadline
-//! on the write phase (`WRITE_DEADLINE_S`), past which Python raises between
-//! portions. Each statement here is bounded by `KS_PG_TIMEOUT`.
+//! Python's transaction also sets its statement timeout, claims the three
+//! tables' owner rows, raises the derivation signal, and writes each buyer's
+//! gender verdict beside the name it was decided from (`app.buyer_gender`).
+//! None of them belongs to the shadows'. They are the live write's
+//! ([`live`], К2 step 4): the verdicts decided by the classifier's Rust copy
+//! ([`crate::gender`], the owner's decision of 2026-12-05), and the write's
+//! two clocks, which hold the step's heavy-job lock — the 10 s wait for a
+//! connection and the 120 s deadline on the write phase. The contract test
+//! holds each statement to Python's, so a statement Python adds to that
+//! transaction fails it. Each statement here is bounded by `KS_PG_TIMEOUT`.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -123,12 +120,14 @@ use ks_core::pg::{PgError, within};
 use ks_core::watermark;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Map, Number, Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use super::{got, truthy};
 use crate::py::{self, FloatText, PyDateTime};
 
-/// The live tables, Python's (chain 4). Named for the contract test alone.
+pub mod live;
+
+/// The live tables, Python's (chain 4), which [`live`] writes once switched.
 pub const LIVE_TABLE: &str = "bronze.buyers";
 pub const LIVE_CONTACTS: &str = "bronze.buyer_contacts";
 /// The shadows: the live names with `_rust`, as the other К2 shadows are.
@@ -737,27 +736,54 @@ pub fn bind(index: usize, parsed: &Parsed) -> Result<BuyerRow, Refusal> {
     })
 }
 
-/// The batch as the step handles it (the module's docs).
+/// The batch as the step handles it (the module's docs), the shadow's rule
+/// on a batch that writes no buyer included: [`plan`], then nothing sent
+/// and a buyer skipped is [`Refused::EveryBuyer`], `BuyersRefused`.
 pub fn batch(payloads: &[Value]) -> Result<Batch, Refused> {
+    let planned = plan(payloads).map_err(Refused::Batch)?;
+    let sends_one = planned.portions.iter().flatten().any(|c| c.row().is_some());
+    if sends_one || (planned.portions.is_empty() && planned.skipped.is_empty()) {
+        return Ok(planned);
+    }
+    let mut skipped = planned.skipped;
+    skipped.extend(
+        planned
+            .portions
+            .into_iter()
+            .flatten()
+            .filter_map(|carried| match carried {
+                Carried::Unsent(refusal) => Some(refusal),
+                Carried::Row(_) => None,
+            }),
+    );
+    Err(Refused::EveryBuyer(skipped))
+}
+
+/// The batch as the step handles it, up to what each of Python's portions
+/// carries, or the payload that stops it: the step's reading of KeyCRM's
+/// answers, the parse, `_refusal`, one row per id, and the portions in id
+/// order. A batch that sends no buyer is planned too — the live write
+/// answers it as `upsert_buyers` returns it ([`live`]).
+pub fn plan(payloads: &[Value]) -> Result<Batch, Refusal> {
     let mut buyers = Vec::new();
     for (index, payload) in payloads.iter().enumerate() {
         // `fetch_buyers_by_ids`: `if result and isinstance(result, dict)`.
         if let Value::Object(fields) = payload
             && !fields.is_empty()
         {
-            buyers.push((index, from_api(index, fields).map_err(Refused::Batch)?));
+            buyers.push((index, from_api(index, fields)?));
         }
     }
     let ids: Vec<(usize, &Value)> = buyers
         .iter()
         .map(|(index, buyer)| (*index, &buyer.id))
         .collect();
-    sortable(&ids).map_err(Refused::Batch)?;
+    sortable(&ids)?;
     // `sorted(buyers, key=lambda b: b.id)`, stable.
     buyers.sort_by(|(_, a), (_, b)| python_order(&a.id, &b.id));
     let mut parsed = Vec::with_capacity(buyers.len());
     for (index, buyer) in &buyers {
-        parsed.push((*index, parse(*index, buyer).map_err(Refused::Batch)?));
+        parsed.push((*index, parse(*index, buyer)?));
     }
     let unreadable_birthdays = parsed
         .iter()
@@ -794,15 +820,6 @@ pub fn batch(payloads: &[Value]) -> Result<Batch, Refused> {
             }
             Err(refusal) => skipped.push(refusal),
         }
-    }
-    if kept.iter().all(|(_, carried)| carried.row().is_none())
-        && !(kept.is_empty() && skipped.is_empty())
-    {
-        skipped.extend(kept.into_iter().filter_map(|(_, carried)| match carried {
-            Carried::Unsent(refusal) => Some(refusal),
-            Carried::Row(_) => None,
-        }));
-        return Err(Refused::EveryBuyer(skipped));
     }
     let portions = kept
         .chunks(WRITE_PORTION)
@@ -966,10 +983,38 @@ async fn write_portion(
     rows: &[&BuyerRow],
 ) -> Result<(), PgError> {
     let mut tx = within(timeout, pool.begin()).await?;
+    let shadows = Statements {
+        upsert: SHADOW_UPSERT.as_str(),
+        delete_contacts: SHADOW_DELETE_CONTACTS.as_str(),
+        insert_contact: SHADOW_INSERT_CONTACT.as_str(),
+    };
+    write_rows(&mut tx, timeout, shadows, rows).await?;
+    within(timeout, tx.commit()).await?;
+    Ok(())
+}
+
+/// The three statements a portion's rows are written by, rendered for one
+/// pair of tables: the shadows here, the live tables in [`live`].
+#[derive(Clone, Copy, Debug)]
+struct Statements {
+    upsert: &'static str,
+    delete_contacts: &'static str,
+    insert_contact: &'static str,
+}
+
+/// `_write_buyer_rows`' rows, on the caller's transaction: the buyers
+/// upserted in the portion's id order, then each one's contacts deleted and
+/// written again.
+async fn write_rows(
+    conn: &mut PgConnection,
+    timeout: Duration,
+    statements: Statements,
+    rows: &[&BuyerRow],
+) -> Result<(), PgError> {
     for row in rows {
         within(
             timeout,
-            sqlx::query(SHADOW_UPSERT.as_str())
+            sqlx::query(statements.upsert)
                 .bind(row.id)
                 .bind(&row.full_name)
                 .bind(row.birthday)
@@ -987,32 +1032,31 @@ async fn write_portion(
                 .bind(row.loyalty_amount_sent())
                 .bind(row.created_at)
                 .bind(row.updated_at)
-                .execute(&mut *tx),
+                .execute(&mut *conn),
         )
         .await?;
     }
     for row in rows {
         within(
             timeout,
-            sqlx::query(SHADOW_DELETE_CONTACTS.as_str())
+            sqlx::query(statements.delete_contacts)
                 .bind(row.id)
-                .execute(&mut *tx),
+                .execute(&mut *conn),
         )
         .await?;
         for contact in &row.contacts {
             within(
                 timeout,
-                sqlx::query(SHADOW_INSERT_CONTACT.as_str())
+                sqlx::query(statements.insert_contact)
                     .bind(row.id)
                     .bind(contact.contact_type)
                     .bind(&contact.value)
                     .bind(contact.is_primary)
-                    .execute(&mut *tx),
+                    .execute(&mut *conn),
             )
             .await?;
         }
     }
-    within(timeout, tx.commit()).await?;
     Ok(())
 }
 

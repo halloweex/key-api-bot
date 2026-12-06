@@ -36,6 +36,8 @@
  ],
  "unknown_name": "Unknown",
  "write_portion": 500,
+ "acquire_timeout_s": 10,
+ "write_deadline_s": 120.0,
  "numeric_columns": {
   "loyalty_discount": [
    5,
@@ -62,6 +64,22 @@
   "\n    UPDATE meta.derivation_signal\n       SET requested = requested + 1, requested_at = now()\n     WHERE layer = $1\n",
   "SELECT set_config('lock_timeout', $1, true)",
   "\n        INSERT INTO app.buyer_gender AS g\n            (buyer_id, gender, method, confidence, decided_from,\n             rules_version, decided_at)\n        SELECT v.buyer_id, v.gender, v.method, v.confidence, v.decided_from,\n               $7, $8\n        FROM unnest($1::int[], $2::text[], $3::text[], $4::text[],\n                    $5::text[], $6::text[])\n             AS v(buyer_id, name, gender, method, confidence, decided_from)\n        JOIN bronze.buyers b\n          ON b.id = v.buyer_id AND b.full_name IS NOT DISTINCT FROM v.name\n        ORDER BY v.buyer_id\n        ON CONFLICT (buyer_id) DO UPDATE SET\n            gender        = EXCLUDED.gender,\n            method        = EXCLUDED.method,\n            confidence    = EXCLUDED.confidence,\n            decided_from  = EXCLUDED.decided_from,\n            rules_version = EXCLUDED.rules_version,\n            decided_at    = EXCLUDED.decided_at\n        WHERE NOT g.override_by_human\n          AND (g.gender, g.method, g.confidence, g.decided_from, g.rules_version)\n              IS DISTINCT FROM\n              (EXCLUDED.gender, EXCLUDED.method, EXCLUDED.confidence,\n               EXCLUDED.decided_from, EXCLUDED.rules_version)\n        "
+ ],
+ "stale_verdicts_sql": "\nUPDATE app.buyer_gender SET rules_version = 0\nWHERE buyer_id = ANY($1::int[]) AND NOT override_by_human\n",
+ "stale_transaction": [
+  "SET LOCAL statement_timeout = '30s'",
+  "<chain_latch.claim>",
+  "\nINSERT INTO bronze.buyers (id, full_name, birthday, note, phone, email, manager_id, company_id, company_name, city, region, loyalty_program_name, loyalty_level_name, loyalty_discount, loyalty_amount, created_at, updated_at)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)\nON CONFLICT (id) DO UPDATE SET\n    full_name = EXCLUDED.full_name, birthday = EXCLUDED.birthday, note = EXCLUDED.note, phone = EXCLUDED.phone, email = EXCLUDED.email, manager_id = EXCLUDED.manager_id, company_id = EXCLUDED.company_id, company_name = EXCLUDED.company_name, city = EXCLUDED.city, region = EXCLUDED.region, loyalty_program_name = EXCLUDED.loyalty_program_name, loyalty_level_name = EXCLUDED.loyalty_level_name, loyalty_discount = EXCLUDED.loyalty_discount, loyalty_amount = EXCLUDED.loyalty_amount, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at,\n    mirrored_at = now()\n",
+  "DELETE FROM bronze.buyer_contacts WHERE buyer_id = $1",
+  "\nINSERT INTO bronze.buyer_contacts (buyer_id, contact_type, value, is_primary)\nVALUES ($1, $2, $3, $4)\n",
+  "\nINSERT INTO bronze.buyer_contacts (buyer_id, contact_type, value, is_primary)\nVALUES ($1, $2, $3, $4)\n",
+  "\nINSERT INTO bronze.buyer_contacts (buyer_id, contact_type, value, is_primary)\nVALUES ($1, $2, $3, $4)\n",
+  "SELECT current_setting('lock_timeout')",
+  "SELECT set_config('lock_timeout', $1, true)",
+  "\n    UPDATE meta.derivation_signal\n       SET requested = requested + 1, requested_at = now()\n     WHERE layer = $1\n",
+  "SELECT set_config('lock_timeout', $1, true)",
+  "\n        INSERT INTO app.buyer_gender AS g\n            (buyer_id, gender, method, confidence, decided_from,\n             rules_version, decided_at)\n        SELECT v.buyer_id, v.gender, v.method, v.confidence, v.decided_from,\n               $7, $8\n        FROM unnest($1::int[], $2::text[], $3::text[], $4::text[],\n                    $5::text[], $6::text[])\n             AS v(buyer_id, name, gender, method, confidence, decided_from)\n        JOIN bronze.buyers b\n          ON b.id = v.buyer_id AND b.full_name IS NOT DISTINCT FROM v.name\n        ORDER BY v.buyer_id\n        ON CONFLICT (buyer_id) DO UPDATE SET\n            gender        = EXCLUDED.gender,\n            method        = EXCLUDED.method,\n            confidence    = EXCLUDED.confidence,\n            decided_from  = EXCLUDED.decided_from,\n            rules_version = EXCLUDED.rules_version,\n            decided_at    = EXCLUDED.decided_at\n        WHERE NOT g.override_by_human\n          AND (g.gender, g.method, g.confidence, g.decided_from, g.rules_version)\n              IS DISTINCT FROM\n              (EXCLUDED.gender, EXCLUDED.method, EXCLUDED.confidence,\n               EXCLUDED.decided_from, EXCLUDED.rules_version)\n        ",
+  "\nUPDATE app.buyer_gender SET rules_version = 0\nWHERE buyer_id = ANY($1::int[]) AND NOT override_by_human\n"
  ],
  "fromisoformat_cases": [
   {

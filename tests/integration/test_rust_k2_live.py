@@ -37,6 +37,21 @@ the worker writes is one transaction, and one Python writes order by order is
 the same transactions on both sides. The worker writes every batch Python
 writes with no order refused; a batch holding one, a value Postgres refuses, a
 gap and a batch Python's write raises on are Python's.
+
+Chain 4 is compared whole, through the buyers step itself
+(`SyncService.sync_missing_buyers`, KeyCRM's answers the file's), with every
+batch of the buyers' harness: the buyers and their contacts with the rows each
+batch stamped, named by rank — a portion, or one buyer written again, is a
+transaction on both sides — the verdicts in `app.buyer_gender`, the owner rows,
+the state rows, the derivation's signal, the ids skipped, and the step's count,
+record and watermark. The verdicts are seeded as earlier syncs left them: one
+decided from a name its buyer no longer holds, a human's, one of older rules
+and one equal to what the rules decide. The worker decides its verdicts with
+the classifier's Rust copy and stamps them with its own clock, once a batch, as
+Python does with its own: that instant is the one thing the two sides may
+differ in, and each must be one. Postgres refusing a value of a portion, and
+refusing the verdicts — marked stale on both sides — are made to happen by a
+trigger.
 """
 from __future__ import annotations
 
@@ -57,6 +72,7 @@ import pytest
 import pytest_asyncio
 
 from tests import migration_replay as replay
+from tests.integration import test_rust_k2_buyers as customers
 from tests.integration import test_rust_k2_categories as tree
 from tests.integration import test_rust_k2_expense_types as dictionary
 from tests.integration import test_rust_k2_managers as staff
@@ -112,6 +128,17 @@ DELETIONS_ROW = "capture.app.expense_deletions"
 SIGNAL_ROW = "meta.derivation_signal"
 ORDER_STATES = (sales.LIVE, sales.LIVE_LINES, sales.LIVE_EXPENSES, DELETIONS_ROW, SIGNAL_ROW)
 ORDERS_SEEDED_AT = datetime(2001, 1, 1, tzinfo=timezone.utc)
+
+# Chain 4: its one landing, its three owner rows, the verdicts' table, and the
+# state rows nothing of it may stamp but a dropped mark: the two tables' rows
+# are the mirror's, never the chain's.
+BUYERS = "buyers"
+BUYERS_OWNERS = tuple(customers.OWNERS)
+VERDICTS = customers.VERDICTS
+BUYER_STATES = (customers.LIVE, customers.LIVE_CONTACTS, SIGNAL_ROW)
+VERDICTS_SEEDED_AT = datetime(2001, 1, 1, tzinfo=timezone.utc)
+# What a test makes Postgres refuse with: one function, a trigger per table.
+REFUSING = "app.k2_live_test_refuses"
 
 
 @dataclass(frozen=True)
@@ -386,7 +413,8 @@ async def live(monkeypatch):
         # The harnesses' seeds lay their rows into the shadows too.
         for harness in CHAIN6:
             await conn.execute(harness.SHADOW_DDL)
-        for ddl in (variants.SHADOW_DDL, *stockroom.SHADOW_DDL, *sales.SHADOW_DDL):
+        for ddl in (variants.SHADOW_DDL, *stockroom.SHADOW_DDL, *sales.SHADOW_DDL,
+                    *customers.SHADOW_DDL):
             await conn.execute(ddl)
         if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
             # The orders' harness's grants carry the bronze schema's USAGE.
@@ -395,9 +423,10 @@ async def live(monkeypatch):
     from core import k2_executor
 
     monkeypatch.setattr(k2_executor, "LIVE_LANDINGS",
-                        tuple(c.landing for c in CASES) + (ORDERS,))
+                        tuple(c.landing for c in CASES) + (ORDERS, BUYERS))
     monkeypatch.setattr(k2_executor, "_down_until", 0.0)
     await _forget_live(pool)
+    await _forget_refusals(pool)
     worker = _start_worker()
     state = {"worker": worker}
     try:
@@ -406,16 +435,21 @@ async def live(monkeypatch):
             yield pool, state
     finally:
         err = _stop(state["worker"])
+        # Before any clean: a refusing trigger left behind would refuse it.
+        await _forget_refusals(pool)
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
                                [k2_executor.switch_key(c.landing) for c in CASES]
-                               + [k2_executor.switch_key(ORDERS)])
+                               + [k2_executor.switch_key(ORDERS),
+                                  k2_executor.switch_key(BUYERS)])
             await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = $1",
                                k2_executor.STATE)
             await conn.execute(f"DELETE FROM {DELETIONS}")
             await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
                                [DELETIONS_ROW, SIGNAL_ROW])
         await _forget_live(pool)
+        # The buyers' clean takes the verdicts and the chain's owner rows too.
+        await customers._clean(pool)
         # The orders' clean takes the archive and the chain's owner rows too.
         await sales._clean(pool)
         await dictionary._clean(pool)
@@ -1220,3 +1254,331 @@ async def test_with_captures_off_neither_side_keeps_the_deleted_expenses(live, m
     assert by_rust == by_python
     assert by_rust["kept"] == [] and DELETIONS_ROW not in by_rust["states"]
     assert entry is not None and "refused" not in entry["answer"], entry
+
+
+# ─── Chain 4: the buyers, their contacts, their verdicts and the mark ────────
+
+
+async def _seed_buyers(pool, *, owned: bool = True) -> None:
+    """Chain 4 as earlier syncs left it: the buyers' harness's seed — 900,
+    which no batch here serves, and 1003, which the production shape serves
+    again under another name — the chain's owner rows, and verdicts: 900's,
+    1003's decided from a name it no longer holds, a human's for 1000, one of
+    older rules for 1001 and one equal to what the rules decide for 1002, the
+    buyers the production shape serves first. No state row of the two tables'
+    or of the signal's."""
+    from core.gender import RULES_VERSION, classify
+
+    await customers._seed(pool)
+    verdicts = [
+        (900, *classify(customers.SEEDED[0][1]), RULES_VERSION, False),
+        (1003, *classify("Олена Петренко"), RULES_VERSION, False),
+        (1000, "m", "dictionary", "certain", "given", RULES_VERSION, True),
+        (1001, *classify("Покупець 1"), RULES_VERSION - 1, False),
+        (1002, *classify("Покупець 2"), RULES_VERSION, False),
+    ]
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            f"INSERT INTO {VERDICTS} (buyer_id, gender, method, confidence, decided_from, "
+            "rules_version, override_by_human, decided_at) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            [(*verdict, VERDICTS_SEEDED_AT) for verdict in verdicts])
+        await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
+                           list(BUYER_STATES))
+        if owned:
+            await conn.executemany(
+                "INSERT INTO meta.chain_watermarks (key, value, updated_at) "
+                "VALUES ($1, '2001-01-01T00:00:00+00:00', now()) ON CONFLICT (key) DO NOTHING",
+                [(owner,) for owner in BUYERS_OWNERS])
+
+
+async def _chain4(pool) -> Dict[str, Any]:
+    """Chain 4 as a batch leaves it: the buyers, their contacts and the rows
+    each batch stamped, every instant a transaction stamped named by its rank;
+    the verdicts, the instant they were decided at named, and one; the state
+    rows and the owner rows."""
+    clocks: Set[datetime] = set()
+    decided: Set[datetime] = set()
+
+    def clock(at: Optional[datetime]) -> Any:
+        if at is None or at < FRESH:
+            return at
+        clocks.add(at)
+        return _Clock(at)
+
+    def decided_at(at: Optional[datetime]) -> Any:
+        if at is None or at < FRESH:
+            return at
+        decided.add(at)
+        return "<decided>"
+
+    buyers = await customers._buyers(pool, customers.LIVE)
+    contacts = await customers._contacts(pool, customers.LIVE_CONTACTS)
+    async with pool.acquire() as conn:
+        stamped = [(r["id"], clock(r["mirrored_at"])) for r in await conn.fetch(
+            f"SELECT id, mirrored_at FROM {customers.LIVE} ORDER BY id")]
+        stamped_contacts = [
+            (r["buyer_id"], r["contact_type"], r["value"], clock(r["mirrored_at"]))
+            for r in await conn.fetch(
+                f"SELECT buyer_id, contact_type, value, mirrored_at "
+                f"FROM {customers.LIVE_CONTACTS} ORDER BY buyer_id, contact_type, value")]
+        verdicts = [
+            (r["buyer_id"], r["gender"], r["method"], r["confidence"], r["decided_from"],
+             r["rules_version"], r["override_by_human"], decided_at(r["decided_at"]))
+            for r in await conn.fetch(f"SELECT * FROM {VERDICTS} ORDER BY buyer_id")]
+        states = {r["table_name"]: (clock(r["last_attempted_at"]), clock(r["last_ok_at"]),
+                                    r["failures_since_ok"], r["last_error"], r["last_rows"])
+                  for r in await conn.fetch(
+                      "SELECT table_name, last_attempted_at, last_ok_at, failures_since_ok, "
+                      "last_error, last_rows FROM meta.mirror_state "
+                      "WHERE table_name = ANY($1::text[]) ORDER BY table_name",
+                      list(BUYER_STATES))}
+        owners = [tuple(r) for r in await conn.fetch(
+            "SELECT key, value FROM meta.chain_watermarks WHERE key = ANY($1::text[]) "
+            "ORDER BY key", list(BUYERS_OWNERS))]
+    assert len(decided) <= 1, f"the verdicts carry {len(decided)} instants: one a batch"
+    names = {at: f"<instant {rank}>" for rank, at in enumerate(sorted(clocks))}
+    return _ranked({
+        "buyers": _comparable(buyers), "contacts": contacts, "stamped": stamped,
+        "stamped contacts": stamped_contacts, "verdicts": verdicts, "states": states,
+        "owners": owners, "instants": len(names),
+    }, names)
+
+
+async def _buyers_step(payloads: List[Any]) -> Dict[str, Any]:
+    """What the buyers step makes of KeyCRM's answers `payloads` through its
+    one write call (`land_buyers`, where the hand-over sits): its count, its
+    failure's class, the ids the write skipped, whether it reached the write,
+    its record and whether it stamped its watermark. The step, its fetch, its
+    reading and the writer are the app's; the selection names one id per
+    answer, KeyCRM serves the answers in that order, and the stamp is
+    counted rather than written (`tests.rust_k2_buyers_contract.run_step`)."""
+    from core import sync_service
+    from core.keycrm import KeyCRMClient
+    from core.store import AnalyticsStore
+    from core.sync_service import SyncService
+
+    client = KeyCRMClient(api_key="contract-only")
+    write = sync_service.land_buyers
+    landed: List[List[Any]] = []
+
+    async def land(store, answers, buyers, *, skipped_out):
+        try:
+            return await write(store, answers, buyers, skipped_out=skipped_out)
+        finally:
+            landed.append(list(skipped_out))
+
+    async def answer(buyer_id: int) -> Any:
+        return payloads[buyer_id]
+
+    store = AnalyticsStore()
+    service = SyncService(store)
+    stamp = AsyncMock()
+    with patch.object(client, "get_customer", new=answer), \
+            patch.object(store, "get_missing_buyer_ids",
+                         AsyncMock(return_value=list(range(len(payloads))))), \
+            patch.object(store, "set_last_sync_time", stamp), \
+            patch("core.sync_service.get_async_client", AsyncMock(return_value=client)), \
+            patch("core.sync_service.land_buyers", new=land):
+        written = await service.sync_missing_buyers()
+    state = service.buyer_sync_state
+    return {"written": written, "error": state.last_error_class,
+            "skipped": landed[0] if landed else None, "landed": bool(landed),
+            "record": (state.consecutive_failures, state.last_selected, state.last_written,
+                       state.unreadable_birthdays, state.last_skipped_bad,
+                       state.last_ok_at is not None),
+            "stamped": stamp.await_count}
+
+
+async def _refuse(pool, table: str, sqlstate: str, buyer: Optional[int] = None) -> None:
+    """Postgres refuses every row inserted into `table`, or `buyer`'s alone,
+    with `sqlstate`: a trigger, for both sides alike."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            f"CREATE OR REPLACE FUNCTION {REFUSING}() RETURNS trigger LANGUAGE plpgsql AS $$ "
+            "BEGIN IF TG_ARGV[1] = '' OR to_jsonb(NEW)->>'id' = TG_ARGV[1] THEN "
+            "RAISE EXCEPTION 'refused by the test' USING ERRCODE = TG_ARGV[0]; END IF; "
+            "RETURN NEW; END $$")
+        await conn.execute(
+            f"CREATE TRIGGER k2_live_test_refuses BEFORE INSERT ON {table} FOR EACH ROW "
+            f"EXECUTE FUNCTION {REFUSING}('{sqlstate}', '{'' if buyer is None else buyer}')")
+
+
+async def _forget_refusals(pool) -> None:
+    async with pool.acquire() as conn:
+        for table in (VERDICTS, customers.LIVE):
+            await conn.execute(f"DROP TRIGGER IF EXISTS k2_live_test_refuses ON {table}")
+        await conn.execute(f"DROP FUNCTION IF EXISTS {REFUSING}()")
+
+
+async def _both_buyers(pool, payloads: List[Any], prepare=None):
+    """The answers through the buyers step with the switch off, then on, each
+    from the same seed and `prepare` after it: each answer, chain 4 after it
+    and the marks it raised, and the live row of the second."""
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed_buyers(pool)
+        if prepare is not None:
+            await prepare(pool)
+        try:
+            await _switch(pool, switch, BUYERS)
+            before = await _signal(pool)
+            answered = await _buyers_step(payloads)
+            runs.append((answered, await _chain4(pool),
+                         (await _signal(pool) or 0) - (before or 0)))
+        finally:
+            await _forget_refusals(pool)
+    return runs[0], runs[1], await _last_live(pool)
+
+
+BUYER_BATCHES = [
+    *[(label, text) for label, text, _ in customers.BATCHES],
+    *[(f"the shadow refuses: {label}", text)
+      for label, text, _ in customers.REFUSED_BY_THE_WORKER],
+    *[(f"the shadow skips: {label}", text)
+      for label, text, _ in customers.SKIPPED_BY_THE_WORKER],
+]
+# The buyers' batches the worker leaves to Python: one Python's write raises
+# on, and the ones holding what the port cannot say. The journal hands over
+# Python's reading written again (`k2_journal.encode`), which closes `-0`:
+# Python reads it as 0 and writes `0`. A `-0.0` is Python's float, NaN and a
+# lone surrogate arrive as they were, and the rest are the port's own gaps.
+BUYERS_LEFT_TO_PYTHON = {
+    "skips a buyer: -0.0 for an id",
+    "refused: a birthday past C's int",
+    *(f"the shadow refuses: {label}" for label, _, _ in customers.REFUSED_BY_THE_WORKER),
+    "the shadow skips: an integer past u64 for a phone",
+    "the shadow skips: a stamp without a zone",
+    "the shadow skips: a date for a stamp",
+}
+
+
+def test_the_buyers_batches_named_here_are_the_harnesses():
+    """Kills: a renamed batch, whose expectation would then be the worker's."""
+    assert BUYERS_LEFT_TO_PYTHON <= {label for label, _ in BUYER_BATCHES}
+    assert len({label for label, _ in BUYER_BATCHES}) == len(BUYER_BATCHES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label, text", BUYER_BATCHES, ids=[b[0] for b in BUYER_BATCHES])
+async def test_the_worker_writes_the_buyers_live_as_python_writes_them(live, label, text):
+    pool, _ = live
+    payloads = json.loads(text)
+    (python, by_python, python_marks), (handed, by_rust, rust_marks), entry = (
+        await _both_buyers(pool, payloads))
+
+    assert handed == python, f"{label}: the step answered otherwise through the worker"
+    for part, theirs in by_python.items():
+        assert by_rust[part] == theirs, f"{label}: {part} differ"
+    assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
+    if not python["landed"]:
+        # Empty, or Python's step fails before its write: nothing handed.
+        assert entry is None, f"{label}: handed over before the write"
+        return
+    assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
+    if label in BUYERS_LEFT_TO_PYTHON:
+        assert entry["answer"]["reason"] == "write", entry
+    else:
+        assert entry["answer"] == {"buyers": python["written"],
+                                   "skipped": python["skipped"]}, entry
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_buyer_is_decided_again_and_a_humans_verdict_kept(live):
+    """1003 renamed, decided from its new name; 1000 a human's, kept; 1001's
+    rules older, decided again; 1002's equal, kept with its instant; 900 never
+    served, kept. Kills: a worker that rewrites a human's verdict or an equal
+    one, keeps a verdict of a name its buyer no longer holds, or skips one of
+    older rules."""
+    from core.gender import RULES_VERSION
+
+    pool, _ = live
+    batch = [customers.buyer_payload(i) for i in range(3)] + [
+        {"id": 1003, "full_name": "Іван Петренко", "phone": ["+380500000003"]}]
+    (python, by_python, python_marks), (handed, by_rust, rust_marks), entry = (
+        await _both_buyers(pool, batch))
+    assert handed == python and python["written"] == 4 and python["error"] is None
+    assert by_rust == by_python and rust_marks == python_marks == 1
+    assert entry is not None and entry["answer"] == {"buyers": 4, "skipped": []}, entry
+    verdicts = {v[0]: v[1:] for v in by_rust["verdicts"]}
+    assert verdicts[1000] == ("m", "dictionary", "certain", "given", RULES_VERSION, True,
+                              VERDICTS_SEEDED_AT)
+    assert verdicts[1001] == (None, "non_person", None, None, RULES_VERSION, False, "<decided>")
+    assert verdicts[1002] == (None, "non_person", None, None, RULES_VERSION, False,
+                              VERDICTS_SEEDED_AT)
+    assert verdicts[1003] == ("m", "dictionary", "high", "given", RULES_VERSION, False,
+                              "<decided>")
+    assert verdicts[900][-1] == VERDICTS_SEEDED_AT
+
+
+@pytest.mark.asyncio
+async def test_verdicts_postgres_refuses_are_marked_stale_beside_the_buyers(live):
+    """Every verdict refused: the buyers land, and the verdicts their portion
+    holds are marked stale for the hourly derivation, a human's excepted; a
+    buyer with none gets none. Kills: a worker that refuses the batch, drops
+    the buyers with their verdicts, or marks a human's verdict stale."""
+    from core.gender import RULES_VERSION
+
+    pool, _ = live
+    batch = [customers.buyer_payload(i) for i in range(4)] + [
+        {"id": 1500, "full_name": "Олена Коваль"}]
+
+    async def refused(pool) -> None:
+        await _refuse(pool, VERDICTS, "P0001")
+
+    (python, by_python, python_marks), (handed, by_rust, rust_marks), entry = (
+        await _both_buyers(pool, batch, refused))
+    assert handed == python and python["written"] == 5 and python["error"] is None
+    assert by_rust == by_python and rust_marks == python_marks == 1
+    assert entry is not None and entry["answer"] == {"buyers": 5, "skipped": []}, entry
+    verdicts = {v[0]: v[1:] for v in by_rust["verdicts"]}
+    assert set(verdicts) == {900, 1000, 1001, 1002, 1003}, "a refused verdict landed"
+    assert verdicts[1000][4:] == (RULES_VERSION, True, VERDICTS_SEEDED_AT)
+    for stale in (1001, 1002, 1003):
+        assert verdicts[stale][4:] == (0, False, VERDICTS_SEEDED_AT), stale
+    assert verdicts[900][4] == RULES_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_portion_postgres_refuses_a_value_of_is_written_buyer_by_buyer(live):
+    """A data error the parse could not foresee (SQLSTATE 22023, from a
+    trigger): the portion rolls back and is written again buyer by buyer, the
+    buyer refused skipped, on both sides alike — four transactions, three
+    written, three marks. Kills: a worker that refuses the batch, writes the
+    portion round the buyer, or counts the skip otherwise."""
+    pool, _ = live
+    batch = [customers.buyer_payload(i) for i in range(4)]
+
+    async def refused(pool) -> None:
+        await _refuse(pool, customers.LIVE, "22023", buyer=1001)
+
+    (python, by_python, python_marks), (handed, by_rust, rust_marks), entry = (
+        await _both_buyers(pool, batch, refused))
+    assert handed == python
+    assert (python["written"], python["skipped"]) == (3, [1001])
+    assert by_rust == by_python and by_rust["instants"] == 3
+    assert rust_marks == python_marks == 3
+    assert entry is not None and entry["answer"] == {"buyers": 3, "skipped": [1001]}, entry
+
+
+@pytest.mark.asyncio
+async def test_a_buyers_chain_missing_an_owner_row_is_left_to_python_which_claims_it(live):
+    """The worker checks all three of chain 4's owner rows, as Python's
+    transaction claims all three, the verdicts' included. Kills: a live write
+    of a chain that has not latched, or one that checks only its bronze
+    tables."""
+    pool, _ = live
+    await _seed_buyers(pool)
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
+                           f"owner:{VERDICTS}")
+    await _switch(pool, "rust", BUYERS)
+    answered = await _buyers_step([customers.buyer_payload(5)])
+    assert (answered["written"], answered["error"]) == (1, None)
+    entry = await _last_live(pool)
+    assert entry is not None and entry["answer"]["reason"] == "owner", entry
+    assert entry["answer"]["refused"].startswith("2 of the owner rows "), entry
+    chain = await _chain4(pool)
+    assert [key for key, _ in chain["owners"]] == sorted(BUYERS_OWNERS), (
+        "Python's write claims the row the worker found missing")
+    assert 1005 in [row[0] for row in chain["buyers"]]

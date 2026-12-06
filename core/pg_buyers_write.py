@@ -100,6 +100,18 @@ and `scripts/backfill_gender.py` write here and ask nothing. Kept: `WRITE_ENV`
 as a name (revision 0034's comments name it, and an image from before step
 14 reads it) and the latch and its owner rows (decision 3: that image routes
 by them).
+
+THE RUST WORKER'S WRITE (К2 STEP 4)
+
+While a person has `executor:k2:buyers` saying rust, the buyers step hands
+KeyCRM's answers to the Rust worker in place of this writer
+(`core.sync_service.land_buyers`). The worker writes them as `upsert_buyers`
+does — the same portions and transactions, the verdicts decided by the
+classifier's Rust copy (`gender.rs`) in each portion's transaction — and its
+answer is read back as this writer's return (`result_of_live_answer`). A
+batch it leaves to Python is written here, as before. The admin's sync of
+every buyer, the hourly `derive_gender_pg` and `scripts/backfill_gender.py`
+are not handed over: they stay Python's.
 """
 from __future__ import annotations
 
@@ -107,7 +119,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core import chain_latch
 
@@ -482,6 +494,45 @@ async def _write_verdicts(conn, verdicts, decided_at: datetime) -> None:
                      len(verdicts), type(exc).__name__)
         async with conn.transaction():
             await conn.execute(_STALE_VERDICTS, [v[0] for v in verdicts])
+
+
+# ─── К2 step 4: a batch the Rust worker wrote ────────────────────────────────
+#
+# Switched to Rust (`executor:k2:buyers`, `core/k2_executor.py`), the buyers
+# step hands KeyCRM's answers to the worker (`core.sync_service.land_buyers`),
+# which writes them as `upsert_buyers` does, every side effect included — the
+# owner rows checked where this claims them, the buyers and their contacts,
+# the derivation's mark, and each buyer's verdict decided by the classifier's
+# Rust copy in the same transaction, or marked stale where it cannot be
+# written (`landing/buyers/live.rs`) — and answers what `upsert_buyers`
+# returns, `buyers`, and what it adds to `skipped_out`, `skipped`: each id as
+# the payload gave it, so one `_refusal` refuses may be a float, text, a
+# boolean or null. Never under `refused`: that key is the hand-over's word for
+# a batch the worker leaves to Python.
+LIVE_ANSWER_KEYS: Tuple[str, ...] = ("buyers", "skipped")
+
+
+class LiveAnswerUnreadable(ValueError):
+    """The worker wrote a batch and answered in a shape this build does not
+    read. The batch is written; the step fails as a failed write fails it,
+    holds its watermark, and the next selection asks only for what is still
+    missing."""
+
+
+def result_of_live_answer(answer: Mapping[str, Any]) -> Tuple[int, List[Any]]:
+    """The worker's answer as `upsert_buyers`' own: `(written, skipped)`, the
+    count it returns and the ids it appends to `skipped_out`. Raises
+    `LiveAnswerUnreadable`."""
+    missing = [key for key in LIVE_ANSWER_KEYS if key not in answer]
+    if missing:
+        raise LiveAnswerUnreadable(
+            f"the worker's answer lacks {', '.join(missing)}: {answer!r}"[:500])
+    written, skipped = answer["buyers"], answer["skipped"]
+    if isinstance(written, bool) or not isinstance(written, int) or written < 0 \
+            or not isinstance(skipped, list):
+        raise LiveAnswerUnreadable(
+            f"the worker's answer does not read as the writer's: {answer!r}"[:500])
+    return written, list(skipped)
 
 
 async def _pending(conn, rebuild_all: bool) -> List[Tuple[int, str]]:

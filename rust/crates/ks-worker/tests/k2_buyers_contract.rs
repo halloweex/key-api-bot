@@ -12,6 +12,10 @@
 //! the harness's to prove against a real Postgres
 //! (`tests/integration/test_rust_k2_buyers.py`).
 
+use ks_worker::k2_live;
+use ks_worker::landing::buyers::live::{
+    ACQUIRE_TIMEOUT, OWNED, STALE_VERDICTS_SQL, STATEMENT_TIMEOUT_SQL, VERDICTS_SQL, WRITE_DEADLINE,
+};
 use ks_worker::landing::buyers::{
     self, BuyerRow, COLUMNS, CONTACT_COLUMNS, Carried, Contact, LIVE_CONTACTS, LIVE_TABLE,
     LOYALTY_AMOUNT_NUMERIC, LOYALTY_DISCOUNT_NUMERIC, Parsed, Refused, UNKNOWN_NAME, WRITE_PORTION,
@@ -20,7 +24,7 @@ use ks_worker::py::{self, FloatText, PyDateTime};
 use serde_json::{Map, Value, json};
 
 /// What Python's transaction sends besides the upsert and the contacts', and
-/// the shadows leave to the switch (the module's docs): the statement
+/// the shadows leave to the live write (the module's docs): the statement
 /// timeout, the claim of the tables' owner rows, the derivation signal with
 /// the lock timeout it sets and puts back around itself, and the gender
 /// verdicts. A statement that matches none of these is one the port neither
@@ -128,6 +132,74 @@ fn the_statements_are_pythons_and_the_rest_of_its_transaction_is_named() {
             "Python's transaction sends a statement the port neither makes nor names: {statement}"
         );
     }
+}
+
+/// The live write's transaction is Python's, statement for statement, in
+/// its order (`landing/buyers/live.rs`): the statement timeout, where Python
+/// claims the owner rows the worker checks them, the rows, the derivation's
+/// mark with the lock timeout around it, and the verdicts; and when Postgres
+/// refuses the verdicts, the same transaction with their stale mark after
+/// them and nothing else.
+#[test]
+fn the_live_write_sends_pythons_transaction_in_its_order() {
+    let contract = contract();
+    let sent = texts(&contract["transaction"]);
+    let at = |statement: &str| {
+        sent.iter()
+            .position(|sent| *sent == statement)
+            .unwrap_or_else(|| panic!("Python's transaction no longer sends {statement:?}"))
+    };
+    let order = [
+        at(STATEMENT_TIMEOUT_SQL),
+        at("<chain_latch.claim>"),
+        at(&buyers::upsert_sql(LIVE_TABLE)),
+        at(&buyers::delete_contacts_sql(LIVE_CONTACTS)),
+        at(&buyers::insert_contact_sql(LIVE_CONTACTS)),
+        at("SELECT current_setting('lock_timeout')"),
+        at(k2_live::MARK_SQL),
+        at(VERDICTS_SQL),
+    ];
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "the timeout, the owner rows, the rows, the mark, then the verdicts: {order:?}"
+    );
+    assert_eq!(order[0], 0, "the statement timeout first");
+    assert_eq!(
+        sent.last().copied(),
+        Some(VERDICTS_SQL),
+        "the verdicts last"
+    );
+    // The lock timeout is set for the mark and put back after it.
+    assert_eq!(
+        sent[order[5] + 1..order[7]],
+        [
+            "SELECT set_config('lock_timeout', $1, true)",
+            k2_live::MARK_SQL,
+            "SELECT set_config('lock_timeout', $1, true)",
+        ]
+    );
+    let stale = texts(&contract["stale_transaction"]);
+    assert_eq!(
+        stale[..sent.len()],
+        sent[..],
+        "the same until the verdicts fail"
+    );
+    assert_eq!(stale[sent.len()..], [STALE_VERDICTS_SQL]);
+    assert_eq!(text(&contract["stale_verdicts_sql"]), STALE_VERDICTS_SQL);
+}
+
+#[test]
+fn the_live_writes_tables_and_clocks_are_pythons() {
+    let contract = contract();
+    assert_eq!(texts(&contract["chain_tables"]), OWNED);
+    assert_eq!(
+        contract["acquire_timeout_s"].as_f64(),
+        Some(ACQUIRE_TIMEOUT.as_secs_f64())
+    );
+    assert_eq!(
+        contract["write_deadline_s"].as_f64(),
+        Some(WRITE_DEADLINE.as_secs_f64())
+    );
 }
 
 #[test]

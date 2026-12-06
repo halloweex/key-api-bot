@@ -1,7 +1,7 @@
 //! К2, the load from KeyCRM (the plan, revision 4): each landing table's
 //! parse and write, ported one table at a time, cheapest first. Rust writes
-//! only the shadow beside each table; the live tables stay Python's until
-//! the owner says yes to a switch.
+//! the shadow beside each table, and a live table only once a person has
+//! switched it, after the owner's yes ([`Landing::ship_live`], step 4).
 //!
 //! Step 1 ported the first table, chain 6a's expense-type dictionary
 //! ([`expense_types`]). Chain 5's managers ([`managers`]) are the second:
@@ -166,10 +166,11 @@ impl Landing {
 
     /// The live write of a batch, with every side effect of Python's writer
     /// (К2 step 4, [`crate::k2_live`]): the writer's answer, or
-    /// `{"refused": why}` for Python to write the batch itself. A landing not
-    /// yet written live is refused whole.
+    /// `{"refused": why}` for Python to write the batch itself. Every К2
+    /// landing is written live; which ones are is a person's switch.
     pub async fn ship_live(self, pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
         match self {
+            Landing::Buyers => buyers::live::ship_live(pool, timeout, payloads).await,
             Landing::ExpenseTypes => expense_types::ship_live(pool, timeout, payloads).await,
             Landing::Managers => managers::ship_live(pool, timeout, payloads).await,
             Landing::Categories => categories::ship_live(pool, timeout, payloads).await,
@@ -177,10 +178,6 @@ impl Landing {
             Landing::Offers => offers::ship_live(pool, timeout, payloads).await,
             Landing::Stocks => stocks::ship_live(pool, timeout, payloads).await,
             Landing::Orders(mode) => orders::live::ship_live(pool, timeout, payloads, mode).await,
-            _ => crate::k2_live::refusal(
-                crate::k2_live::Reason::Unported,
-                format!("the worker does not write {} live yet", self.command()),
-            ),
         }
     }
 

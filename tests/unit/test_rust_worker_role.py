@@ -121,6 +121,11 @@ LIVE_WRITES = {
                              "expenses::stored_sql(LIVE_EXPENSES)",
                              "expenses::delete_sql(LIVE_EXPENSES)",
                              "expenses::upsert_sql(LIVE_EXPENSES)")),
+    # The verdicts' two statements are Python's texts, written out
+    # (`VERDICTS_SQL`, `STALE_VERDICTS_SQL`): the walk over the sources reads
+    # their tables, `app.buyer_gender` and `bronze.buyers`, which 0042 grants.
+    "buyers.rs": ("buyers", ("upsert_sql(LIVE_TABLE)", "delete_contacts_sql(LIVE_CONTACTS)",
+                             "insert_contact_sql(LIVE_CONTACTS)")),
 }
 # A table a statement reads: after FROM or JOIN, but not the right side of
 # `IS [NOT] DISTINCT FROM`, which compares (the catalogue history's
