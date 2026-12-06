@@ -12,8 +12,23 @@
 //! ks-worker offers --payloads FILE
 //! ks-worker stocks --payloads FILE
 //! ks-worker k2-replay [--max N]
+//! ks-worker gender --names FILE
+//! ks-worker gender-check
 //! ks-worker run
 //! ```
+//!
+//! `gender` decides the names in FILE, a JSON list of texts and nulls, as
+//! `core.gender.classify` does (`ks_worker::gender`), and prints a list of
+//! `[gender, method, confidence, decided_from]` in their order: the CI
+//! comparison with Python's copy runs it. Nothing reaches Postgres. Exit 2
+//! on a file that cannot be read or is not such a list, 1 when the
+//! classifier cannot be had.
+//!
+//! `gender-check` decides again every stored verdict of the current rules
+//! that a human did not set, read-only, on one connection
+//! (`ks_worker::gender::check`), and prints the counts, the differences by
+//! kind and the buyers' ids of each, never a name. Exit 0 when every one
+//! agrees, 1 on a difference, 2 when the check could not run.
 //!
 //! `expense-types` is К2's first table (`ks_worker::landing::expense_types`):
 //! the KeyCRM payloads in FILE, a JSON list as Python's full sync hands it
@@ -82,6 +97,7 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
+use ks_worker::gender::{self, Classifier};
 use ks_worker::k2_live;
 use ks_worker::k2_replay;
 use ks_worker::landing::Landing;
@@ -100,6 +116,8 @@ const USAGE: &str = "usage:
   ks-worker stocks --payloads FILE
   ks-worker k2-replay [--max N]
   ks-worker k2-live
+  ks-worker gender --names FILE
+  ks-worker gender-check
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -410,6 +428,84 @@ fn dump(dir: &std::path::Path, recorder: &Recorder, alerts: &MemorySink) -> std:
     std::fs::write(dir.join("findings.jsonl"), findings)
 }
 
+/// `gender --names FILE`: each name in FILE decided, the verdicts on stdout
+/// as one JSON list in the names' order.
+fn gender_names(args: &[String]) -> ExitCode {
+    let [flag, path] = args else {
+        eprintln!("gender needs --names FILE\n{USAGE}");
+        return ExitCode::from(2);
+    };
+    if flag != "--names" {
+        eprintln!("gender needs --names FILE\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let names: Vec<Value> = match std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+    {
+        Ok(names) => names,
+        Err(error) => {
+            eprintln!("--names {path}: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(at) = names.iter().position(|n| !(n.is_string() || n.is_null())) {
+        eprintln!("--names {path}: entry {at} is neither a text nor null");
+        return ExitCode::from(2);
+    }
+    let classifier = match Classifier::embedded() {
+        Ok(classifier) => classifier,
+        Err(error) => {
+            println!("{}", json!({ "error": error.to_string() }));
+            return ExitCode::from(1);
+        }
+    };
+    let verdicts: Vec<Value> = names
+        .iter()
+        .map(|name| json!(classifier.classify(name.as_str()).texts()))
+        .collect();
+    println!("{}", Value::Array(verdicts));
+    ExitCode::SUCCESS
+}
+
+/// `gender-check`: the stored verdicts against this copy's, on one
+/// connection whatever `KS_PG_POOL_MAX` says: the login has four, and the
+/// running worker holds three of them.
+async fn gender_check(args: &[String]) -> ExitCode {
+    if !args.is_empty() {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    let settings = match PgSettings::from_env() {
+        Ok(settings) => PgSettings {
+            pool_min: 0,
+            pool_max: 1,
+            ..settings
+        },
+        Err(error) => {
+            println!("{}", json!({ "error": error.to_string() }));
+            return ExitCode::from(2);
+        }
+    };
+    let pool = settings.pool();
+    let result = gender::check::check(&pool, settings.timeout).await;
+    pool.close().await;
+    match result {
+        Ok(report) => {
+            println!("{}", report.to_json());
+            if report.different == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(error) => {
+            println!("{}", json!({ "error": error.to_string() }));
+            ExitCode::from(2)
+        }
+    }
+}
+
 async fn shutdown() {
     let mut terminate =
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -544,6 +640,8 @@ async fn main() -> ExitCode {
         Some("ch-sync") => once(&args[1..]).await,
         Some("k2-replay") => k2_replay_once(&args[1..]).await,
         Some("k2-live") => k2_live_alone().await,
+        Some("gender") => gender_names(&args[1..]),
+        Some("gender-check") => gender_check(&args[1..]).await,
         Some("run") => run().await,
         Some(command) => match Landing::from_command(command) {
             Some(landing) => landing_once(landing, &args[1..]).await,

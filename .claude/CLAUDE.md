@@ -2378,6 +2378,40 @@ to a Rust worker on its own, and no job runs in two processes at once.
   deploy on 2026-12-05 the shadow's replay could not connect
   (`too many connections for role`) until the fix;
   `tests/unit/test_rust_worker_connections.py` adds them up.
+- **The gender classifier's Rust copy** (`rust/crates/ks-worker/src/gender.rs`,
+  the owner's decision of 2026-12-05). Chain 4's live write will decide each
+  buyer's verdict in its own transaction, as Python's `upsert_buyers` does,
+  so `core.gender.classify` has a second copy; the hourly `derive_gender_pg`
+  keeps Python's. Nothing calls the copy yet but its tests and two commands:
+  `ks-worker gender --names FILE` (a JSON list of names in, the four stored
+  values of each out) and `ks-worker gender-check`, which decides again,
+  read-only, on one connection, as the worker's login, every stored verdict of
+  the current `RULES_VERSION` that a human did not set, and prints the
+  differences by kind and the buyers' ids, never a name (exit 0 all alike, 1 a
+  difference, 2 it could not run). Built and tested; not yet run on
+  production. The copy's tables are Python's: `tests/rust_gender_contract.py`
+  exports the sets `core.gender` folds, its endings and character classes,
+  and what CPython 3.14 does to the text — NFC, `lower()` with its final
+  sigma, `\d`, measured from the interpreter, because the
+  `unicode-normalization` crate is Unicode 18, the toolchain's `to_lowercase`
+  17 and Python 3.14's database 16.0.0 — into
+  `rust/contract/gender_tables.json`, which the worker embeds, and writes the
+  contract `rust/contract/gender.json` (every line of the classifier reached,
+  every dictionary entry, Python's verdict for each) that `cargo test` holds
+  the copy to. **A change to `core/gender.py`, `core/gender_data.py` or
+  `RULES_VERSION` regenerates both files in the same change** (`python
+  tests/rust_gender_contract.py`, on Python 3.14), or
+  `tests/unit/test_rust_gender_contract.py` fails. A change to
+  `core/gender.py`'s code also moves the digest the Rust copy pins
+  (`PORTED_FROM`), and a bump of `RULES_VERSION` the constant beside it, so
+  `cargo test` fails until the Rust copy is ported to match. The K2 job sends
+  200 000 names drawn from a fixed seed through both copies on every pull
+  request, tolerance zero, and runs the check against seeded verdicts. The
+  3.14 patch moves under CI (`setup-python`) and production
+  (`python:3.14-slim`) alike, so the drift test measures the tables again on
+  every run. The Hangul syllables stay out of them, left to the arithmetic
+  CPython and `text.rs` both apply: 3.14.2 reports no decomposition for a
+  syllable and 3.14.10 its jamo, while NFC answers alike.
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest
