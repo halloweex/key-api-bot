@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.392
+
+- feat(rust): К2 step 4 for chain 4, the buyers written live by the worker
+- fix(rust): the gender contract leaves Hangul syllables to the arithmetic
+- feat(rust): the gender classifier ported to the worker, held to core/gender.py
+
+
 ## 3.0.391
 
 - feat(rust): K2 step 4 — the orders written live (chain 3)
