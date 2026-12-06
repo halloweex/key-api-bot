@@ -2406,7 +2406,12 @@ to a Rust worker on its own, and no job runs in two processes at once.
   (`PORTED_FROM`), and a bump of `RULES_VERSION` the constant beside it, so
   `cargo test` fails until the Rust copy is ported to match. The K2 job sends
   200 000 names drawn from a fixed seed through both copies on every pull
-  request, tolerance zero, and runs the check against seeded verdicts.
+  request, tolerance zero, and runs the check against seeded verdicts. The
+  3.14 patch moves under CI (`setup-python`) and production
+  (`python:3.14-slim`) alike, so the drift test measures the tables again on
+  every run. The Hangul syllables stay out of them, left to the arithmetic
+  CPython and `text.rs` both apply: 3.14.2 reports no decomposition for a
+  syllable and 3.14.10 its jamo, while NFC answers alike.
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest

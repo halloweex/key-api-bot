@@ -28,8 +28,11 @@ import types
 import unicodedata
 from typing import Any, Dict, Set
 
+import pytest
+
 from tests.rust_gender_contract import (
-    PATH, TABLES_PATH, cases, render, render_tables, verdict_values,
+    HANGUL_NFC_INPUTS, HANGUL_SYLLABLES, PATH, TABLES_PATH, cases, render,
+    render_tables, verdict_values,
 )
 
 REGENERATE = (
@@ -80,16 +83,41 @@ def _differences(stored: Dict[str, Any], fresh: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# `pytest.fail`, not `assert stored == fresh`: pytest's own diff of two
+# half-megabyte dicts ran to 313 000 lines of CI log, around the summary.
 def test_the_tables_are_what_python_holds_today():
     stored = json.loads(TABLES_PATH.read_text(encoding="utf-8"))
     fresh = json.loads(render_tables())
-    assert stored == fresh, f"{REGENERATE}\n{_differences(stored, fresh)}"
+    if stored != fresh:
+        pytest.fail(f"{REGENERATE}\n{_differences(stored, fresh)}")
 
 
 def test_the_contract_is_what_python_does_today():
     stored = json.loads(PATH.read_text(encoding="utf-8"))
     fresh = json.loads(render())
-    assert stored == fresh, f"{REGENERATE}\n{_differences(stored, fresh)}"
+    if stored != fresh:
+        pytest.fail(f"{REGENERATE}\n{_differences(stored, fresh)}")
+
+
+def test_hangul_is_left_to_the_arithmetic_and_still_asked():
+    """CPython 3.14's patches disagree on what `unicodedata.decomposition()`
+    reports for a Hangul syllable (nothing on 3.14.2, the jamo on 3.14.10)
+    while their NFC answers alike, by arithmetic, as text.rs does. So the
+    stored tables hold no syllable, whichever patch wrote them, and the
+    contract asks the arithmetic its own questions. Mutation: regenerate on
+    3.14.10 without the generator's exclusion (11 172 syllables and 399
+    pairs come in, as on this contract's first CI run), or let `nfc_cases`
+    stop asking `HANGUL_NFC_INPUTS`."""
+    tables = json.loads(TABLES_PATH.read_text(encoding="utf-8"))
+    assert not [cp for cp, _ in tables["decomposition"] if cp in HANGUL_SYLLABLES]
+    assert not [c for _, _, c in tables["composition"] if c in HANGUL_SYLLABLES]
+    answers = {tuple(given): answer for given, answer in
+               json.loads(PATH.read_text(encoding="utf-8"))["nfc_cases"]}
+    missing = [text for text in HANGUL_NFC_INPUTS if tuple(map(ord, text)) not in answers]
+    assert not missing, missing
+    # Two of them spelled out: a final composes, the finals' base does not.
+    assert answers[(0x1100, 0x1161, 0x11A8)] == [0xAC01]
+    assert answers[(0x1100, 0x1161, 0x11A7)] == [0xAC00, 0x11A7]
 
 
 def _executable(code: types.CodeType) -> Set[int]:

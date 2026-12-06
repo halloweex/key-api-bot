@@ -157,13 +157,51 @@ def _sigma_tables() -> Tuple[List[List[int]], List[List[int]]]:
     return _ranges(ignorable), _ranges(cased)
 
 
+# Hangul syllables are arithmetic. CPython's `nfd_nfkd` and `nfc_nfkc` take
+# them apart and put them together by range before they read any table, and
+# so does text.rs (`S_BASE`, `L_BASE`, …). What `unicodedata.decomposition()`
+# says of them is a patch release's choice: nothing on 3.14.2, the jamo on
+# 3.14.10. This contract's first CI run found it, its tables 11 172
+# decompositions and 399 pairs longer than on the laptop while NFC answered
+# alike. So the syllables stay out of the measured tables, which come out the
+# same on every 3.14 patch, and their arithmetic is held to the interpreter's
+# own NFD and NFC instead, every syllable, on every run.
+HANGUL_S_BASE = 0xAC00
+HANGUL_L_BASE, HANGUL_V_BASE, HANGUL_T_BASE = 0x1100, 0x1161, 0x11A7
+HANGUL_L_COUNT, HANGUL_V_COUNT, HANGUL_T_COUNT = 19, 21, 28
+HANGUL_N_COUNT = HANGUL_V_COUNT * HANGUL_T_COUNT
+HANGUL_SYLLABLES = range(HANGUL_S_BASE, HANGUL_S_BASE + HANGUL_L_COUNT * HANGUL_N_COUNT)
+# The contract's own Hangul questions, which keep text.rs's arithmetic pinned:
+# syllables composed from jamo (without and with a final, the last syllable),
+# jamo that must not compose (an archaic vowel or initial, the finals' base
+# U+11A7 and the one past the last), a syllable and a final, a syllable and a
+# vowel, a mark between initial and vowel, syllables alone, and two initials.
+HANGUL_NFC_INPUTS = (
+    "가", "각", "힣", "ᄀᅶ",
+    "ᄓᅡ", "가ᆧ", "가ᇃ", "각",
+    "가ᅡ", "ᄀ́ᅡ", "힣", "가", "ᄀ가",
+)
+
+
+def _hangul_jamo(cp: int) -> str:
+    """A syllable's jamo by Unicode's arithmetic (§3.12, Conjoining Jamo
+    Behavior), which is CPython's."""
+    index = cp - HANGUL_S_BASE
+    jamo = [HANGUL_L_BASE + index // HANGUL_N_COUNT,
+            HANGUL_V_BASE + index % HANGUL_N_COUNT // HANGUL_T_COUNT]
+    if index % HANGUL_T_COUNT:
+        jamo.append(HANGUL_T_BASE + index % HANGUL_T_COUNT)
+    return "".join(map(chr, jamo))
+
+
 def _nfc_tables() -> Dict[str, Any]:
     """`unicodedata.normalize('NFC')`'s data: the canonical combining class
     of every scalar that has one, every canonical decomposition one level
-    deep (Hangul is arithmetic, in CPython and in the port), and the pairs
-    NFC composes — those whose composite survives NFC, which is exactly
+    deep but the Hangul syllables' (arithmetic, above), and the pairs NFC
+    composes — those whose composite survives NFC, which is exactly
     `makeunicodedata.py`'s rule (two characters, a starter first, not
-    excluded)."""
+    excluded). Checked on the way: what the Rust tests read off the table,
+    that a character it does not decompose is its own NFC."""
     ccc: List[List[int]] = []
     decomposition: List[List[Any]] = []
     composition: List[List[int]] = []
@@ -175,6 +213,11 @@ def _nfc_tables() -> Dict[str, Any]:
                 ccc[-1][1] = cp
             else:
                 ccc.append([cp, cp, k])
+        if cp in HANGUL_SYLLABLES:
+            jamo = _hangul_jamo(cp)
+            assert unicodedata.normalize("NFD", c) == jamo, hex(cp)
+            assert unicodedata.normalize("NFC", jamo) == c, hex(cp)
+            continue
         d = unicodedata.decomposition(c)
         if d and not d.startswith("<"):
             parts = [int(x, 16) for x in d.split()]
@@ -182,6 +225,12 @@ def _nfc_tables() -> Dict[str, Any]:
             if len(parts) == 2 and unicodedata.normalize("NFC", c) == c:
                 assert unicodedata.combining(chr(parts[0])) == 0, hex(cp)
                 composition.append([parts[0], parts[1], cp])
+    # NUL between the questions: a starter that composes with nothing, so
+    # each character is asked alone.
+    for block in _blocks(skip={cp for cp, _ in decomposition} | {0}):
+        joined = SEP.join(block)
+        assert unicodedata.normalize("NFC", joined) == joined, [
+            hex(ord(c)) for c in block if unicodedata.normalize("NFC", c) != c][:20]
     return {"ccc": ccc, "decomposition": decomposition, "composition": composition}
 
 
@@ -814,9 +863,7 @@ def nfc_cases() -> List[List[List[int]]]:
     # Each mark after the acute, so the reordering reads every class.
     for cp in marks:
         inputs.append("á" + chr(cp))
-    hangul = ["가", "각", "힣", "ᄀᅶ",
-              "ᄓᅡ", "가ᆧ", "가ᇃ", "각",
-              "가ᅡ", "ᄀ́ᅡ", "힣", "가", "ᄀ가"]
+    hangul = list(HANGUL_NFC_INPUTS)
     inputs.extend(hangul)
     for _ in range(800):
         text = []
