@@ -26,6 +26,18 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo(DEFAULT_TIMEZONE)
 
 
+@pytest.fixture(autouse=True)
+def _not_switched(monkeypatch):
+    """The buyers' write is the store's, as with `executor:k2:buyers` unset.
+    The hand-over reads that switch from Postgres (`core.k2_executor`), which
+    this module stands in for: unpatched, the suite's Postgres in CI would
+    open the process's pool on one test's event loop for the next to inherit.
+    The hand-over's own tests are `test_k2_buyers_live.py`."""
+    from core import k2_executor
+
+    monkeypatch.setattr(k2_executor, "hand_over", AsyncMock(return_value=None))
+
+
 class _Buyer:
     def __init__(self, bid, birthday=None):
         self.id = bid

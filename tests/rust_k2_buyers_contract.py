@@ -10,8 +10,10 @@ Python modules that own it, into `rust/contract/buyers.json`:
   (`core.pg_buyers_write`);
 * every statement `core.pg_buyers_write.upsert_buyers` sends in a portion's
   transaction, in order: the upsert and the contacts' delete and insert,
-  which the port sends into its shadows, and the chain's own, which it
-  leaves to the switch;
+  which the port sends into its shadows, and the chain's own, which its live
+  write sends too (К2 step 4, `landing/buyers/live.rs`) — and the same
+  transaction when the verdicts fail, which marks them stale; the stale
+  mark's text; the wait for a connection and the write phase's deadline;
 * CPython's own answers where the port reads through `ks_worker::py`:
   `datetime.fromisoformat`, `float(str)` and `repr(float)`;
 * what `Buyer.from_api` and `parse_buyers` make of every payload below, the
@@ -412,11 +414,15 @@ def _judged(payload: Any) -> Dict[str, Any]:
 
 class _Recorder:
     """A pool whose one connection records every statement, by top-level
-    transaction: what each portion is sent."""
+    transaction: what each portion is sent. `refuse`, when given, is a
+    fragment of the statements it answers with a Postgres error, after
+    recording them. The К2 hand-over is stood in for too, as a landing not
+    switched: it reads the switch from Postgres, which this stands in for."""
 
-    def __init__(self) -> None:
+    def __init__(self, refuse: Optional[str] = None) -> None:
         self.transactions: List[List[Tuple[str, Tuple[Any, ...]]]] = []
         self.depth = 0
+        self.refuse = refuse
 
     def sent(self, sql: str, args: Tuple[Any, ...]) -> None:
         if self.depth == 0:
@@ -446,6 +452,10 @@ class _Recorder:
 
             async def execute(self, sql, *args):
                 recorder.sent(sql, args)
+                if recorder.refuse and recorder.refuse in sql:
+                    import asyncpg
+
+                    raise asyncpg.exceptions.RaiseError("refused by the recorder")
                 return "UPDATE 1"
 
             async def executemany(self, sql, args):
@@ -472,7 +482,8 @@ class _Recorder:
 
         with patch.object(chain, "_pool", AsyncMock(return_value=_Pool())), \
                 patch.object(chain, "_latch", return_value="stamp"), \
-                patch.object(chain.chain_latch, "claim", new=_claim):
+                patch.object(chain.chain_latch, "claim", new=_claim), \
+                patch("core.k2_executor.hand_over", AsyncMock(return_value=None)):
             yield
 
 
@@ -516,14 +527,15 @@ def _stepped(payloads: List[Any]) -> Dict[str, Any]:
     return {"written": result["written"], "portions": portions}
 
 
-def _transaction() -> List[str]:
+def _transaction(*, refused_verdicts: bool = False) -> List[str]:
     """Every statement one portion's transaction sends, in order, for a
-    buyer with contacts. The latch is not taken, and the claim is named
-    rather than run."""
+    buyer with contacts; with `refused_verdicts`, when Postgres refuses the
+    verdicts' statement and the portion's verdicts are marked stale. The
+    latch is not taken, and the claim is named rather than run."""
     from core import pg_buyers_write as chain
     from core.models import Buyer
 
-    recorder = _Recorder()
+    recorder = _Recorder(refuse="app.buyer_gender AS g" if refused_verdicts else None)
     with recorder.patched():
         asyncio.run(chain.upsert_buyers([Buyer.from_api(FULL)]))
     assert len(recorder.transactions) == 1, recorder.transactions
@@ -533,7 +545,10 @@ def _transaction() -> List[str]:
 def render() -> str:
     from core.landing_rows import BUYER_COLUMNS, UNKNOWN_NAME, ContactRow
     from core.pg_buyer_rows import _DELETE_CONTACTS, _INSERT_CONTACT, _UPSERT_BUYER
-    from core.pg_buyers_write import CHAIN_TABLES, NUMERIC_COLUMNS, WRITE_PORTION
+    from core.pg_buyers_write import (
+        _STALE_VERDICTS, ACQUIRE_TIMEOUT_S, CHAIN_TABLES, NUMERIC_COLUMNS, WRITE_DEADLINE_S,
+        WRITE_PORTION,
+    )
 
     def iso(text: str) -> Optional[List[Any]]:
         try:
@@ -557,11 +572,15 @@ def render() -> str:
         "contact_columns": list(ContactRow._fields),
         "unknown_name": UNKNOWN_NAME,
         "write_portion": WRITE_PORTION,
+        "acquire_timeout_s": ACQUIRE_TIMEOUT_S,
+        "write_deadline_s": WRITE_DEADLINE_S,
         "numeric_columns": {column: list(spec) for column, spec in NUMERIC_COLUMNS.items()},
         "upsert_sql": _UPSERT_BUYER,
         "delete_contacts_sql": _DELETE_CONTACTS,
         "insert_contact_sql": _INSERT_CONTACT,
         "transaction": _transaction(),
+        "stale_verdicts_sql": _STALE_VERDICTS,
+        "stale_transaction": _transaction(refused_verdicts=True),
         "fromisoformat_cases": [{"text": text, "python": iso(text)} for text in ISO_CASES],
         "float_cases": [{"text": text, "python": as_float(text)} for text in FLOAT_CASES],
         "repr_cases": [{"bits": _bits(value), "python": repr(value)} for value in REPR_CASES],

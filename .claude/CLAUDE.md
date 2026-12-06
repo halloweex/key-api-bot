@@ -2313,9 +2313,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
   deployed: `docker exec keycrm-web python /app/scripts/job_executor.py set
   k2:<landing> rust`, and back with `python` (the row `executor:k2:<landing>`
   of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
-  refuses a landing the worker does not write live yet
+  refuses a landing the worker does not write live
   (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
-  `products`, `offers`, `stocks`, `orders` so far). A switched
+  `products`, `offers`, `stocks`, `orders` and `buyers`, all eight of К2's
+  landings since chain 4's buyers). A switched
   writer journals its batch `live` and waits up to 30 s; the worker's live
   loop (`k2_live.rs`, in `run`) looks every second and claims the oldest live
   batch younger than 30 s
@@ -2362,6 +2363,30 @@ to a Rust worker on its own, and no job runs in two processes at once.
   writes it order by order) and a capture that fails. Revision 0042's grants
   cover it; nothing is added. Orders are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
+  The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the
+  buyers step's write, `core.sync_service.land_buyers`, and only there: the
+  admin's sync of every buyer is not journalled and stays Python's. The
+  worker runs `upsert_buyers`' transaction for each portion of 500: the 30 s
+  statement timeout, chain 4's three owner rows checked, the buyers upserted
+  in id order and each one's contacts deleted and written again, the
+  derivation's mark in a savepoint inside a savepoint, then the verdicts in
+  a savepoint of their own. Each verdict is decided by the gender
+  classifier's Rust copy and written by Python's own statement: beside the
+  name it was decided from, never over a human's decision, never a rewrite
+  of an equal verdict, stamped once for the batch by the worker's UTC clock.
+  A Postgres error there marks the portion's verdicts stale
+  (`rules_version = 0`) for the hourly `derive_gender_pg`, which stays
+  Python's. A portion Postgres refuses with a data error is written again
+  buyer by buyer. The write waits 10 s for its connection and has 120 s
+  from it, Python's two limits. Its answer is `upsert_buyers`' return and the
+  ids it skipped, `{"buyers", "skipped"}`, read back as the writer's own
+  (`pg_buyers_write.result_of_live_answer`), so `BuyersRefused` and the
+  watermark are what Python's write makes them. It leaves to Python a batch
+  its shadow refuses or cannot say, one holding a `-0.0`, a classifier whose
+  tables the build cannot use, and any failure but a data error, a lock the
+  worker's login gives up after its 5 s included. Revision 0042's grants
+  cover it; nothing is added. Buyers are switched only after seven clean
+  nights of their shadow, and never before the owner's yes.
   Python writes the batch
   itself when the worker refuses it (`answer.reason`: `write`, `owner`,
   `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
@@ -2379,10 +2404,11 @@ to a Rust worker on its own, and no job runs in two processes at once.
   (`too many connections for role`) until the fix;
   `tests/unit/test_rust_worker_connections.py` adds them up.
 - **The gender classifier's Rust copy** (`rust/crates/ks-worker/src/gender.rs`,
-  the owner's decision of 2026-12-05). Chain 4's live write will decide each
-  buyer's verdict in its own transaction, as Python's `upsert_buyers` does,
-  so `core.gender.classify` has a second copy; the hourly `derive_gender_pg`
-  keeps Python's. Nothing calls the copy yet but its tests and two commands:
+  the owner's decision of 2026-12-05). Once `buyers` is switched, chain 4's
+  live write decides each buyer's verdict with it in its own transaction, as
+  Python's `upsert_buyers` does, so `core.gender.classify` has a second copy;
+  the hourly `derive_gender_pg` keeps Python's, and so does every batch the
+  worker leaves to Python. Beside the live write, two commands call it:
   `ks-worker gender --names FILE` (a JSON list of names in, the four stored
   values of each out) and `ks-worker gender-check`, which decides again,
   read-only, on one connection, as the worker's login, every stored verdict of

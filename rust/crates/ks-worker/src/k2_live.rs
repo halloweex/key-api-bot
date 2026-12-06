@@ -22,8 +22,12 @@
 //! [`REFUSED`] — before writing anything, or after rolling back what it began
 //! — with a [`Reason`] otherwise: the switch does not say `rust`, the
 //! database is not at the revision this build was proven against, a payload
-//! is missing, the landing is not written live yet, or the write failed.
-//! Python writes those batches itself.
+//! is missing, the batch names no landing this build writes live, or the
+//! write failed.
+//! Python writes those batches itself. A write of several transactions —
+//! chain 4's portions — may have committed some before it refuses, as
+//! Python's own would have; Python's write of the batch writes them again,
+//! the same rows.
 
 use std::time::Duration;
 
@@ -85,14 +89,17 @@ pub enum Reason {
     Revision,
     /// A payload the batch names is not in `meta.k2_payloads`.
     Payloads,
-    /// The worker does not write this landing live yet.
+    /// The batch names no landing this build writes live: since chain 4's
+    /// buyers every К2 landing is, so only a command that is not one.
     Unported,
     /// The chain's owner rows are not in `meta.chain_watermarks`: Python's
     /// write claims them, and writes the chain's marker file, which the
     /// worker cannot reach.
     Owner,
-    /// A payload this port does not read, or a write that failed and was
-    /// rolled back.
+    /// A payload this port does not read, or a write that failed, its
+    /// transaction rolled back. Chain 4's also names a write that could not
+    /// be done as Python's: no connection in time, its deadline passed, or a
+    /// gender classifier whose tables this build cannot use.
     Write,
 }
 

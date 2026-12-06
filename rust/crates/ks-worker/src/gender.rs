@@ -1,9 +1,10 @@
 //! Chain 4's gender verdicts in Rust: `core.gender.classify`, ported so the
-//! buyers' live write can decide each buyer's verdict in its own
-//! transaction, as `core.pg_buyers_write.upsert_buyers` does (the owner's
-//! decision of 2026-12-05). Nothing calls it yet but the contract, the
-//! harness and `ks-worker gender-check`: the live write that will is a
-//! change of its own.
+//! buyers' live write decides each buyer's verdict in its own transaction,
+//! as `core.pg_buyers_write.upsert_buyers` does (the owner's decision of
+//! 2026-12-05). The live write ([`crate::landing::buyers::live`]) calls it
+//! once a person has switched the buyers to Rust; besides, the contract, the
+//! harness and `ks-worker gender-check`. Python's hourly derivation
+//! (`derive_gender_pg`) stays Python's whatever the switch says.
 //!
 //! TWO COPIES, ONE SET OF RULES
 //!
@@ -57,9 +58,9 @@
 //!
 //! The one refusal is [`Unported`]: the embedded tables could not be read,
 //! or were written for another `RULES_VERSION`. A tested build cannot carry
-//! either (the contract test reads the same file), and a caller that meets
-//! one leaves the verdicts to Python's hourly derivation, as Python's own
-//! writer does when it cannot write them.
+//! either (the contract test reads the same file). The live write that meets
+//! one refuses its batch whole, with a reason the night's check counts, and
+//! Python writes it and decides its verdicts itself.
 //!
 //! WHAT PYTHON DOES THAT THIS KEEPS
 //!
