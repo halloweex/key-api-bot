@@ -440,7 +440,11 @@ jobs:
   # migrations here). test_rust_k2_shadow.py runs the shadow end to end: the
   # journal, the seed, `ks-worker k2-replay` and the night's judge;
   # test_rust_k2_live.py the live write (step 4, revision 0042): Python's
-  # writer handing its batch to `ks-worker k2-live`. A skip fails the job.
+  # writer handing its batch to `ks-worker k2-live`. test_rust_gender.py holds
+  # the gender classifier's Rust copy to core/gender.py over a seeded draw of
+  # names (`ks-worker gender`), and runs the read-only `ks-worker
+  # gender-check` against seeded verdicts as the worker's login. A skip fails
+  # the job.
   k2:
     name: K2, Python against Rust, the landing tables
     runs-on: ubuntu-latest
@@ -514,13 +518,15 @@ jobs:
             tests/integration/test_rust_k2_stocks.py \
             tests/integration/test_rust_k2_shadow.py \
             tests/integration/test_rust_k2_live.py \
+            tests/integration/test_rust_gender.py \
             tests/unit/test_rust_k2_buyers_contract.py \
             tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py \
             tests/unit/test_rust_k2_categories_contract.py \
             tests/unit/test_rust_k2_orders_contract.py \
             tests/unit/test_rust_k2_products_contract.py \
             tests/unit/test_rust_k2_offers_contract.py \
-            tests/unit/test_rust_k2_stocks_contract.py | tee k2.out
+            tests/unit/test_rust_k2_stocks_contract.py \
+            tests/unit/test_rust_gender_contract.py | tee k2.out
           if grep -qE "[0-9]+ skipped" k2.out; then
             echo "::error::the K2 harness skipped instead of comparing"
             exit 1
