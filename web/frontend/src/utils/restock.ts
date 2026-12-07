@@ -4,7 +4,7 @@
  * picks and sorts what it said.
  */
 import type { TFunction } from 'i18next'
-import type { RestockItem, RestockStatus } from '../types/api'
+import type { AssortmentMatrixResponse, RestockItem, RestockStatus } from '../types/api'
 import { toCsv } from './stockMargin'
 
 /** What to reorder: nothing left, gone before the batch, time to order, long gone. */
@@ -24,12 +24,53 @@ export interface RestockMatrixMember {
   roles: MatrixRole[]
   /** The matrix rule's own figures, worded apart from the columns'. */
   retailGpMonth?: number | null
+  /** Months with retail sales, of `RestockMatrix.monthsOf` (the profit core). */
+  coreMonths?: number | null
   newCustomers?: number | null
+  /** Share of all the shop's new customers who came with it, 0..1. */
+  newShare?: number | null
+  /** Months it brought new customers, of `monthsOf` (traffic). */
+  newMonths?: number | null
 }
 
+/** The matrices by product id. The page counts each one by the products it
+ *  lists, so a chip's number is always the rows it opens. */
 export interface RestockMatrix {
   members: Record<number, RestockMatrixMember>
-  sizes: Partial<Record<MatrixRole, number>>
+  /** How many months the rule looks back over. */
+  monthsOf?: number
+}
+
+export const MATRIX_ROLES: readonly MatrixRole[] = ['profit_core', 'traffic']
+
+/** The endpoint's answer as the list reads it, keyed by product id; nothing
+ *  when it names no product of a role the page knows. */
+export function toRestockMatrix(answer: AssortmentMatrixResponse): RestockMatrix | undefined {
+  const members: Record<number, RestockMatrixMember> = {}
+  for (const m of answer.members) {
+    const roles = m.roles.filter((r): r is MatrixRole => MATRIX_ROLES.includes(r))
+    if (roles.length === 0) continue
+    members[m.productId] = {
+      roles,
+      retailGpMonth: m.retailGpMonth,
+      coreMonths: m.coreMonths,
+      newCustomers: m.newCustomers,
+      newShare: m.newShare,
+      newMonths: m.newMonths,
+    }
+  }
+  if (Object.keys(members).length === 0) return undefined
+  return { members, monthsOf: answer.monthsOf }
+}
+
+/** How many of the listed products each matrix holds. */
+export function matrixCounts(items: readonly RestockItem[], matrix?: RestockMatrix): Record<MatrixRole, number> {
+  const counts: Record<MatrixRole, number> = { profit_core: 0, traffic: 0 }
+  if (!matrix) return counts
+  for (const i of items) {
+    for (const role of matrix.members[i.id]?.roles ?? []) counts[role] += 1
+  }
+  return counts
 }
 
 export type RestockScope = 'all' | MatrixRole

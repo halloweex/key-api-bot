@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import type { TFunction } from 'i18next'
 import {
-  REORDER, firstDir, inScope, marginOf, picked, restockCsv, shortName, sortItems,
+  REORDER, firstDir, inScope, marginOf, matrixCounts, picked, restockCsv, shortName, sortItems, toRestockMatrix,
 } from '../restock'
 import { RESTOCK_ITEMS, RESTOCK_MATRIX } from '../../test/restockFixtures'
-import type { RestockItem } from '../../types/api'
+import type { AssortmentMatrixMember, AssortmentMatrixResponse, RestockItem } from '../../types/api'
 
 const byId = (id: number): RestockItem => {
   const found = RESTOCK_ITEMS.find((i) => i.id === id)
@@ -33,6 +33,41 @@ describe('which products a view lists', () => {
     expect(ids(RESTOCK_ITEMS.filter((i) => picked(i, 'reorder')))).toEqual([1, 2, 3, 4, 6, 7, 8, 11])
     expect(ids(RESTOCK_ITEMS.filter((i) => picked(i, 'urgent')))).toEqual([3, 4])
     expect(RESTOCK_ITEMS.filter((i) => picked(i, 'all'))).toHaveLength(RESTOCK_ITEMS.length)
+  })
+})
+
+describe('the matrix from its endpoint', () => {
+  const member = (productId: number, roles: AssortmentMatrixMember['roles'], over: Partial<AssortmentMatrixMember> = {}):
+    AssortmentMatrixMember => ({
+    productId, roles, retailGpMonth: null, coreMonths: null, newCustomers: null, newShare: null, newMonths: null, ...over,
+  })
+  const answer = (members: AssortmentMatrixMember[]): AssortmentMatrixResponse => ({
+    asOf: '2031-03-10', monthsOf: 6, sizes: { profit_core: 2, traffic: 1 }, members,
+  })
+
+  it('keys the members by product id and keeps the rule\'s figures', () => {
+    const m = toRestockMatrix(answer([
+      member(1, ['profit_core', 'traffic'], { retailGpMonth: 36000, coreMonths: 6, newCustomers: 140, newShare: 0.041 }),
+      member(3, ['profit_core'], { coreMonths: 5 }),
+    ]))
+    expect(m?.monthsOf).toBe(6)
+    expect(m?.members[1]).toEqual({
+      roles: ['profit_core', 'traffic'], retailGpMonth: 36000, coreMonths: 6, newCustomers: 140, newShare: 0.041, newMonths: null,
+    })
+    expect(m?.members[3].roles).toEqual(['profit_core'])
+  })
+
+  it('is no matrix when it names nobody, or only roles the page does not know', () => {
+    expect(toRestockMatrix(answer([]))).toBeUndefined()
+    const unknown = member(4, ['bestseller' as never])
+    expect(toRestockMatrix(answer([unknown]))).toBeUndefined()
+  })
+
+  it('counts each matrix by the products the list holds, so a chip says the rows it opens', () => {
+    expect(matrixCounts(RESTOCK_ITEMS, RESTOCK_MATRIX)).toEqual({ profit_core: 5, traffic: 3 })
+    const notListed = { ...RESTOCK_MATRIX, members: { ...RESTOCK_MATRIX.members, 999: { roles: ['profit_core' as const] } } }
+    expect(matrixCounts(RESTOCK_ITEMS, notListed)).toEqual({ profit_core: 5, traffic: 3 })
+    expect(matrixCounts(RESTOCK_ITEMS)).toEqual({ profit_core: 0, traffic: 0 })
   })
 })
 

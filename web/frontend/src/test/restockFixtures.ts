@@ -81,16 +81,16 @@ export function restockFixture(showsProfit = true): RestockResponse {
   }
 }
 
-/** A draft matrix over the products above: five in the profit core, three
+/** A matrix over the products above: five in the profit core, three
  *  bringing new customers, two of them in both. */
 export const RESTOCK_MATRIX: RestockMatrix = {
   members: {
-    1: { roles: ['profit_core', 'traffic'], retailGpMonth: 36000, newCustomers: 140 },
-    3: { roles: ['profit_core'], retailGpMonth: 18000 },
-    5: { roles: ['profit_core', 'traffic'], retailGpMonth: 30000, newCustomers: 95 },
-    6: { roles: ['profit_core'], retailGpMonth: 7000 },
-    12: { roles: ['profit_core'], retailGpMonth: 9000 },
-    2: { roles: ['traffic'], newCustomers: 60 },
+    1: { roles: ['profit_core', 'traffic'], retailGpMonth: 36000, coreMonths: 6, newCustomers: 140, newShare: 0.041, newMonths: 6 },
+    3: { roles: ['profit_core'], retailGpMonth: 18000, coreMonths: 5 },
+    5: { roles: ['profit_core', 'traffic'], retailGpMonth: 30000, coreMonths: 6, newCustomers: 95, newShare: 0.028, newMonths: 5 },
+    6: { roles: ['profit_core'], retailGpMonth: 7000, coreMonths: 4 },
+    12: { roles: ['profit_core'], retailGpMonth: 9000, coreMonths: 6 },
+    2: { roles: ['traffic'], newCustomers: 60, newShare: 0.018, newMonths: 4 },
   },
-  sizes: { profit_core: 5, traffic: 3 },
+  monthsOf: 6,
 }
