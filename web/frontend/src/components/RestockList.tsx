@@ -487,7 +487,12 @@ function Details({ item, phone, data, matrix }: {
   if (member?.roles.includes('profit_core')) {
     const parts: string[] = []
     if (member.retailGpMonth != null) parts.push(t('restock.m.gp', { money: money(member.retailGpMonth) }))
-    if (member.coreMonths != null && of) parts.push(t('restock.m.coreMonths', { n: member.coreMonths, of }))
+    // Of the months it was in the catalogue, as the rule judges it: a product
+    // added in September sold «3 из 3», not «3 из 6».
+    const coreOf = member.coreMonthsOf ?? of
+    if (member.coreMonths != null && coreOf) {
+      parts.push(t('restock.m.coreMonths', { n: member.coreMonths, of: coreOf }))
+    }
     rows.push([t('restock.d.core'), byRule(parts)])
   }
   if (member?.roles.includes('traffic')) {
