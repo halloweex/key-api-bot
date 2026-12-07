@@ -39,7 +39,8 @@ describe('which products a view lists', () => {
 describe('the matrix from its endpoint', () => {
   const member = (productId: number, roles: AssortmentMatrixMember['roles'], over: Partial<AssortmentMatrixMember> = {}):
     AssortmentMatrixMember => ({
-    productId, roles, retailGpMonth: null, coreMonths: null, newCustomers: null, newShare: null, newMonths: null, ...over,
+    productId, roles, retailGpMonth: null, coreMonths: null, coreMonthsOf: null, newCustomers: null, newShare: null,
+    newMonths: null, ...over,
   })
   const answer = (members: AssortmentMatrixMember[]): AssortmentMatrixResponse => ({
     asOf: '2031-03-10', window: { from: '2030-09-01', to: '2031-02-28' }, monthsOf: 6,
@@ -48,15 +49,16 @@ describe('the matrix from its endpoint', () => {
 
   it('keys the members by product id and keeps the rule\'s figures', () => {
     const m = toRestockMatrix(answer([
-      member(1, ['profit_core', 'traffic'], { retailGpMonth: 36000, coreMonths: 6, newCustomers: 140, newShare: 0.041 }),
-      member(3, ['profit_core'], { coreMonths: 5 }),
+      member(1, ['profit_core', 'traffic'], { retailGpMonth: 36000, coreMonths: 6, coreMonthsOf: 6, newCustomers: 140, newShare: 0.041 }),
+      member(3, ['profit_core'], { coreMonths: 3, coreMonthsOf: 3 }),
     ]))
     expect(m?.monthsOf).toBe(6)
     expect(m?.window).toEqual({ from: '2030-09-01', to: '2031-02-28' })
     expect(m?.members[1]).toEqual({
-      roles: ['profit_core', 'traffic'], retailGpMonth: 36000, coreMonths: 6, newCustomers: 140, newShare: 0.041, newMonths: null,
+      roles: ['profit_core', 'traffic'], retailGpMonth: 36000, coreMonths: 6, coreMonthsOf: 6, newCustomers: 140,
+      newShare: 0.041, newMonths: null,
     })
-    expect(m?.members[3].roles).toEqual(['profit_core'])
+    expect(m?.members[3]).toMatchObject({ roles: ['profit_core'], coreMonths: 3, coreMonthsOf: 3 })
   })
 
   it('is no matrix when it names nobody, or only roles the page does not know', () => {

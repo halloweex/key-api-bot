@@ -24,8 +24,11 @@ export interface RestockMatrixMember {
   roles: MatrixRole[]
   /** The matrix rule's own figures, worded apart from the columns'. */
   retailGpMonth?: number | null
-  /** Months with retail sales, of `RestockMatrix.monthsOf` (the profit core). */
+  /** Months with retail sales (the profit core)… */
   coreMonths?: number | null
+  /** …of the window's months it was in the catalogue, which the rule judges
+   *  it by; `RestockMatrix.monthsOf` when the answer does not say. */
+  coreMonthsOf?: number | null
   newCustomers?: number | null
   /** Share of all the shop's new customers who came with it, 0..1. */
   newShare?: number | null
@@ -56,6 +59,7 @@ export function toRestockMatrix(answer: AssortmentMatrixResponse): RestockMatrix
       roles,
       retailGpMonth: m.retailGpMonth,
       coreMonths: m.coreMonths,
+      coreMonthsOf: m.coreMonthsOf,
       newCustomers: m.newCustomers,
       newShare: m.newShare,
       newMonths: m.newMonths,

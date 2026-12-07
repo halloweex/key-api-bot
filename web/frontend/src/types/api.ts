@@ -808,6 +808,9 @@ export interface AssortmentMatrixMember {
   retailGpMonth: number | null
   /** Months with retail sales (the profit core's rule). */
   coreMonths: number | null
+  /** The window's months it was in the catalogue: what the core rule judges
+   *  `coreMonths` against, so a product added in September sells 3 of 3. */
+  coreMonthsOf: number | null
   /** New customers whose first order held it (the traffic rule). */
   newCustomers: number | null
   /** Their share of all the shop's new customers, 0..1. */
