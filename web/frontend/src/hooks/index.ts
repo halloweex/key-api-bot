@@ -53,6 +53,7 @@ export {
   useBrandRotation,
   useSkuRotation,
   useRestockAlerts,
+  useRestock,
   useInventoryTurnover,
   useAbcSkus,
   // Traffic Analytics

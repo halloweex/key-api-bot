@@ -41,6 +41,7 @@ import type {
   SkuRotationItem,
   StockAction,
   RestockAlert,
+  RestockResponse,
   CurrentUserResponse,
   AdminUsersResponse,
   AdminUser,
@@ -690,6 +691,11 @@ export const api = {
 
   getRestockAlerts: (options?: FetchOptions) =>
     fetchApi<RestockAlert[]>('/stocks/alerts', undefined, options),
+
+  // «Дозаказ»: what to order, judged on the days each product was in stock
+  // (web/routes/api/inventory.py, core/restock.py). Profit for admins only.
+  getRestock: (options?: FetchOptions) =>
+    fetchApi<RestockResponse>('/stocks/restock', undefined, options),
 
   // Inside Telegram a page cannot save a file, so the bot sends it to the
   // user's own chat instead (utils/deliverFile.ts).

@@ -87,7 +87,7 @@ STATUSES = (OUT, URGENT, SOON, LONG_OUT, OK)
 
 # The columns of `RESTOCK_SQL`, in order: the repository zips them with each
 # row, and a test holds the two to each other.
-COLUMNS = (
+COLUMNS: tuple[str, ...] = (
     "product_id", "name", "brand", "price", "cost", "available",
     "days90", "out90", "days180", "out180", "min_avail",
     "u90_all", "u180_all", "u90", "rev90", "gp90", "bu90",

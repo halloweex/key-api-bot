@@ -744,6 +744,60 @@ export interface RestockAlert {
   alertLevel: 'OUT_OF_STOCK' | 'CRITICAL' | 'LOW'
 }
 
+// ─── «Дозаказ» (GET /api/stocks/restock, core/restock.py) ───────────────────
+
+export type RestockStatus = 'out' | 'urgent' | 'soon' | 'long_out' | 'ok'
+
+export interface RestockItem {
+  id: number
+  name: string | null
+  brand: string | null
+  price: number | null
+  /** Quantity less reserve, summed over the product's offers. */
+  available: number
+  status: RestockStatus
+  /** Days the stock lasts at the pace; 0 with nothing available, null with no pace. */
+  coverDays: number | null
+  orderQty: number | null
+  /** Everything that leaves the shelf a month: sales, gifts, internal shipments. */
+  unitsMonth: number | null
+  revMonth: number | null
+  /** Null for anybody but an admin, and with no purchase price. */
+  gpMonth: number | null
+  noCost: boolean | null
+  wholesaleShare: number | null
+  monthsSold12: number
+  lastPaid: string | null
+  lastIn: string | null
+  /** Ordinary days of the last 90 with nothing to sell; null when the records do not tell. */
+  outDays90: number | null
+  /** The days the pace was read over: 90, or 180 for a short stretch on the shelf. */
+  paceWindow: number
+  seasonal: boolean
+  /** Long gone, and a steady earner while it sold: listed among all goods. */
+  longOutShown: boolean
+}
+
+export interface RestockRules {
+  window: number
+  longWindow: number
+  minRateDays: number
+  safetyDays: number
+  reviewDays: number
+  targetCoverDays: number
+  longOutDays: number
+  longOutMinMonths: number
+  longOutMinGpMonth: number
+}
+
+export interface RestockResponse {
+  asOf: string
+  leadTime: number
+  showsProfit: boolean
+  rules: RestockRules
+  items: RestockItem[]
+}
+
 // ─── Inventory Turnover Types ────────────────────────────────────────────────
 
 export interface ABCClassData {

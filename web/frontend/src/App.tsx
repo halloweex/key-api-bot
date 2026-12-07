@@ -5,6 +5,7 @@ import { AppShell } from './components/AppShell'
 import { AdminGuard, PermissionGuard } from './components/RouteGuard'
 import { Spinner } from './components/Spinner'
 import { useRouter } from './hooks/useRouter'
+import { inventoryTabFor } from './utils/inventoryTabs'
 import { trafficTabFor } from './utils/trafficTabs'
 
 // Lazy load pages
@@ -84,8 +85,8 @@ function App() {
     )
   }
 
-  // Inventory
-  if (path === '/v2/inventory' || path === '/inventory') {
+  // Inventory: two sections, each a path (`utils/inventoryTabs`)
+  if (inventoryTabFor(path)) {
     return (
       <AppShell>
         <PermissionGuard feature="inventory">

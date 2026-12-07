@@ -160,6 +160,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/products/top` | Top 10 products by quantity |
 | `/api/products/performance` | Top by revenue, category breakdown |
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
+| `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
 | `/api/categories` | Root categories list |
 | `/api/categories/{id}/children` | Subcategories for parent |
 | `/api/brands` | All brands list |
@@ -859,6 +860,7 @@ What does exist:
 - MilestoneProgress with goal tracking and celebrations
 - ML revenue prediction (forecast bars for remaining month days)
 - The revenue trend's toggle «Постоянные и новые»: each sold bar split into returning and new customers
+- «Дозаказ» on /inventory: how long each good's stock lasts, what to order, the money at stake
 - Responsive design with mobile optimizations
 
 ### The trend split into returning and new customers
@@ -898,6 +900,54 @@ moment between their two rebuilds (separate transactions) a new order can be
 in one and not yet the other. The page's next read agrees. Colours are a
 pair of their own, `CUSTOMER_SPLIT_COLORS` (`utils/colors.ts`):
 `CUSTOMER_COLORS`' blue and purple are 0.4 ΔE apart to a deuteranope.
+
+### Restock: what to order (/inventory, «Дозаказ»)
+
+The owner's decision of 2026-12-07, after a mockup on real data: /inventory is
+two sections, each a path (`utils/inventoryTabs`) — «Дозаказ» at `/inventory`,
+where the tab opens, and «Обзор» at `/inventory/overview`, everything the tab
+held before, unchanged. `GET /api/stocks/alerts` (`gold.v_restock_alerts`)
+stays and the page does not read it: it divided by calendar days, so a good out
+of stock for most of the window read as slow, and it said nothing of money.
+
+- **The pace is over days in stock.** Availability (quantity − reserve, never
+  under 0) is rebuilt for every past day by walking back from
+  `app.sku_inventory_status` through `app.stock_movements`
+  (`RESTOCK_SQL`, `core/repositories/inventory.py`). A day with no stock and no
+  sale is left out, and so are the days of a planned promotion (the current
+  version in `app.promotion_versions`, not cancelled), units and days alike.
+  The window is the last 90 complete Kyiv days, or 180 when the 90 hold under
+  30 days in stock (sunscreen stays on 90); the denominator is never under 30
+  days. A history that does not add up (availability rebuilt under 0) falls
+  back on the calendar pace.
+- **Two paces.** Cover and the order use everything that leaves the warehouse
+  (every line that is not a return: wholesale, gifts, shipments to bloggers);
+  the money uses paid lines only (not a return, a revenue source, not
+  `internal`, price over ₴1).
+- **Statuses** (`core/restock.py`): `out` (no stock, a paid sale in the last 60
+  days), `urgent` (cover under the lead time), `soon` (under the lead time + 7
+  days' safety + 7 days to the next review), `ok`, and `long_out` (no stock and
+  no paid sale for 60 days or more; after a year without one it is not listed
+  at all). A good nobody paid for in the window is `ok` whatever its cover.
+  Among all goods a `long_out` one shows only when it sold in 3 of the last 12
+  months or more, earned ₴5 000 of profit a month or more, and is not a set
+  (`longOutShown`). The order is ceil(pace × (lead time + 30) − available); a
+  long-gone good has no pace, so its figures and its order are the average
+  month of the months it sold in, over the last twelve.
+- **Profit for the admin role only**, as in /margin's stock section: `gpMonth`
+  and `noCost` are null for anybody else, and a ticked `margin` tab does not
+  hand them over (`tests/integration/test_restock_permissions.py`).
+- **The page** (`RestockSection`, `RestockList`): five tiles, one a status,
+  each a filter; «Все | Дозаказать»; a table whose headers sort, money first,
+  the product pinned; on a phone two lines a product and a sort select; a row
+  opens its details in place. Among all goods the sunscreen waits in a fold of
+  its own. The CSV is the rows on screen.
+- **The assortment matrix** (the profit core, the traffic products) is a layer
+  `RestockList` draws when it is handed one (`matrix`, joined by product id):
+  chips above the tiles, every member listed, the rule's own figures in a
+  row's details. Nothing serves it yet, so the page lists all goods.
+- **Not watched**: nothing pages on it. A wrong pace is a wrong number on the
+  page.
 
 ### Revenue Prediction (LightGBM)
 - Trains on ~780 days of historical daily revenue data from `gold_daily_revenue`
@@ -5029,4 +5079,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-07 («Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

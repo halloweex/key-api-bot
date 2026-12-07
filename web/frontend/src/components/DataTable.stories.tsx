@@ -85,7 +85,7 @@ function SortableDemo() {
       <thead>
         <tr className="bg-slate-50 border-b border-slate-200">
           <SortableTh column="name" label="Product" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
-          <SortableTh column="qty" label="Qty" align="right" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
+          <SortableTh column="qty" label="Qty" sub="pcs" align="right" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
           <SortableTh column="revenue" label="Revenue" align="right" sortBy={sortBy} sortDir={sortDir} onSort={onSort} hideBelow="sm" />
         </tr>
       </thead>

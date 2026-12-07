@@ -1,7 +1,10 @@
 import { memo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { PageShell } from './PageShell'
 import { ChartSection } from './ChartSection'
 import { ChartGrid } from './ChartGrid'
+import { RestockSection } from './RestockSection'
+import { SectionNav } from './SectionNav'
 import {
   LazyStockSummaryChart,
   LazyDeadStockChart,
@@ -10,10 +13,18 @@ import {
   LazyBrandRotationCard,
   LazySkuRotationTable,
 } from './chartsLazy'
+import { useRouter } from '../hooks/useRouter'
+import { INVENTORY_TABS, inventoryPath, inventoryTabFor } from '../utils/inventoryTabs'
 
 type SkuPreset = 'all' | 'discount' | 'reorder' | 'skip' | 'decelerating'
 
+// Two sections, each a path (`utils/inventoryTabs`, the owner's decision of
+// 2026-12-07): «Дозаказ», what to order now, which the tab opens on, and
+// «Обзор», everything the tab held before, unchanged.
+
 export const InventoryPage = memo(function InventoryPage() {
+  const { t } = useTranslation()
+  const tab = inventoryTabFor(useRouter()) ?? 'restock'
   const [skuBrandFilter, setSkuBrandFilter] = useState<string | null>(null)
   const [skuPreset, setSkuPreset] = useState<SkuPreset | null>(null)
 
@@ -28,32 +39,46 @@ export const InventoryPage = memo(function InventoryPage() {
     setSkuPreset(null)
   }
 
+  const sections = INVENTORY_TABS.map((s) => ({ href: s.path, label: t(`inventory.section.${s.tab}`) }))
+
   return (
     <PageShell variant="feature">
-      <ChartGrid>
-        <ChartSection>
-          <LazyStockSummaryChart />
-        </ChartSection>
-        <ChartSection>
-          <LazyDeadStockChart />
-        </ChartSection>
-      </ChartGrid>
-      <ChartSection>
-        <LazyInventoryTurnoverChart />
-      </ChartSection>
-      <ChartSection>
-        <LazyBrandRotationCard onBrandClick={onBrandClick} />
-      </ChartSection>
-      <ChartSection>
-        <LazySkuRotationTable
-          brandFilter={skuBrandFilter}
-          presetOverride={skuPreset}
-          onClearExternalFilter={onClearExternalFilter}
-        />
-      </ChartSection>
-      <ChartSection>
-        <LazyInventoryTrendChart />
-      </ChartSection>
+      <SectionNav items={sections} active={inventoryPath(tab)} ariaLabel={t('inventory.sectionsLabel')} />
+
+      {tab === 'restock' && (
+        <section aria-label={t('restock.title')}>
+          <RestockSection />
+        </section>
+      )}
+
+      {tab === 'overview' && (
+        <>
+          <ChartGrid>
+            <ChartSection>
+              <LazyStockSummaryChart />
+            </ChartSection>
+            <ChartSection>
+              <LazyDeadStockChart />
+            </ChartSection>
+          </ChartGrid>
+          <ChartSection>
+            <LazyInventoryTurnoverChart />
+          </ChartSection>
+          <ChartSection>
+            <LazyBrandRotationCard onBrandClick={onBrandClick} />
+          </ChartSection>
+          <ChartSection>
+            <LazySkuRotationTable
+              brandFilter={skuBrandFilter}
+              presetOverride={skuPreset}
+              onClearExternalFilter={onClearExternalFilter}
+            />
+          </ChartSection>
+          <ChartSection>
+            <LazyInventoryTrendChart />
+          </ChartSection>
+        </>
+      )}
     </PageShell>
   )
 })

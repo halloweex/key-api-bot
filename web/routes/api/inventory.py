@@ -192,7 +192,9 @@ async def get_stock_alerts(request: Request):
 
 
 def _is_admin(user: dict) -> bool:
-    return user.get("role") == "admin" or is_hardcoded_admin(user.get("user_id"))
+    """The admin role, or an admin by id (`ADMIN_USER_IDS`)."""
+    user_id = user.get("user_id")
+    return user.get("role") == "admin" or (user_id is not None and is_hardcoded_admin(user_id))
 
 
 @router.get("/stocks/restock")
