@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.396
+
+- fix(inventory): a core product's months of its months in the catalogue
+
+
 ## 3.0.395
 
 - feat(inventory): the matrix's months beside its figures
