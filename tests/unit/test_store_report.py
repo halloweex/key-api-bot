@@ -8,6 +8,7 @@ store's own row of the sales report's ledger.
 """
 from __future__ import annotations
 
+import io
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -16,6 +17,10 @@ import pytest
 import pytest_asyncio
 
 from core.store_report import (
+    FIGURE_CARD,
+    FIGURE_DAYS,
+    FIGURE_HOURS,
+    FIGURE_WHY,
     HOUR_BLOCKS,
     RECIPIENTS_ENV,
     STORE_SALES_TYPE,
@@ -24,6 +29,7 @@ from core.store_report import (
     StoreReport,
     assemble,
     audience,
+    block_label,
     block_of,
     build_report,
     by_day,
@@ -33,6 +39,13 @@ from core.store_report import (
     single_items,
     top_products,
     week_stats,
+    weekly_view,
+)
+from core.store_report_image import (
+    render_hours_chart,
+    render_store_card,
+    render_store_days,
+    render_store_waterfall,
 )
 from tests.helpers.rich_tags import SUPPORTED_TAGS
 from tests.helpers.traffic_report_job import TrafficReportJob, _job_store, _seed_gold
@@ -211,7 +224,7 @@ class TestTheWeekInNumbers:
 # ─── Rendering ──────────────────────────────────────────────────────────────
 
 
-def _report() -> StoreReport:
+def _report(baseline=()) -> StoreReport:
     orders = [
         _order(1, MON, 1_200, units=1, buyer=10, new=True, first=MON, hour=10, cogs=500),
         _order(2, MON + timedelta(days=1), 2_000, units=2, lines=2_200, cogs=800,
@@ -227,52 +240,171 @@ def _report() -> StoreReport:
         StoreLine(2, "Cream", 1, 1_000), StoreLine(3, "Cleanser & Co", 2, 2_400),
         StoreLine(4, "Cream", 1, 900), StoreLine(5, "Cleanser & Co", 1, 1_200),
     ]
-    return assemble(orders, lines, MON, MON + timedelta(days=6))
+    return assemble(orders, lines, MON, MON + timedelta(days=6), baseline)
+
+
+ALL_FIGURES = {role: role for role in (FIGURE_CARD, FIGURE_WHY, FIGURE_DAYS, FIGURE_HOURS)}
+
+
+class TestTheSalesReportsShape:
+    """The owner's word on the first one (2026-12-07): the design was not the
+    sales report's. These hold it to that report's form."""
+
+    def test_the_view_is_the_week_with_receipts_for_orders(self):
+        view = weekly_view(_report())
+        assert view.sales_type == STORE_SALES_TYPE
+        assert (view.current.revenue, view.current.orders) == (5_300, 4)
+        assert view.previous is not None
+        assert (view.previous.revenue, view.previous.orders) == (1_000, 1)
+        assert [d.orders for d in view.days] == [1, 1, 0, 0, 0, 1, 1]
+        assert len(view.previous_days) == 7 and view.year_ago is None
+
+    def test_a_first_week_has_no_previous_in_the_view(self):
+        report = assemble([_order(1, MON, 1_000)], [], MON, MON + timedelta(days=6))
+        view = weekly_view(report)
+        assert view.previous is None and view.previous_days == []
+
+    def test_the_sections_come_in_the_sales_reports_order(self):
+        rich = format_report_rich(_report(), "https://dash.invalid", "en", ALL_FIGURES)
+        marks = ["<h1>", 'tg://photo?id=card', "<blockquote>", "<table bordered compact>",
+                 "WHY REVENUE CHANGED", 'tg://photo?id=why', "BY DAY", 'tg://photo?id=days',
+                 "BY TIME OF DAY", 'tg://photo?id=hours', "Most often bought on their own",
+                 "How to read this report", "<tg-button-row>"]
+        positions = [rich.index(m) for m in marks]
+        assert positions == sorted(positions), list(zip(marks, positions))
+
+    def test_a_chart_folds_the_table_it_stands_for(self):
+        with_charts = format_report_rich(_report(), lang="en", figures=ALL_FIGURES)
+        assert "<summary>Day table</summary>" in with_charts
+        assert "<summary>Time-of-day table</summary>" in with_charts
+        bare = format_report_rich(_report(), lang="en")
+        assert "<summary>Day table</summary>" not in bare
+        assert "tg://photo" not in bare
+
+    def test_the_lever_is_named_in_bold_in_the_stores_words(self):
+        """From one receipt to four at a higher average: receipts carried it."""
+        rich = format_report_rich(_report(), lang="en")
+        assert "Mainly, <b>there were more receipts</b>" in rich
+        assert "orders" not in rich.split("<blockquote>")[1].split("</blockquote>")[0]
+
+    def test_no_verdict_before_six_weeks_and_one_after(self):
+        assert "note-z" not in format_report_rich(_report([1_000.0] * 5), lang="en")
+        rich = format_report_rich(_report([4_000.0, 5_000, 6_000, 5_500, 4_500, 5_000]),
+                                  lang="en")
+        assert '✅ <a href="#note-z"><b>An ordinary week.</b></a>' in rich
+        assert '<tg-reference name="note-z">' in rich
+
+    def test_this_week_is_bold_beside_last_weeks(self):
+        rich = format_report_rich(_report(), lang="en")
+        assert '<td>Receipts</td><td align="right"><b>4</b></td><td align="right">1</td>' in rich
+
+    def test_a_first_week_leaves_the_comparison_columns_empty(self):
+        report = assemble([_order(1, MON, 1_000)], [], MON, MON + timedelta(days=6))
+        rich = format_report_rich(report, lang="en")
+        assert '<td>Receipts</td><td align="right"><b>1</b></td><td align="right"></td>' in rich
+        assert "WHY REVENUE CHANGED" not in rich
+        assert "1.00 items per receipt; one item only on 100%" in rich
+
+    @pytest.mark.parametrize("lang", ["en", "uk", "ru"])
+    def test_every_block_of_the_day_has_words(self, lang):
+        from core.i18n import t
+
+        for index, (label, _first, _stop) in enumerate(HOUR_BLOCKS):
+            assert block_label(label, lang) == t(f"store.block.{index}", lang)
+            assert not block_label(label, lang).startswith("store.")
 
 
 class TestTheMessage:
     def test_the_rich_form_uses_only_documented_tags(self):
-        tags = set(re.findall(r"<([a-z][a-z0-9-]*)", format_report_rich(_report(), "uk")))
+        rich = format_report_rich(_report(), "https://dash.invalid", "uk", ALL_FIGURES)
+        tags = set(re.findall(r"<([a-z][a-z0-9-]*)", rich))
         assert tags <= SUPPORTED_TAGS, tags - SUPPORTED_TAGS
 
     @pytest.mark.parametrize("lang,title", [
         ("en", "STORE REPORT"), ("uk", "ЗВІТ МАГАЗИНУ"), ("ru", "ОТЧЁТ МАГАЗИНА"),
     ])
     def test_it_renders_in_every_language(self, lang, title):
-        rich = format_report_rich(_report(), lang)
-        plain = format_report(_report(), lang)
+        rich = format_report_rich(_report(), lang=lang, figures=ALL_FIGURES)
+        plain = format_report(_report(), lang=lang)
         assert title in rich
         assert "store." not in rich and "store." not in plain, "a key went untranslated"
+        assert "report." not in rich and "report." not in plain, "a key went untranslated"
 
     def test_a_product_name_is_escaped(self):
         """An ampersand makes Telegram refuse the whole message."""
-        rich = format_report_rich(_report(), "en")
+        rich = format_report_rich(_report(), lang="en")
         assert "Cleanser &amp; Co" in rich and "Cleanser & Co" not in rich
 
     def test_free_orders_are_stated_apart(self):
-        rich = format_report_rich(_report(), "en")
+        rich = format_report_rich(_report(), lang="en")
         assert "(a certificate redeemed or a gift): 1 orders" in rich
+        assert "(a certificate redeemed or a gift): 1 orders" in format_report(_report(), lang="en")
 
     def test_the_week_and_the_numbers_it_states(self):
         report = _report()
         assert report.current.receipts == 4
         assert report.current.revenue == 5_300
         assert report.current.items_per_receipt == pytest.approx(5 / 4)
-        plain = format_report(report, "en")
-        assert "31.08 – 06.09.2026" in plain
-        assert "₴ 5,300 from 4 receipts" in plain
+        plain = format_report(report, lang="en")
+        assert "31.08 – 06.09.2026 · Offline store" in plain
+        assert "<b>₴ 5,300</b>" in plain and "<b>4</b>" in plain
 
     def test_the_fallback_carries_the_same_summary(self):
         report = _report()
-        rich, plain = format_report_rich(report, "uk"), format_report(report, "uk")
-        for needle in ("₴ 5\xa0300", "1,25"):  # a thousands gap that does not wrap
+        rich, plain = format_report_rich(report, lang="uk"), format_report(report, lang="uk")
+        for needle in ("₴ 5\xa0300", "1,25", "<b>чеків стало більше</b>"):
             assert needle in rich and needle in plain, needle
+
+    def test_the_caption_fits_a_photo(self):
+        """The plain form is the card's caption on the second rung."""
+        assert len(format_report(_report(), "https://dash.invalid", "uk")) < 1_000
 
     def test_a_first_week_compares_with_nothing_rather_than_crashing(self):
         report = assemble([_order(1, MON, 1_000)], [], MON, MON + timedelta(days=6))
         assert report.previous.receipts == 0
-        format_report_rich(report, "en")
-        format_report(report, "en")
+        format_report_rich(report, lang="en", figures=ALL_FIGURES)
+        format_report(report, lang="en")
+
+
+class TestThePictures:
+    """The sales report's pictures, drawn for the store. The contract is the
+    sales report's: a PNG, or None — never an exception."""
+
+    @pytest.mark.parametrize("render", [render_store_card, render_store_waterfall,
+                                        render_store_days, render_hours_chart])
+    def test_each_is_a_png_or_nothing(self, render):
+        png = render(_report(), "uk")
+        assert png is None or png.startswith(b"\x89PNG")
+
+    def test_the_card_is_the_sales_reports_size(self):
+        from PIL import Image
+
+        from core.weekly_report_image import H, W
+
+        png = render_store_card(_report(), "ru")
+        if png is None:
+            pytest.skip("no fonts on this host: the card is skipped by design")
+        assert Image.open(io.BytesIO(png)).size == (W, H)
+
+    def test_a_week_without_receipts_by_hour_draws_no_hours(self):
+        report = assemble([], [], MON, MON + timedelta(days=6))
+        assert render_hours_chart(report, "en") is None
+
+    def test_a_drawing_failure_costs_the_picture_and_nothing_else(self, monkeypatch):
+        from core import store_report_image
+
+        def boom(*_a, **_k):
+            raise RuntimeError("no canvas")
+
+        monkeypatch.setattr(store_report_image, "_draw_headline", boom)
+        assert render_store_card(_report(), "en") is None
+
+    def test_the_waterfall_says_receipts(self):
+        from core import store_report_image
+
+        assert set(store_report_image.STORE_EFFECT_WORDS.values()) == {
+            "store.effect_receipts_down", "store.effect_receipts_up",
+            "store.effect_receipt_down", "store.effect_receipt_up"}
 
 
 # ─── Who it goes to ─────────────────────────────────────────────────────────
@@ -312,8 +444,17 @@ class TestTheReads:
             calls.append(list(params))
             return []
 
+        series_asked = []
+
+        async def fake_series(store, before, sales_type, weeks):
+            series_asked.append((before, sales_type, weeks))
+            return [1_000.0, 2_000.0]
+
         monkeypatch.setattr(store_report, "_weekly_run", fake_run)
-        await build_report(None, TODAY)
+        monkeypatch.setattr(store_report, "fetch_weekly_series", fake_series)
+        report = await build_report(None, TODAY)
+        assert series_asked == [(MON, STORE_SALES_TYPE, 12)]
+        assert report.baseline == [1_000.0, 2_000.0]
         orders, lines = calls
         assert orders == [STORE_SALES_TYPE, MON - timedelta(days=7), MON + timedelta(days=6),
                           STORE_SALES_TYPE, STORE_SALES_TYPE,
@@ -401,7 +542,35 @@ class TestTheReadsInPostgres:
 
 class StoreReportJob:
     ADMINS = TrafficReportJob.ADMINS
-    _capture = staticmethod(TrafficReportJob._capture)
+
+    @staticmethod
+    def _capture(monkeypatch, rich=2, text=2, photo=2, card=b"\x89PNG card"):
+        """The three rungs' transports, and the card's renderer: a card that
+        renders whatever fonts the host has, so the ladder is what is tested."""
+        from core import store_report_image
+
+        sent = {"rich": [], "photo": [], "text": []}
+
+        async def _rich(html, media=None, chat_ids=None, **kwargs):
+            sent["rich"].append({"html": html, "media": dict(media or {}),
+                                 "chat_ids": list(chat_ids or [])})
+            return rich
+
+        async def _photo(image, caption="", chat_ids=None, **kwargs):
+            sent["photo"].append({"image": image, "caption": caption,
+                                  "chat_ids": list(chat_ids or [])})
+            return photo
+
+        async def _text(body, chat_ids=None, **kwargs):
+            sent["text"].append({"body": body, "chat_ids": list(chat_ids or [])})
+            return text
+
+        monkeypatch.setattr("core.telegram_alerts.send_rich_message_http", _rich)
+        monkeypatch.setattr("core.telegram_alerts.send_admin_photo_http", _photo)
+        monkeypatch.setattr("core.telegram_alerts.send_admin_message_http", _text)
+        monkeypatch.setattr(store_report_image, "render_store_card",
+                            lambda report, lang="uk": card)
+        return sent
 
     def _wire(self, monkeypatch, store, tmp_path, report):
         import importlib
@@ -530,14 +699,54 @@ class TestTheScheduledJob(StoreReportJob):
         assert sent["rich"] == []
 
     @pytest.mark.asyncio
-    async def test_a_rejected_rich_message_falls_back_to_text(self, tmp_path, monkeypatch):
+    async def test_the_rich_form_carries_the_pictures_it_names(self, tmp_path, monkeypatch):
+        store = await _job_store(tmp_path)
+        week_start = await _seed_gold(store)
+        scheduler = self._wire(monkeypatch, store, tmp_path, _job_report(week_start))
+        sent = self._capture(monkeypatch)
+        result = await scheduler._run_store_report()
+        assert result["card"] is True
+        for call in sent["rich"]:
+            assert FIGURE_CARD in call["media"]
+            for role in call["media"]:
+                assert f"tg://photo?id={role}" in call["html"]
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_rich_message_falls_back_to_the_card(self, tmp_path, monkeypatch):
+        """The sales report's second rung: the card, the plain report as its
+        caption, in one message."""
         store = await _job_store(tmp_path)
         week_start = await _seed_gold(store)
         scheduler = self._wire(monkeypatch, store, tmp_path, _job_report(week_start))
         sent = self._capture(monkeypatch, rich=0)
         result = await scheduler._run_store_report()
+        assert result["sent"] is True and result["rich"] is False and result["card"] is True
+        assert len(sent["photo"]) == 1 and sent["text"] == []
+        assert sent["photo"][0]["image"] == b"\x89PNG card"
+        assert "₴ 1" in sent["photo"][0]["caption"]
+
+    @pytest.mark.asyncio
+    async def test_without_a_card_it_falls_back_to_text(self, tmp_path, monkeypatch):
+        store = await _job_store(tmp_path)
+        week_start = await _seed_gold(store)
+        scheduler = self._wire(monkeypatch, store, tmp_path, _job_report(week_start))
+        sent = self._capture(monkeypatch, rich=0, card=None)
+        result = await scheduler._run_store_report()
+        assert result["sent"] is True and result["card"] is False
+        assert sent["photo"] == [] and len(sent["text"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_the_sales_reports_rollback_switch_turns_the_rich_form_off(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.setenv("KS_WEEKLY_REPORT_RICH", "0")
+        store = await _job_store(tmp_path)
+        week_start = await _seed_gold(store)
+        scheduler = self._wire(monkeypatch, store, tmp_path, _job_report(week_start))
+        sent = self._capture(monkeypatch)
+        result = await scheduler._run_store_report()
         assert result["sent"] is True and result["rich"] is False
-        assert len(sent["text"]) == 1
+        assert sent["rich"] == [] and len(sent["photo"]) == 1
 
     @pytest.mark.asyncio
     async def test_a_send_that_reached_nobody_leaves_the_week_pending(
@@ -546,7 +755,7 @@ class TestTheScheduledJob(StoreReportJob):
         store = await _job_store(tmp_path)
         week_start = await _seed_gold(store)
         scheduler = self._wire(monkeypatch, store, tmp_path, _job_report(week_start))
-        self._capture(monkeypatch, rich=0, text=0)
+        self._capture(monkeypatch, rich=0, photo=0, text=0)
         result = await scheduler._run_store_report()
         assert result["sent"] is False and result["reason"] == "not_delivered"
         assert not ledger
