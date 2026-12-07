@@ -162,6 +162,8 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
 | `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
 | `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the figures its roles give (null for the rest) — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
+| `/api/assortment/stops` | The goods no longer bought (tab `inventory`): every standing mark — a product or a whole brand — oldest first, with `stoppedByMe`, never who. POST (`inventory` edit) marks one: `{"productId"}` or `{"brand"}`, `note` optional; a good marked already answers the mark that stands, `created: false`. See "The goods no longer bought" (`core/purchase_stops.py`) |
+| `/api/assortment/stops/{id}` | Bring a good back (DELETE, `inventory` edit): its mark stops standing and stays in the history; 404 when no standing mark has this id |
 | `/api/categories` | Root categories list |
 | `/api/categories/{id}/children` | Subcategories for parent |
 | `/api/brands` | All brands list |
@@ -327,6 +329,7 @@ meta ──── the store's own bookkeeping
 - `app.order_backfill_misses` - ids KeyCRM cannot supply, or supplies without line items, so a repair job cannot loop on them forever. The two kinds are skipped differently (`core/pg_orders_read.py`): an id the gap scan found absent upstream is never asked for again (`order_id_gaps` excludes every ledgered id, whatever its age), while an order KeyCRM served without line items is re-fetched by the half-written repair once its `checked_at` is 30 days old (`MISS_RETRY_DAYS`), and each such re-fetch that comes back empty restamps it
 - `app.weekly_report_sends` / `app.traffic_report_sends` - one row per week delivered; what keeps a daily job to one message a week and makes a missed Monday recoverable
 - `app.promotion_versions` - every saved state of a planned promotion (revision 0039): the current state is the highest `version`, the state as of T the highest recorded at T or earlier; a promotion's id comes from the sequence `app.promotion_ids`. Append-only, one writer, `core/promotions.py` (see "Календарь акций"). `source` is `form`, `form_from_sms`, or `sms_auto` (revision 0040: written by the server when an SMS send creates the promotion; the promotion is unconfirmed while its current version carries it)
+- `app.purchase_stops` - the goods the shop no longer buys (revision 0045): a product, or a whole brand by `brand_key` (casefolded and stripped, in Python), standing while `restored_at` is NULL. Never deleted: the history of the decisions. One writer, `core/purchase_stops.py` (see "The goods no longer bought")
 - `app.promotion_checkins` - the answers to the bot's Monday question; `none` is an answer and is kept. Written by the bot through its store port (`core.promo_asks.RECORD_NONE_SQL`)
 - `app.promotion_asks` - one row per ISO week the Monday question went out (`week_start`, its Monday): the ledger of the daily `promo_weekly_ask`
 - `app.ad_spend_daily` / `app.ad_accounts` - the ad spend imported from Meta (revision 0043): one row per (platform, account, campaign, day) in the account's currency, `campaign_id IS NULL` the account's own total (read one grain or the other, never their sum), and the accounts with the import's progress (`synced_from`..`synced_through`). `app` because Meta keeps 37 months and older spend exists here alone; one writer, `core/ad_spend.py`. `bronze.nbu_rates` - the NBU's rate per (currency, day) for them, `rate_date` earlier than `date` when carried forward; one writer, `core/nbu_rates.py` (see "Ad spend from Meta")
@@ -986,8 +989,10 @@ customers are different lists. `GET /api/assortment/matrix`
   whose first order held two goods is reached once. Sunscreen stays in this
   one: it is traffic in season.
 - **In neither**: testers, gift certificates, ₴1 gifts, items marked not for
-  sale (`core.stock_margin.kind_of`, «не для продажу», «пробник»), and a
-  product the catalogue no longer holds. **Names are judged in Python**: the
+  sale (`core.stock_margin.kind_of`, «не для продажу», «пробник»), a product
+  the catalogue no longer holds, and a good marked as no longer bought ("The
+  goods no longer bought", below). A marked good's profit is out of the
+  core's total too, and the new customers who came with it still count. **Names are judged in Python**: the
   production database's ctype is C, where `~*`, `ILIKE` and `lower()` leave
   Cyrillic as it is, and a pattern for «сонцезах» missed «Сонцезахисний» in a
   hand-made list of the core. A test holds both queries free of name patterns.
@@ -1010,6 +1015,39 @@ customers are different lists. `GET /api/assortment/matrix`
 - Held by `tests/unit/test_assortment_matrix.py` (the rule and the route, on
   invented rows) and `tests/integration/test_assortment_matrix_read.py` (the
   two queries, on a live Postgres).
+
+### The goods no longer bought (/inventory, «Дозаказ»)
+
+On 2026-12-07 the owner, going through «Дозаказ», said which goods will not be
+bought again. Nothing could hold that: KeyCRM's `is_archived` is not landed,
+and archiving there is a decision for the whole CRM. He chose a mark on the
+page («Кнопкой на странице»): `app.purchase_stops` (revision 0045), written
+by `core/purchase_stops.py` alone.
+
+- **A mark is a product or a whole brand.** A brand mark covers every
+  product whose brand is the same casefolded and stripped (`brand_key`,
+  judged in Python for the C ctype's sake). A product's own mark comes before
+  its brand's (`Stops.of`). At most one standing mark per product and per
+  brand, held by two partial unique indexes; marking again answers the mark
+  that stands.
+- **Bringing a good back sets `restored_at`.** A row is never deleted, so the
+  table is the history of the decisions. Bound: a row per human decision,
+  dozens a year.
+- **A standing mark** takes the good out of both assortment matrices and, on
+  the page's side, out of «Дозаказ»'s order and tiles into a fold «Сняты с
+  закупки», from which it can be brought back.
+- **Who** marked a good is stored, never served: `stoppedByMe` only, as
+  /marketing's promotions answer. `view` on `inventory` lists the marks;
+  `edit` (editor and admin) makes and restores them.
+- **Its first rows are the owner's decisions** of that day, inserted by the
+  revision into an empty table only: the LALARECIPE Hemp Seed line (four
+  products and five testers), the Bakuchinol Eye Cream 20 + 20 ml, and the
+  brand Orgahue. The EMS Lift Pro eye cream is another product and stays.
+- **The downgrade keeps the table** (decision D2's reason: decisions nothing
+  can give back); `alembic downgrade 0044_k2_catalogue_live` moves the stamp.
+- Held by `tests/unit/test_purchase_stops.py` (the revision, the body, the
+  routes and the one writer) and `tests/integration/test_purchase_stops_pg.py`
+  (the indexes, two presses at once, the history, the first rows).
 
 ### Revenue Prediction (LightGBM)
 - Trains on ~780 days of historical daily revenue data from `gold_daily_revenue`
@@ -5189,4 +5227,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-07 (the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

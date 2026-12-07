@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from core import assortment_matrix as am
-from core import read_fallback
+from core import purchase_stops, read_fallback
 from core.assortment_matrix import ProductFacts
 
 TODAY = date(2026, 12, 7)
@@ -233,13 +233,13 @@ class TestTheTrafficMatrix:
 
 # ─── the answer ──────────────────────────────────────────────────────────────
 
-# FACTS_SQL's columns: product, name, price, first seen, months sold, retail gross profit.
+# FACTS_SQL's columns: product, name, price, first seen, months sold, retail gross profit, brand.
 # 2 came in August: four months in the catalogue, sold in all four.
 FACTS = [
-    (1, "Water Cream", Decimal("500.00"), date(2025, 1, 10), 6, Decimal("6000.00")),
-    (2, "Glow Serum", Decimal("800.00"), date(2026, 8, 10), 4, Decimal("2000.00")),
-    (3, "Cleansing Foam", Decimal("300.00"), None, 4, Decimal("100.00")),
-    (4, "Toner", Decimal("200.00"), None, 6, Decimal("1900.00")),
+    (1, "Water Cream", Decimal("500.00"), date(2025, 1, 10), 6, Decimal("6000.00"), "Brand A"),
+    (2, "Glow Serum", Decimal("800.00"), date(2026, 8, 10), 4, Decimal("2000.00"), "Brand A"),
+    (3, "Cleansing Foam", Decimal("300.00"), None, 4, Decimal("100.00"), "Brand B"),
+    (4, "Toner", Decimal("200.00"), None, 6, Decimal("1900.00"), None),
 ]
 # Ten new customers: four came with 1, four with 3, one with 2, one with a gift.
 FIRST_ORDERS = first_orders({1: (1, 2, 3, 4), 3: (5, 6, 7, 8), 2: (9,)}, free=(10,))
@@ -286,11 +286,39 @@ class TestTheAnswer:
 
     def test_the_rows_as_the_driver_returns_them(self):
         """NULLs and floats from the driver, read the way the rule needs."""
-        (facts,) = am.facts_from_rows([(7, None, 12.5, None, None, None)])
+        (facts,) = am.facts_from_rows([(7, None, 12.5, None, None, None, None)])
         assert facts == ProductFacts(product_id=7, name="", price=Decimal("12.5"),
                                      first_seen=None, sale_months=0, retail_gp=Decimal(0))
-        (unpriced,) = am.facts_from_rows([(8, "Mask", None, None, 3, 10.1)])
+        (unpriced,) = am.facts_from_rows([(8, "Mask", None, None, 3, 10.1, "Brand")])
         assert unpriced.price is None and unpriced.retail_gp == Decimal("10.1")
+        assert unpriced.brand == "Brand"
+
+
+def stop_rows(*marks):
+    """`purchase_stops.STANDING_SQL`'s rows: (product_id, brand) per mark."""
+    at = datetime(2026, 12, 7, tzinfo=timezone.utc)
+    return [(i, product, brand, None, None, at) for i, (product, brand) in enumerate(marks, 1)]
+
+
+class TestGoodsNoLongerBought:
+    def test_a_stopped_product_is_in_neither_and_out_of_the_total(self):
+        """1 was in both. Without it 2 makes half of what is left and is in
+        the core, where it was second; 3 is the only traffic; the customers
+        who came with 1 are still new customers."""
+        answer = am.build(TODAY, FACTS, FIRST_ORDERS, stop_rows((1, None))).as_json(
+            include_profit=True)
+        assert [(m["productId"], m["roles"]) for m in answer["members"]] == [
+            (2, ["profit_core"]), (3, ["traffic"])]
+        assert answer["newCustomers"] == 10
+
+    def test_a_brand_mark_stops_every_product_of_the_brand_casefolded(self):
+        answer = am.build(TODAY, FACTS, FIRST_ORDERS, stop_rows((None, "  brand a "))).as_json(
+            include_profit=True)
+        assert [m["productId"] for m in answer["members"]] == [3]
+
+    def test_a_mark_for_another_good_changes_nothing(self):
+        assert am.build(TODAY, FACTS, FIRST_ORDERS, stop_rows((99, None), (None, "Other"))) \
+            == matrices()
 
 
 class TestCompute:
@@ -300,11 +328,12 @@ class TestCompute:
 
         async def fetch_many(queries):
             asked.extend(queries)
-            return [FACTS, FIRST_ORDERS]
+            return [FACTS, FIRST_ORDERS, []]
 
         monkeypatch.setattr("core.pg_inventory_read.fetch_many", fetch_many)
         result = await am.compute(TODAY)
-        assert asked == [(am.FACTS_SQL, (START, END)), (am.FIRST_ORDERS_SQL, (START, END))]
+        assert asked == [(am.FACTS_SQL, (START, END)), (am.FIRST_ORDERS_SQL, (START, END)),
+                         (purchase_stops.STANDING_SQL, ())]
         assert result == matrices()
 
     @pytest.mark.asyncio
@@ -313,7 +342,7 @@ class TestCompute:
 
         async def fetch_many(queries):
             asked.extend(queries)
-            return [[], []]
+            return [[], [], []]
 
         monkeypatch.setattr("core.pg_inventory_read.fetch_many", fetch_many)
         monkeypatch.setattr(am, "kyiv_today", lambda: date(2026, 1, 15))

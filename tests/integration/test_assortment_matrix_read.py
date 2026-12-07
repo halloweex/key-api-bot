@@ -146,19 +146,20 @@ async def test_the_facts_of_each_product(seeded):
     # June 2 × 300; July the shop's 250 and nobody's 300; August 300 twice;
     # November 300. Not the day before the window or its end, wholesale, the
     # return, nor the source that is not revenue.
-    name, price, first_seen, months, gp = rows[1]
-    assert (name, price, first_seen, months) == ("Water Cream", Decimal("520"), date(2025, 1, 10), 4)
+    name, price, first_seen, months, gp, brand = rows[1]
+    assert (name, price, first_seen, months, brand) == (
+        "Water Cream", Decimal("520"), date(2025, 1, 10), 4, "Brand")
     assert gp == Decimal(600 + 550 + 600 + 300)
 
     # Glow Serum: June and September; the ₴1 gifts and the wholesale order
     # are no sales.
-    assert rows[2][3:] == (2, Decimal(1000))
+    assert rows[2][3:5] == (2, Decimal(1000))
 
     # The tester has its row: the rule in Python leaves it out, by name.
-    assert rows[3][3:] == (1, Decimal(450))
+    assert rows[3][3:5] == (1, Decimal(450))
 
     # No purchase price: it sold in two months, and earned nothing countable.
-    assert rows[5][3:] == (2, Decimal(0))
+    assert rows[5][3:5] == (2, Decimal(0))
 
 
 @pytest.mark.asyncio
@@ -199,3 +200,23 @@ async def test_the_answer_end_to_end(seeded):
          "coreMonths": 4, "coreMonthsOf": 6,
          "newCustomers": None, "newShare": None, "newMonths": None},
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_standing_mark_takes_a_good_out(seeded):
+    """Water Cream marked as no longer bought (`core/purchase_stops.py`): it
+    is in neither matrix, and with it out nothing is left of the core. Its
+    customers are still new customers. The mark is the test's own, removed
+    after it; the revision's first rows name other products."""
+    from core import assortment_matrix as am
+
+    async with seeded.acquire() as conn:
+        mark = await conn.fetchval(
+            "INSERT INTO app.purchase_stops (product_id, note) VALUES (1, 'test') RETURNING id")
+    try:
+        answer = (await am.compute(TODAY)).as_json(include_profit=True)
+        assert answer["members"] == []
+        assert answer["newCustomers"] == 10
+    finally:
+        async with seeded.acquire() as conn:
+            await conn.execute("DELETE FROM app.purchase_stops WHERE id = $1", mark)

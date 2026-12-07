@@ -32,7 +32,10 @@ one: it is traffic in season.
 
 A product may be in both. Testers, gift certificates, ₴1 gifts and items
 marked not for sale are in neither, by `core.stock_margin.kind_of` and
-`NOT_FOR_SALE_WORDS`. **Names are judged here, in Python**: the production
+`NOT_FOR_SALE_WORDS`. Nor is a good marked as no longer bought
+(`core/purchase_stops.py`, by product or by brand): the matrices are what the
+shop will keep buying, so its profit is out of the core's total as well, and
+the new customers who came with it still count among the new customers. **Names are judged here, in Python**: the production
 database's ctype is C, where `~*` and `lower()` leave Cyrillic as it is, so a
 pattern for «сонцезах» in SQL would not see «Сонцезахисний» — which is how a
 tinted sunscreen once got into a hand-made list of the core.
@@ -40,7 +43,7 @@ tinted sunscreen once got into a hand-made list of the core.
 **Computed on request, not stored.** Membership has no table yet, so there are
 no manual pins, no history, and no exit rule (a member leaving only after two
 failing months while in stock); that is the second stage, with a revision of
-its own. Until then a product out of stock long enough to lose its profit
+its own. The one hand-made input is the mark that a good is no longer bought. Until then a product out of stock long enough to lose its profit
 leaves the core by the rule, and the «Дозаказ» page's group of products long
 gone but sold well is where it still shows. Both queries read full months that
 are over, so the answer moves only when a month ends or an order inside the
@@ -58,7 +61,7 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-from core import read_fallback
+from core import purchase_stops, read_fallback
 from core.stock_margin import GOODS, kind_of
 
 KYIV = ZoneInfo("Europe/Kyiv")
@@ -87,7 +90,7 @@ WITH cost AS (
     GROUP BY o.product_id
 ), catalogue AS (
     SELECT product_id, MIN(name) AS name, MAX(price) AS price,
-           MIN(first_seen_at) AS first_seen
+           MIN(first_seen_at) AS first_seen, MIN(brand) AS brand
     FROM app.sku_inventory_status
     GROUP BY product_id
 ), months AS (
@@ -103,10 +106,10 @@ WITH cost AS (
 )
 SELECT c.product_id, c.name, c.price, c.first_seen,
        COUNT(m.month) FILTER (WHERE m.units > 0) AS sale_months,
-       COALESCE(SUM(m.gp), 0) AS retail_gp
+       COALESCE(SUM(m.gp), 0) AS retail_gp, c.brand
 FROM catalogue c
 LEFT JOIN months m ON m.product_id = c.product_id
-GROUP BY c.product_id, c.name, c.price, c.first_seen
+GROUP BY c.product_id, c.name, c.price, c.first_seen, c.brand
 """
 
 # Every new customer of the window [start, end) — the first non-return retail
@@ -172,6 +175,7 @@ class ProductFacts:
     first_seen: Optional[date]
     sale_months: int       # months of the window with retail sales
     retail_gp: Decimal     # retail gross profit over the window
+    brand: Optional[str] = None
 
 
 def facts_from_rows(rows: Iterable[Sequence[Any]]) -> List[ProductFacts]:
@@ -181,7 +185,7 @@ def facts_from_rows(rows: Iterable[Sequence[Any]]) -> List[ProductFacts]:
             product_id=int(r[0]), name=r[1] or "",
             price=Decimal(str(r[2])) if r[2] is not None else None,
             first_seen=r[3], sale_months=int(r[4] or 0),
-            retail_gp=Decimal(str(r[5] or 0)),
+            retail_gp=Decimal(str(r[5] or 0)), brand=r[6],
         )
         for r in rows
     ]
@@ -318,10 +322,14 @@ class Matrices:
 
 
 def build(today: date, facts_rows: Iterable[Sequence[Any]],
-          first_order_rows: Iterable[Sequence[Any]]) -> Matrices:
-    """Both matrices from the two queries' rows."""
+          first_order_rows: Iterable[Sequence[Any]],
+          stop_rows: Iterable[Sequence[Any]] = ()) -> Matrices:
+    """Both matrices from the queries' rows. A good a standing mark stops
+    (`purchase_stops.STANDING_SQL`'s rows) is no product of either."""
     start, end = window(today)
-    facts = facts_from_rows(facts_rows)
+    stops = purchase_stops.from_rows(stop_rows)
+    facts = [f for f in facts_from_rows(facts_rows)
+             if not stops.stopped(f.product_id, f.brand)]
     by_id = {f.product_id: f for f in facts}
     core = {f.product_id for f in profit_core(facts, end)}
     new = traffic(first_order_rows, {f.product_id: f.name for f in facts})
@@ -354,10 +362,11 @@ async def compute(today: Optional[date] = None) -> Matrices:
     today = today or kyiv_today()
     start, end = window(today)
     try:
-        facts_rows, first_order_rows = await pg_inventory_read.fetch_many([
+        facts_rows, first_order_rows, stop_rows = await pg_inventory_read.fetch_many([
             (FACTS_SQL, (start, end)),
             (FIRST_ORDERS_SQL, (start, end)),
+            (purchase_stops.STANDING_SQL, ()),
         ])
     except Exception as exc:  # noqa: BLE001 — every failure is the refusal
         raise read_fallback.refuse("inventory", exc)
-    return build(today, facts_rows, first_order_rows)
+    return build(today, facts_rows, first_order_rows, stop_rows)

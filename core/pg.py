@@ -141,7 +141,14 @@ VERSION_TABLE = "alembic_version"
 # 0043_ad_spend` with the 0044 migrate image, which drops them and revokes
 # the grants — after `executor:k2:categories` and `executor:k2:products` are
 # set back to `python`.
-REQUIRED_REVISION = "0044_k2_catalogue_live"
+#
+# 0045 is the goods the shop no longer buys (the owner's choice of
+# 2026-12-07, «Кнопкой на странице»): `app.purchase_stops`, written by
+# `core/purchase_stops.py`, its first rows the owner's decisions of that day.
+# The shape of 0043: an image-only rollback below it needs `alembic downgrade
+# 0044_k2_catalogue_live` with the 0045 migrate image first; the downgrade
+# moves the stamp and keeps the table, which an older image never names.
+REQUIRED_REVISION = "0045_purchase_stops"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()
