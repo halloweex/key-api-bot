@@ -177,14 +177,16 @@ class TestWhichMarkStopsAGood:
         assert not self.STOPS.stopped(1, "")
 
     def test_the_rows_as_the_driver_returns_them(self):
-        stops = ps.from_rows([(7, None, "Orgahue", "gone", 42, AT), (8, 447, None, None, None, AT)])
+        stops = ps.from_rows([(7, None, "Orgahue", "gone", 42, AT, None),
+                              (8, 447, None, None, None, AT, "Eye Cream")])
         assert stops.marks == (
-            ps.Stop(7, None, "Orgahue", "gone", 42, AT), ps.Stop(8, 447, None, None, None, AT))
+            ps.Stop(7, None, "Orgahue", "gone", 42, AT),
+            ps.Stop(8, 447, None, None, None, AT, "Eye Cream"))
 
     def test_who_marked_it_is_only_ever_you_or_not(self):
         m = mark(5, product=447, by=42)
-        assert m.to_json(42) == {"id": 5, "productId": 447, "brand": None, "note": None,
-                                 "stoppedAt": AT.isoformat(), "stoppedByMe": True}
+        assert m.to_json(42) == {"id": 5, "productId": 447, "name": None, "brand": None,
+                                 "note": None, "stoppedAt": AT.isoformat(), "stoppedByMe": True}
         assert m.to_json(43)["stoppedByMe"] is False
         assert m.to_json(None)["stoppedByMe"] is False
         assert mark(6, product=1).to_json(None)["stoppedByMe"] is False

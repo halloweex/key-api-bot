@@ -162,7 +162,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
 | `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
 | `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the figures its roles give (null for the rest) — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
-| `/api/assortment/stops` | The goods no longer bought (tab `inventory`): every standing mark — a product or a whole brand — oldest first, with `stoppedByMe`, never who. POST (`inventory` edit) marks one: `{"productId"}` or `{"brand"}`, `note` optional; a good marked already answers the mark that stands, `created: false`. See "The goods no longer bought" (`core/purchase_stops.py`) |
+| `/api/assortment/stops` | The goods no longer bought (tab `inventory`): every standing mark — a product, with its name from `bronze.products`, or a whole brand — oldest first, with `stoppedByMe`, never who. POST (`inventory` edit) marks one: `{"productId"}` or `{"brand"}`, `note` optional; a good marked already answers the mark that stands, `created: false`. See "The goods no longer bought" (`core/purchase_stops.py`) |
 | `/api/assortment/stops/{id}` | Bring a good back (DELETE, `inventory` edit): its mark stops standing and stays in the history; 404 when no standing mark has this id |
 | `/api/categories` | Root categories list |
 | `/api/categories/{id}/children` | Subcategories for parent |
@@ -1037,7 +1037,9 @@ by `core/purchase_stops.py` alone.
   the page's side, out of «Дозаказ»'s order and tiles into a fold «Сняты с
   закупки», from which it can be brought back.
 - **Who** marked a good is stored, never served: `stoppedByMe` only, as
-  /marketing's promotions answer. `view` on `inventory` lists the marks;
+  /marketing's promotions answer. A product's mark carries the product's
+  name from `bronze.products`, so the page names a good long gone from its
+  list; a brand's mark has none. `view` on `inventory` lists the marks;
   `edit` (editor and admin) makes and restores them.
 - **Its first rows are the owner's decisions** of that day, inserted by the
   revision into an empty table only: the LALARECIPE Hemp Seed line (four

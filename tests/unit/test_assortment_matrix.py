@@ -297,7 +297,7 @@ class TestTheAnswer:
 def stop_rows(*marks):
     """`purchase_stops.STANDING_SQL`'s rows: (product_id, brand) per mark."""
     at = datetime(2026, 12, 7, tzinfo=timezone.utc)
-    return [(i, product, brand, None, None, at) for i, (product, brand) in enumerate(marks, 1)]
+    return [(i, product, brand, None, None, at, None) for i, (product, brand) in enumerate(marks, 1)]
 
 
 class TestGoodsNoLongerBought:

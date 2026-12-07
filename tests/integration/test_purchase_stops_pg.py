@@ -8,6 +8,7 @@ the routes; this holds what only the server can say:
 - a second press answers the mark that stands;
 - two presses at once make one mark;
 - bringing a good back keeps its history;
+- a product's mark carries its name from the catalogue;
 - the revision's first rows are the owner's decisions.
 
 Invented ids and brands, far from the catalogue's (the repository is public).
@@ -101,6 +102,26 @@ async def test_bringing_a_good_back_keeps_the_history(pool):
             "SELECT id, restored_by, restored_at IS NOT NULL AS restored "
             "FROM app.purchase_stops WHERE product_id = $1 ORDER BY id", PRODUCT + 2)
     assert [tuple(r) for r in rows] == [(first.id, 43, True), (second.id, None, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_product_s_mark_carries_its_name(pool):
+    """The page names a stopped good that left its list long ago: the name
+    comes from bronze.products, on the mark as made and as read."""
+    from core import purchase_stops as ps
+
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO bronze.products (id, name) VALUES ($1, 'Invented Cream')",
+                           PRODUCT + 4)
+    try:
+        made, _ = await ps.stop(ps.StopIn(PRODUCT + 4, None, None), by=None)
+        assert made.name == "Invented Cream"
+        assert (await ps.standing()).of(PRODUCT + 4, None).name == "Invented Cream"
+        brand, _ = await ps.stop(ps.StopIn(None, BRAND, None), by=None)
+        assert brand.name is None
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM bronze.products WHERE id = $1", PRODUCT + 4)
 
 
 @pytest.mark.asyncio

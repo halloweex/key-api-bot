@@ -22,6 +22,9 @@ writer.
   table is the history of the decisions.
 - **Who marked a good is stored, never served.** The page is told only
   whether it was the caller (`stoppedByMe`), as /marketing's promotions are.
+- **A product's mark carries its name** from `bronze.products`, which keeps
+  every product KeyCRM ever served: the page names a stopped good that has
+  long left its list. A brand's mark has none.
 
 Reads go through `core.pg_inventory_read`, after `require_revision()`. A
 read that fails is the 503 naming `inventory` at the route. A write that
@@ -42,29 +45,34 @@ FIELDS = ("productId", "brand", "note")
 
 _COLUMNS = "id, product_id, brand, note, stopped_by, stopped_at"
 
-# Every standing mark, oldest first, in `_COLUMNS`' order.
-STANDING_SQL = f"""
-SELECT {_COLUMNS}
-FROM app.purchase_stops
-WHERE restored_at IS NULL
-ORDER BY stopped_at, id
+# A mark's columns and its product's name, in `stop_from_row`'s order, over
+# `s`, a set of marks.
+_NAMED = """
+SELECT s.id, s.product_id, s.brand, s.note, s.stopped_by, s.stopped_at, p.name
+FROM {marks} s
+LEFT JOIN bronze.products p ON p.id = s.product_id
+"""
+
+# Every standing mark, oldest first.
+STANDING_SQL = _NAMED.format(marks="app.purchase_stops") + """\
+WHERE s.restored_at IS NULL
+ORDER BY s.stopped_at, s.id
 """
 
 _INSERT_SQL = f"""
-INSERT INTO app.purchase_stops (product_id, brand, brand_key, note, stopped_by)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT DO NOTHING
-RETURNING {_COLUMNS}
+WITH made AS (
+    INSERT INTO app.purchase_stops (product_id, brand, brand_key, note, stopped_by)
+    VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT DO NOTHING
+    RETURNING {_COLUMNS}
+)""" + _NAMED.format(marks="made")
+
+_STANDING_PRODUCT_SQL = _NAMED.format(marks="app.purchase_stops") + """\
+WHERE s.restored_at IS NULL AND s.product_id = $1
 """
 
-_STANDING_PRODUCT_SQL = f"""
-SELECT {_COLUMNS} FROM app.purchase_stops
-WHERE restored_at IS NULL AND product_id = $1
-"""
-
-_STANDING_BRAND_SQL = f"""
-SELECT {_COLUMNS} FROM app.purchase_stops
-WHERE restored_at IS NULL AND brand_key = $1
+_STANDING_BRAND_SQL = _NAMED.format(marks="app.purchase_stops") + """\
+WHERE s.restored_at IS NULL AND s.brand_key = $1
 """
 
 _RESTORE_SQL = """
@@ -100,12 +108,14 @@ class Stop:
     note: Optional[str]
     stopped_by: Optional[int]
     stopped_at: datetime
+    name: Optional[str] = None      # the product's, from bronze.products
 
     def to_json(self, viewer: Optional[int]) -> Dict[str, Any]:
         """The mark as the page reads it: who made it only as «you» or not."""
         return {
             "id": self.id,
             "productId": self.product_id,
+            "name": self.name,
             "brand": self.brand,
             "note": self.note,
             "stoppedAt": self.stopped_at.isoformat(),
@@ -114,7 +124,7 @@ class Stop:
 
 
 def stop_from_row(row: Sequence[Any]) -> Stop:
-    """A row in `_COLUMNS`' order."""
+    """A row of `STANDING_SQL`: the mark's columns, then its product's name."""
     return Stop(
         id=int(row[0]),
         product_id=None if row[1] is None else int(row[1]),
@@ -122,6 +132,7 @@ def stop_from_row(row: Sequence[Any]) -> Stop:
         note=row[3],
         stopped_by=None if row[4] is None else int(row[4]),
         stopped_at=row[5],
+        name=row[6],
     )
 
 
