@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.393
+
+- feat(bot): a weekly report of the offline store
+- feat(rust): the trend's header filters are answered by the pilot
+
+
 ## 3.0.392
 
 - feat(rust): К2 step 4 for chain 4, the buyers written live by the worker

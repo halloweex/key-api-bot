@@ -2279,6 +2279,7 @@ whole reason the group is read from the source now.
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
 | `traffic_report` | daily 09:45 | last complete week's attribution to the admins — sends once, then quiet |
+| `store_report` | daily 10:00 | the offline store's last complete week to the admins and `KS_STORE_REPORT_RECIPIENTS` — sends once, then quiet; its row in `weekly_report_sends` is sales type `offline` |
 | `bot_memory_watch` | every 30 min (bot) | бот сторожит свои 512 МБ тем же evaluator'ом; предыдущий сэмпл — в `data/memory-bot-last.json` (OOM-счётчик ядра сбрасывается при recreate) |
 
 **Who executes a job: Python, or a Rust process — and one run at a time**
@@ -2757,8 +2758,9 @@ production, so the first delivery is Monday 2026-09-14.
 This was the **only** `chat_ids` override in the repository that can widen an
 audience rather than narrow one until the Monday question about promotions
 (revision 0039) joined it on the same terms — `KS_PROMO_ASK_RECIPIENTS`, a
-list a human typed, empty by default; `tests/unit/test_alert_recipients.py`
-names both at the site of the guard.
+list a human typed, empty by default — and then the store report
+(`KS_STORE_REPORT_RECIPIENTS`, below); `tests/unit/test_alert_recipients.py`
+names all three at the site of the guard.
 
 Same shape as the sales report otherwise: last complete Monday–Sunday week, a
 daily tick against its own ledger (`traffic_report_sends` — its own table,
@@ -2767,6 +2769,52 @@ not one), the rich form with plain text under it, campaigns ranked by hryvnia
 moved rather than by percent, and one picture — the sales report's channel
 chart fed platform totals, so the two reports do not grow two visual
 languages for one idea.
+
+### The third weekly message: the offline store
+
+`core/store_report.py`, job `store_report`, daily 10:00 Kyiv. The sales
+report is the online shop's (`retail`); the store (KeyCRM source 7, sales
+type `offline`) was in no weekly message. Its first weeks showed which
+numbers move it, and the report carries those rather than the online
+report's (owner's decision, 2026-12-07):
+
+- **The receipt**: revenue, receipts, the average receipt, **items per
+  receipt** and the **share of one-item receipts**, beside the week before.
+  The products most often bought alone (two receipts or more) are listed
+  open, the week's best sellers under a fold.
+- **A phone on the receipt** (`buyer_id` present): a receipt without a buyer
+  cannot be written to again, so the share is a habit at the till.
+- **New and returning are people**: Silver's `is_new_customer`, and a buyer
+  whose first paid day in the store came before the receipt's day.
+- **Margin at today's purchase price**, as /margin takes it (one price per
+  SKU, `MAX(purchased_price)`), on what was paid: each order's costed lines
+  carry their share of its paid total, so a receipt's discount lowers the
+  margin. Lines without a purchase price are left out of it.
+- **By day and by time of day** (`HOUR_BLOCKS`: before 12, 12–16, 16–19,
+  19 and later, in Kyiv), because that is how shifts are set.
+
+**A free order is not a receipt.** Goods out and nothing paid would be a ₴0
+receipt with several items and move every average. It is a certificate
+redeemed (its money counted when it was sold, the owner's 2026-11-14 rule
+for retail) or goods given away, and nothing in the data tells the two
+apart, so the line of its own says both (how many, the goods' value) and
+nothing else counts them. A gift certificate's own line is left out of the
+two product lists — it is money, sold alone by nature — and its receipt
+counts everywhere else.
+
+The job is the sales report's: the last complete Monday–Sunday week, a daily
+tick, the readiness gate on Gold, a refused read deferring to tomorrow, the
+rich form with plain text under it. **Its ledger is the sales report's**,
+`weekly_report_sends` under sales type `offline` — the table is keyed by
+sales type and the store is one, so no revision and no shared row with
+`retail`. A week with no receipts is neither sent nor recorded.
+
+**The audience is the traffic report's rule**: the admins and
+`KS_STORE_REPORT_RECIPIENTS`, a comma-separated list of Telegram ids a human
+typed, empty by default. The store's director is the obvious reader, and
+adding them is a line in `.env`, never derived from dashboard permissions.
+Language as everywhere: Ukrainian unless the reader is an admin or chose
+otherwise.
 
 ### The conversation must always be re-enterable
 `/report`, `/search` and `/settings` — and the reply-keyboard buttons standing
