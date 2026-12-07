@@ -795,13 +795,17 @@ export interface RestockStop {
 /** What `POST /api/assortment/stops` takes: one product or a whole brand. */
 export type PurchaseStopIn = { productId: number } | { brand: string }
 
-/** One mark of `/api/assortment/stops`: exactly one of `productId`, `brand`. */
+/** One mark of `/api/assortment/stops`: exactly one of `productId`, `brand`.
+ *  Who made it is not said, only whether it was the reader. */
 export interface PurchaseStop {
   id: number
   productId: number | null
+  /** The product's name for a product's mark; null for a brand's. */
+  name: string | null
   brand: string | null
   note: string | null
   stoppedAt: string
+  stoppedByMe: boolean
 }
 
 export interface RestockRules {

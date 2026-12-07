@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, Query, Request, Depends
 
-from core import restock
+from core import purchase_stops, read_fallback, restock
 from core.permissions import is_hardcoded_admin
 from web.routes.auth import get_current_user, require_admin
 from ._deps import limiter, get_store
@@ -211,7 +211,17 @@ async def get_restock(
 
     The tab's gate is the router's include; the user is read here only to
     know whether to show the profit (the session is resolved once a
-    request)."""
+    request).
+
+    A product marked «больше не закупаем» (`core.purchase_stops`) carries its
+    mark and has no order. Marks that cannot be read refuse the answer, the
+    503 naming `inventory`: without them a stopped product would read as one
+    to order."""
     user = await get_current_user(request) or {}
+    try:
+        stops = await purchase_stops.standing()
+    except Exception as exc:  # noqa: BLE001 — every failure is the refusal
+        raise read_fallback.refuse("inventory", exc)
     store = await get_store()
-    return await store.get_restock(lead_time, shows_profit=_is_admin(user))
+    return await store.get_restock(lead_time, shows_profit=_is_admin(user),
+                                   stop_of=restock.stop_reader(stops))

@@ -708,12 +708,13 @@ export const api = {
 
   // «Больше не закупаем» on a «Дозаказ» row: one product or its whole brand
   // (web/routes/api/assortment.py, `inventory` edit). A mark already there is
-  // answered as it is; «Вернуть» deletes it, keeping the history.
+  // answered as it is, `created: false`; «Вернуть» takes it back, keeping the
+  // history, and a mark no longer standing is a 404.
   stopPurchase: (body: PurchaseStopIn) =>
-    fetchApiMutationWithBody<{ stop: PurchaseStop }>('/assortment/stops', 'POST', body),
+    fetchApiMutationWithBody<{ stop: PurchaseStop; created: boolean }>('/assortment/stops', 'POST', body),
 
   restorePurchase: (id: number) =>
-    fetchApiMutation<{ restored: boolean }>(`/assortment/stops/${id}`, 'DELETE'),
+    fetchApiMutation<{ restored: boolean; id: number }>(`/assortment/stops/${id}`, 'DELETE'),
 
   // Inside Telegram a page cannot save a file, so the bot sends it to the
   // user's own chat instead (utils/deliverFile.ts).

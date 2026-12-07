@@ -250,3 +250,33 @@ class TestNoLongerPurchased:
         items = self._items()
         assert items[3]["stop"] is None
         assert items[3]["orderQty"] == R.order_qty(1.0, 10, 14)
+
+
+class TestTheMarksAsThePageReadsThem:
+    """`stop_reader` over `core.purchase_stops`' standing marks: a product's
+    own mark before its brand's, the brand matched as the marks match it, and
+    the day the mark was made in Kyiv."""
+
+    def _stops(self):
+        from datetime import datetime, timezone
+
+        from core.purchase_stops import Stop, Stops
+
+        return Stops((
+            # 22:30 UTC on the 7th is half past midnight on the 8th in Kyiv.
+            Stop(id=6, product_id=None, brand="Brand Gone", note=None, stopped_by=None,
+                 stopped_at=datetime(2031, 3, 7, 22, 30, tzinfo=timezone.utc)),
+            Stop(id=5, product_id=1, brand=None, note=None, stopped_by=1,
+                 stopped_at=datetime(2031, 3, 2, 9, 0, tzinfo=timezone.utc)),
+        ))
+
+    def test_a_product_s_own_mark_comes_first(self):
+        of = R.stop_reader(self._stops())
+        assert of(1, "Brand Gone") == {"id": 5, "brand": None, "since": "2031-03-02"}
+
+    def test_a_brand_s_mark_covers_the_brand_however_it_is_written(self):
+        of = R.stop_reader(self._stops())
+        assert of(2, " brand gone ") == {"id": 6, "brand": "Brand Gone", "since": "2031-03-08"}
+
+    def test_no_mark_is_none(self):
+        assert R.stop_reader(self._stops())(3, "Other") is None
