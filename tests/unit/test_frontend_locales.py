@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from core.permissions import ACCESS_PRESETS, Role, TAB_FEATURE_KEYS
+from core.restock import STATUSES as RESTOCK_STATUSES
 from core.sms_refusals import REFUSAL_REASONS
 from core.stock_margin import FLAGS as STOCK_MARGIN_FLAGS, KINDS as STOCK_MARGIN_KINDS
 from core.ga4 import COLUMNS as FUNNEL_STEPS
@@ -49,6 +50,9 @@ VOCABULARIES = {
     "margin.stock.flag.": list(STOCK_MARGIN_FLAGS),
     "margin.stock.flagLong.": list(STOCK_MARGIN_FLAGS),
     "margin.stock.kind.": list(STOCK_MARGIN_KINDS),
+    # «Дозаказ» on /inventory names each status the server decides on its
+    # tile, before a product's cover and in the CSV (`restock.status.${s}`).
+    "restock.status.": list(RESTOCK_STATUSES),
     # `t(`access.tab.${tab}`)` in the checklist, the summary and the row.
     "access.tab.": list(TAB_FEATURE_KEYS),
     # `t(`access.preset.${preset.key}`)` on the preset buttons. This is the one

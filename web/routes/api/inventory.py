@@ -1,9 +1,11 @@
-"""Stock summary, average, trend, analysis, actions, alerts endpoints."""
+"""Stock summary, average, trend, analysis, actions, alerts and restock endpoints."""
 import logging
 
 from fastapi import APIRouter, Query, Request, Depends
 
-from web.routes.auth import require_admin
+from core import restock
+from core.permissions import is_hardcoded_admin
+from web.routes.auth import get_current_user, require_admin
 from ._deps import limiter, get_store
 
 router = APIRouter()
@@ -187,3 +189,29 @@ async def get_stock_alerts(request: Request):
     """Get low stock alerts for items that need restocking."""
     store = await get_store()
     return await store.get_restock_alerts(limit=50)
+
+
+def _is_admin(user: dict) -> bool:
+    """The admin role, or an admin by id (`ADMIN_USER_IDS`)."""
+    user_id = user.get("user_id")
+    return user.get("role") == "admin" or (user_id is not None and is_hardcoded_admin(user_id))
+
+
+@router.get("/stocks/restock")
+@limiter.limit("30/minute")
+async def get_restock(
+    request: Request,
+    lead_time: int = Query(restock.DEFAULT_LEAD_TIME, ge=1, le=restock.MAX_LEAD_TIME,
+                           description="Supplier lead time in days"),
+):
+    """«Дозаказ»: how long each product's stock lasts, what to order, and the
+    money at stake (`core.restock`). The profit is the admin role's only, as
+    on `/api/stock-margin`: beside the price it gives away the purchase
+    price; anyone else gets the revenue and `gpMonth: null`.
+
+    The tab's gate is the router's include; the user is read here only to
+    know whether to show the profit (the session is resolved once a
+    request)."""
+    user = await get_current_user(request) or {}
+    store = await get_store()
+    return await store.get_restock(lead_time, shows_profit=_is_admin(user))

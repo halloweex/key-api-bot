@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 import logging
-from datetime import timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 from core.sql_dialect import (
     POSTGRES, TODAY_IN_KYIV, Dialect,
 )
 from core import pg_inventory_write
 from core import read_fallback
+from core import restock
 from core.landing_rows import offer_rows
 
 logger = logging.getLogger(__name__)
+
+_KYIV = ZoneInfo("Europe/Kyiv")
 
 
 def _render(sql: str, dialect: Dialect, **extra: Any) -> str:
@@ -33,6 +37,207 @@ def _render(sql: str, dialect: Dialect, **extra: Any) -> str:
         gold_revenue_rollup=dialect.gold_revenue_rollup,
         **extra,
     )
+
+
+# ─── «Дозаказ»: one row per product for `core.restock` ──────────────────────
+#
+# The columns are `core.restock.COLUMNS`, in that order. Postgres only, like
+# every read of this tab since step 14, so it is written for Postgres rather
+# than as a shared body: `{today}` is the one hole.
+#
+# * Ordinary days. The days of a promotion planned now (the calendar,
+#   `app.promotion_versions`, current version) are left out of every window
+#   figure, units and days alike: the pace is an ordinary day's.
+# * Days with nothing to sell. Availability (quantity less reserve, per offer,
+#   summed per product) is walked back from now: what is available now
+#   (`app.sku_inventory_status`, as `st` takes it) minus every change recorded
+#   after the moment in question. A movement carries quantity and reserve on
+#   both sides, and every change of a stored stock row writes one, so this is
+#   the stored history exactly, offers re-created in KeyCRM included: the old
+#   row stays in `bronze.offer_stocks` with its last quantity and the new one
+#   arrives as `initial`. Movements of one sync share one instant and are
+#   summed per instant first. A day is out of stock when it lies wholly inside
+#   an interval with nothing available and nothing left the shelf that day.
+#   `min_avail` below zero says a product's records do not add up.
+# * Paid lines: not a return, a revenue source, not internal, above ₴1.
+#   Everything that left the shelf: every line but a return.
+# * Profit: the line less its units at today's average purchase price of the
+#   product's offers (a price of 0 is no price).
+# * Windows end yesterday: today's sales are not a whole day.
+RESTOCK_SQL = """
+WITH d AS (
+    SELECT {today} AS today,
+           (({today} - 180)::timestamp AT TIME ZONE 'Europe/Kyiv') AS w_start
+),
+promo AS (
+    SELECT DISTINCT gs::date AS day
+    FROM (
+        SELECT DISTINCT ON (promotion_id) starts_on, ends_on, status
+        FROM app.promotion_versions
+        ORDER BY promotion_id, version DESC
+    ) p
+    CROSS JOIN d
+    CROSS JOIN LATERAL generate_series(
+        GREATEST(p.starts_on, d.today - 180), LEAST(p.ends_on, d.today - 1),
+        interval '1 day') AS gs
+    WHERE p.status = 'planned'
+),
+calendar AS (
+    SELECT COUNT(*) FILTER (WHERE gs::date >= d.today - 90) AS days90,
+           COUNT(*) AS days180
+    FROM d
+    CROSS JOIN generate_series(d.today - 180, d.today - 1, interval '1 day') AS gs
+    WHERE NOT EXISTS (SELECT 1 FROM promo WHERE promo.day = gs::date)
+),
+cost AS (
+    SELECT o.product_id, AVG(NULLIF(os.purchased_price, 0)) AS cost
+    FROM bronze.offers o
+    JOIN bronze.offer_stocks os ON os.id = o.id
+    WHERE o.product_id IS NOT NULL
+    GROUP BY 1
+),
+st AS (
+    SELECT product_id, MIN(name) AS name, MIN(brand) AS brand, MAX(price) AS price,
+           SUM(GREATEST(quantity - reserve, 0)) AS available
+    FROM app.sku_inventory_status
+    WHERE product_id <> 0
+    GROUP BY 1
+),
+lines AS (
+    SELECT l.product_id, l.order_date, l.sales_type, l.quantity, l.line_amount,
+           (l.is_active_source AND l.sales_type <> 'internal' AND l.price_sold > 1) AS paid,
+           NOT EXISTS (SELECT 1 FROM promo WHERE promo.day = l.order_date) AS ordinary
+    FROM silver.order_lines l
+    WHERE NOT l.is_return AND l.product_id IS NOT NULL
+),
+agg AS (
+    SELECT x.product_id,
+        SUM(x.quantity) FILTER (WHERE x.ordinary AND x.order_date >= d.today - 90 AND x.order_date < d.today) AS u90_all,
+        SUM(x.quantity) FILTER (WHERE x.ordinary AND x.order_date >= d.today - 180 AND x.order_date < d.today) AS u180_all,
+        SUM(x.quantity) FILTER (WHERE x.paid AND x.ordinary AND x.order_date >= d.today - 90 AND x.order_date < d.today) AS u90,
+        SUM(x.line_amount) FILTER (WHERE x.paid AND x.ordinary AND x.order_date >= d.today - 90 AND x.order_date < d.today) AS rev90,
+        SUM(x.line_amount - x.quantity * c.cost) FILTER (WHERE x.paid AND x.ordinary AND x.order_date >= d.today - 90 AND x.order_date < d.today) AS gp90,
+        SUM(x.quantity) FILTER (WHERE x.paid AND x.ordinary AND x.order_date >= d.today - 90 AND x.order_date < d.today AND x.sales_type = 'b2b') AS bu90,
+        SUM(x.quantity) FILTER (WHERE x.paid AND x.ordinary AND x.order_date >= d.today - 180 AND x.order_date < d.today) AS u180,
+        SUM(x.line_amount) FILTER (WHERE x.paid AND x.ordinary AND x.order_date >= d.today - 180 AND x.order_date < d.today) AS rev180,
+        SUM(x.line_amount - x.quantity * c.cost) FILTER (WHERE x.paid AND x.ordinary AND x.order_date >= d.today - 180 AND x.order_date < d.today) AS gp180,
+        SUM(x.line_amount - x.quantity * c.cost) FILTER (WHERE x.paid
+            AND x.order_date >= (date_trunc('month', d.today) - interval '12 months')::date
+            AND x.order_date < date_trunc('month', d.today)::date) AS gp12m,
+        SUM(x.line_amount) FILTER (WHERE x.paid
+            AND x.order_date >= (date_trunc('month', d.today) - interval '12 months')::date
+            AND x.order_date < date_trunc('month', d.today)::date) AS rev12m,
+        SUM(x.quantity) FILTER (WHERE x.paid
+            AND x.order_date >= (date_trunc('month', d.today) - interval '12 months')::date
+            AND x.order_date < date_trunc('month', d.today)::date) AS u12m,
+        COUNT(DISTINCT date_trunc('month', x.order_date)) FILTER (WHERE x.paid
+            AND x.order_date >= (date_trunc('month', d.today) - interval '12 months')::date
+            AND x.order_date < date_trunc('month', d.today)::date) AS months12,
+        MIN(x.order_date) FILTER (WHERE x.paid) AS first_paid,
+        MAX(x.order_date) FILTER (WHERE x.paid) AS last_paid
+    FROM lines x
+    CROSS JOIN d
+    LEFT JOIN cost c USING (product_id)
+    GROUP BY x.product_id
+),
+inst AS (
+    SELECT m.product_id, m.recorded_at AS t,
+           SUM(GREATEST(m.quantity_after - m.reserve_after, 0)
+               - GREATEST(m.quantity_before - m.reserve_before, 0)) AS da
+    FROM app.stock_movements m
+    CROSS JOIN d
+    WHERE m.product_id IS NOT NULL
+      AND m.recorded_at IS NOT NULL
+      AND m.recorded_at >= d.w_start
+    GROUP BY 1, 2
+),
+timeline AS (
+    SELECT i.product_id, i.t, i.da,
+           COALESCE(st.available, 0) - COALESCE(SUM(i.da) OVER later, 0) AS a_after,
+           LEAD(i.t) OVER forward AS t_next
+    FROM inst i
+    LEFT JOIN st USING (product_id)
+    WINDOW later AS (PARTITION BY i.product_id ORDER BY i.t DESC
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
+           forward AS (PARTITION BY i.product_id ORDER BY i.t)
+),
+first_iv AS (
+    -- From the window's start to the first movement in it.
+    SELECT DISTINCT ON (t.product_id) t.product_id, d.w_start AS s, t.t AS e, t.a_after - t.da AS a
+    FROM timeline t
+    CROSS JOIN d
+    ORDER BY t.product_id, t.t
+),
+iv AS (
+    SELECT product_id, t AS s, COALESCE(t_next, now()) AS e, a_after AS a
+    FROM timeline
+    UNION ALL
+    SELECT product_id, s, e, a FROM first_iv
+),
+still AS (
+    SELECT st.product_id, d.w_start AS s, now() AS e, st.available AS a
+    FROM st
+    CROSS JOIN d
+    WHERE NOT EXISTS (SELECT 1 FROM inst i WHERE i.product_id = st.product_id)
+),
+zero_days AS (
+    SELECT DISTINCT z.product_id, gs::date AS day
+    FROM (SELECT * FROM iv UNION ALL SELECT * FROM still) z
+    CROSS JOIN d
+    CROSS JOIN LATERAL generate_series(
+        CASE WHEN (z.s AT TIME ZONE 'Europe/Kyiv') = date_trunc('day', z.s AT TIME ZONE 'Europe/Kyiv')
+             THEN (z.s AT TIME ZONE 'Europe/Kyiv')::date
+             ELSE (z.s AT TIME ZONE 'Europe/Kyiv')::date + 1 END,
+        (z.e AT TIME ZONE 'Europe/Kyiv')::date - 1,
+        interval '1 day') AS gs
+    WHERE z.a <= 0
+      AND gs::date >= d.today - 180
+      AND gs::date < d.today
+      AND NOT EXISTS (SELECT 1 FROM promo WHERE promo.day = gs::date)
+),
+left_days AS (
+    SELECT DISTINCT x.product_id, x.order_date AS day
+    FROM lines x
+    CROSS JOIN d
+    WHERE x.order_date >= d.today - 180 AND x.order_date < d.today
+),
+out_days AS (
+    SELECT z.product_id,
+           COUNT(*) FILTER (WHERE z.day >= d.today - 90) AS out90,
+           COUNT(*) AS out180
+    FROM zero_days z
+    CROSS JOIN d
+    WHERE NOT EXISTS (SELECT 1 FROM left_days x WHERE x.product_id = z.product_id AND x.day = z.day)
+    GROUP BY z.product_id
+),
+sanity AS (
+    SELECT product_id, MIN(a) AS min_avail FROM iv GROUP BY 1
+),
+arrivals AS (
+    -- `initial` is an offer seen with stock for the first time: an offer
+    -- re-created in KeyCRM as often as a delivery, so it is no arrival.
+    SELECT product_id,
+           (MAX(recorded_at) FILTER (WHERE movement_type = 'stock_in') AT TIME ZONE 'Europe/Kyiv')::date AS last_in
+    FROM app.stock_movements
+    WHERE product_id IS NOT NULL
+    GROUP BY 1
+)
+SELECT st.product_id, st.name, st.brand, st.price, cost.cost, st.available,
+       cal.days90, COALESCE(o.out90, 0), cal.days180, COALESCE(o.out180, 0), s.min_avail,
+       COALESCE(a.u90_all, 0), COALESCE(a.u180_all, 0), COALESCE(a.u90, 0), a.rev90, a.gp90,
+       COALESCE(a.bu90, 0), COALESCE(a.u180, 0), a.rev180, a.gp180,
+       a.gp12m, a.rev12m, COALESCE(a.u12m, 0), COALESCE(a.months12, 0),
+       a.first_paid, a.last_paid, arrivals.last_in, d.today
+FROM st
+CROSS JOIN d
+CROSS JOIN calendar cal
+LEFT JOIN agg a USING (product_id)
+LEFT JOIN cost USING (product_id)
+LEFT JOIN out_days o USING (product_id)
+LEFT JOIN sanity s USING (product_id)
+LEFT JOIN arrivals USING (product_id)
+ORDER BY st.product_id
+"""
 
 
 class InventoryMixin:
@@ -1009,6 +1214,18 @@ class InventoryMixin:
             }
             for row in items
         ]
+
+    async def get_restock(
+        self, lead_time: int = restock.DEFAULT_LEAD_TIME, *, shows_profit: bool,
+    ) -> Dict[str, Any]:
+        """«Дозаказ»: every product with stock now or a paid sale within a
+        year, how long its stock lasts, what to order for ``lead_time`` days
+        of delivery and the money at stake (`core.restock`). The profit is
+        left out unless ``shows_profit``."""
+        rows = await self._inventory_rows(RESTOCK_SQL)
+        records = [dict(zip(restock.COLUMNS, row)) for row in rows]
+        today = records[0]["today"] if records else datetime.now(_KYIV).date()
+        return restock.restock(records, today, lead_time=lead_time, shows_profit=shows_profit)
 
 
     # ─── Inventory Turnover & Optimal Stock ──────────────────────────────────

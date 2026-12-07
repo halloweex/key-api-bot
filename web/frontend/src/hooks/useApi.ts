@@ -41,6 +41,7 @@ import type {
   SkuRotationItem,
   StockAction,
   RestockAlert,
+  RestockResponse,
   TrafficAnalyticsResponse,
   TrafficOrganicResponse,
   TrafficPixelOnlyResponse,
@@ -140,6 +141,7 @@ export const queryKeys = {
   brandRotation: () => ['brandRotation'] as const,
   skuRotation: () => ['skuRotation'] as const,
   restockAlerts: () => ['restockAlerts'] as const,
+  restock: () => ['restock'] as const,
   // Traffic analytics
   trafficAnalytics: (params: string) => ['trafficAnalytics', params] as const,
   trafficOrganic: (params: string) => ['trafficOrganic', params] as const,
@@ -673,6 +675,20 @@ export function useRestockAlerts() {
     queryKey: queryKeys.restockAlerts(),
     queryFn: () => api.getRestockAlerts(),
     staleTime: CACHE_TTL.STANDARD,
+  })
+}
+
+/**
+ * «Дозаказ»: every product's stock against its pace, and what to order. It
+ * takes no header filter: it is the shelf now, not a period. Refetched every
+ * ten minutes so a page left open stays close to the hourly stock sync.
+ */
+export function useRestock() {
+  return useQuery<RestockResponse>({
+    queryKey: queryKeys.restock(),
+    queryFn: () => api.getRestock(),
+    staleTime: CACHE_TTL.STANDARD,
+    refetchInterval: 10 * 60 * 1000,
   })
 }
 

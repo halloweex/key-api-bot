@@ -158,6 +158,9 @@ interface TdProps extends CellProps {
   bold?: boolean
   /** Dimmed + pointer-events-none (cell-level pending state). */
   faded?: boolean
+  /** Top-aligned: a row that opens details under its first cell keeps its
+   *  figures level with the first line instead of drifting to the middle. */
+  valign?: 'top'
 }
 
 const thBaseFeature = 'font-semibold text-slate-600'
@@ -211,6 +214,9 @@ interface SortableThProps {
   /** Column key reported to `onSort`. */
   column: string
   label: string
+  /** A second, smaller line under the label: its unit ("per month", "pcs"),
+   *  so a narrow numeric column need not spell it in capitals. */
+  sub?: string
   /** Currently active sort column. */
   sortBy: string
   sortDir: SortDirection
@@ -227,6 +233,7 @@ interface SortableThProps {
 export const SortableTh = memo(function SortableTh({
   column,
   label,
+  sub,
   sortBy,
   sortDir,
   onSort,
@@ -257,7 +264,12 @@ export const SortableTh = memo(function SortableTh({
                     ${align === 'right' ? 'justify-end' : 'justify-start'}`}
       >
         {align === 'right' && isActive && <span className="text-[9px] text-blue-600">{arrow}</span>}
-        {label}
+        {sub ? (
+          <span className={`flex flex-col ${align === 'right' ? 'items-end' : 'items-start'}`}>
+            <span>{label}</span>
+            <span className="text-[11px] font-normal normal-case tracking-normal text-slate-500">{sub}</span>
+          </span>
+        ) : label}
         {align === 'left' && isActive && <span className="text-[9px] text-blue-600">{arrow}</span>}
       </button>
     </th>
@@ -274,6 +286,7 @@ export const Td = memo(function Td({
   sticky = false,
   pinned = false,
   faded = false,
+  valign,
   colSpan,
 }: TdProps) {
   return (
@@ -288,6 +301,7 @@ export const Td = memo(function Td({
         sticky ? 'bg-white' : '',
         pinned ? pinnedCell : '',
         faded ? 'opacity-50 pointer-events-none' : '',
+        valign === 'top' ? 'align-top' : '',
       ]
         .filter(Boolean)
         .join(' ')}
