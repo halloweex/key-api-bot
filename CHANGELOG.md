@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.397
+
+- feat(inventory): the matrix answer is the contract «Дозаказ» reads
+- feat(inventory): the assortment matrices — the profit core and the traffic goods
+
+
 ## 3.0.396
 
 - fix(inventory): a core product's months of its months in the catalogue
