@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.394
+
+- feat(inventory): «Дозаказ» on the page — two sections, the list, the help
+- feat(inventory): «Дозаказ» — what to restock, from the pace on days in stock
+
+
 ## 3.0.393
 
 - feat(bot): a weekly report of the offline store
