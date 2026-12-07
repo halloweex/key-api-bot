@@ -234,10 +234,11 @@ class TestTheTrafficMatrix:
 # ─── the answer ──────────────────────────────────────────────────────────────
 
 # FACTS_SQL's columns: product, name, price, first seen, months sold, retail gross profit.
+# 2 came in August: four months in the catalogue, sold in all four.
 FACTS = [
     (1, "Water Cream", Decimal("500.00"), date(2025, 1, 10), 6, Decimal("6000.00")),
-    (2, "Glow Serum", Decimal("800.00"), None, 5, Decimal("2000.00")),
-    (3, "Cleansing Foam", Decimal("300.00"), date(2026, 8, 10), 4, Decimal("100.00")),
+    (2, "Glow Serum", Decimal("800.00"), date(2026, 8, 10), 4, Decimal("2000.00")),
+    (3, "Cleansing Foam", Decimal("300.00"), None, 4, Decimal("100.00")),
     (4, "Toner", Decimal("200.00"), None, 6, Decimal("1900.00")),
 ]
 # Ten new customers: four came with 1, four with 3, one with 2, one with a gift.
@@ -258,13 +259,17 @@ class TestTheAnswer:
             "newCustomers": 10,
             "sizes": {"profit_core": 2, "traffic": 2},
         }
+        # Each member carries the figures its roles give, and null for the rest.
         assert answer["members"] == [
-            {"productId": 1, "roles": ["profit_core", "traffic"], "retailGpMonth": 1000.0,
-             "months": 6, "monthsOf": 6, "newCustomers": 4, "newShare": 0.4},
-            {"productId": 2, "roles": ["profit_core"], "retailGpMonth": 333.33,
-             "months": 5, "monthsOf": 6, "newCustomers": 1, "newShare": 0.1},
-            {"productId": 3, "roles": ["traffic"], "retailGpMonth": 16.67,
-             "months": 4, "monthsOf": 4, "newCustomers": 4, "newShare": 0.4},
+            {"productId": 1, "roles": ["profit_core", "traffic"],
+             "retailGpMonth": 1000.0, "coreMonths": 6, "coreMonthsOf": 6,
+             "newCustomers": 4, "newShare": 0.4, "newMonths": 4},
+            {"productId": 2, "roles": ["profit_core"],
+             "retailGpMonth": 333.33, "coreMonths": 4, "coreMonthsOf": 4,
+             "newCustomers": None, "newShare": None, "newMonths": None},
+            {"productId": 3, "roles": ["traffic"],
+             "retailGpMonth": None, "coreMonths": None, "coreMonthsOf": None,
+             "newCustomers": 4, "newShare": 0.4, "newMonths": 4},
         ]
 
     def test_the_profit_is_null_unless_asked_for(self):
@@ -272,11 +277,12 @@ class TestTheAnswer:
         assert all(m["retailGpMonth"] is None for m in hidden["members"])
         assert [{**m, "retailGpMonth": None} for m in shown["members"]] == hidden["members"]
 
-    def test_no_new_customers_is_no_share(self):
+    def test_no_new_customers_is_no_traffic(self):
         answer = am.build(TODAY, FACTS, []).as_json(include_profit=True)
         assert answer["newCustomers"] == 0
         assert answer["sizes"] == {"profit_core": 2, "traffic": 0}
-        assert all(m["newShare"] is None for m in answer["members"])
+        assert all((m["newCustomers"], m["newShare"], m["newMonths"]) == (None, None, None)
+                   for m in answer["members"])
 
     def test_the_rows_as_the_driver_returns_them(self):
         """NULLs and floats from the driver, read the way the rule needs."""
@@ -413,7 +419,7 @@ class TestTheRoute:
     def test_the_admin_role_sees_the_profit(self, route, monkeypatch):
         client, _ = route
         body = client.get(PATH, headers=_signed_in(monkeypatch, "admin")).json()
-        assert [m["retailGpMonth"] for m in body["members"]] == [1000.0, 333.33, 16.67]
+        assert [m["retailGpMonth"] for m in body["members"]] == [1000.0, 333.33, None]
 
     def test_an_admin_by_id_sees_the_profit(self, route, monkeypatch):
         from core.permissions import ADMIN_USER_IDS
@@ -421,4 +427,4 @@ class TestTheRoute:
         client, _ = route
         headers = _signed_in(monkeypatch, "admin", user_id=sorted(ADMIN_USER_IDS)[0])
         body = client.get(PATH, headers=headers).json()
-        assert [m["retailGpMonth"] for m in body["members"]] == [1000.0, 333.33, 16.67]
+        assert [m["retailGpMonth"] for m in body["members"]] == [1000.0, 333.33, None]

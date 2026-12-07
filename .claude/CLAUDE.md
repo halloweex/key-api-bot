@@ -161,7 +161,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/products/performance` | Top by revenue, category breakdown |
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
 | `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
-| `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the rule's own figures — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
+| `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the figures its roles give (null for the rest) — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
 | `/api/categories` | Root categories list |
 | `/api/categories/{id}/children` | Subcategories for parent |
 | `/api/brands` | All brands list |
@@ -992,9 +992,16 @@ customers are different lists. `GET /api/assortment/matrix`
   that is the second stage, a revision of its own, on the owner's yes. Until
   then a good out of stock long enough to lose its profit leaves the core by
   the rule.
+- **The answer** is the contract the page's `AssortmentMatrixResponse`
+  reads: `asOf`, `monthsOf` (6), `window` (`to` inclusive), `sizes`, and a
+  member per product with the figures its roles give, null for the rest,
+  never a missing key. The core gives `retailGpMonth` and `coreMonths` of
+  `coreMonthsOf`, the months it was in the catalogue, which the rule judges
+  it by; the traffic matrix gives `newCustomers`, `newShare` (of all the
+  window's new customers, 0..1) and `newMonths` of `monthsOf`.
 - **`retailGpMonth` is the admin role's only**, by the rule `gpMonth` on
   `/api/stocks/restock` follows (`inventory._is_admin`): null for anybody
-  else, never a missing key.
+  else.
 - Held by `tests/unit/test_assortment_matrix.py` (the rule and the route, on
   invented rows) and `tests/integration/test_assortment_matrix_read.py` (the
   two queries, on a live Postgres).

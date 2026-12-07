@@ -196,5 +196,6 @@ async def test_the_answer_end_to_end(seeded):
     assert answer["sizes"] == {"profit_core": 1, "traffic": 0}
     assert answer["members"] == [
         {"productId": 1, "roles": ["profit_core"], "retailGpMonth": 341.67,
-         "months": 4, "monthsOf": 6, "newCustomers": 3, "newShare": 0.3},
+         "coreMonths": 4, "coreMonthsOf": 6,
+         "newCustomers": None, "newShare": None, "newMonths": None},
     ]

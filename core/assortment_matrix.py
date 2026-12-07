@@ -258,13 +258,17 @@ def traffic(rows: Iterable[Sequence[Any]], names: Mapping[int, str]) -> NewCusto
 
 @dataclass(frozen=True)
 class Member:
+    """One product of either matrix, with the figures its roles give and
+    None for the rest: the core's are its profit and its months, the traffic
+    matrix's its new customers and its months."""
     product_id: int
     roles: Tuple[str, ...]
-    retail_gp_month: float
-    months: int
-    months_of: int
-    new_customers: int
-    new_share: Optional[float]
+    retail_gp_month: Optional[float]    # profit core: retail gross profit a month
+    core_months: Optional[int]          # profit core: months with retail sales
+    core_months_of: Optional[int]       # profit core: the window's months it was in the catalogue
+    new_customers: Optional[int]        # traffic: new customers whose first order held it
+    new_share: Optional[float]          # traffic: their share of all the window's new customers
+    new_months: Optional[int]           # traffic: months it brought new customers in
 
 
 @dataclass(frozen=True)
@@ -279,11 +283,17 @@ class Matrices:
         return sum(1 for m in self.members if role in m.roles)
 
     def as_json(self, *, include_profit: bool) -> Dict[str, Any]:
-        """The answer of `GET /api/assortment/matrix`.
+        """The answer of `GET /api/assortment/matrix`, the contract
+        `AssortmentMatrixResponse` on the page reads.
 
-        `retailGpMonth` is profit, which this dashboard shows to admins
-        alone (`gpMonth` on `/api/stocks/restock` is the same); anybody
-        else gets null in its place, never a missing key."""
+        A member carries the figures its roles give and null for the rest,
+        never a missing key: the profit core gives `retailGpMonth` and
+        `coreMonths` of `coreMonthsOf` (the months it was in the catalogue,
+        which the rule judges it by); the traffic matrix gives
+        `newCustomers`, `newShare` (of all the window's new customers) and
+        `newMonths` of `monthsOf`. `retailGpMonth` is profit, which this
+        dashboard shows to admins alone (`gpMonth` on `/api/stocks/restock`
+        is the same): anybody else gets null in its place."""
         return {
             "asOf": self.as_of.isoformat(),
             "monthsOf": WINDOW_MONTHS,
@@ -296,10 +306,11 @@ class Matrices:
                     "productId": m.product_id,
                     "roles": list(m.roles),
                     "retailGpMonth": m.retail_gp_month if include_profit else None,
-                    "months": m.months,
-                    "monthsOf": m.months_of,
+                    "coreMonths": m.core_months,
+                    "coreMonthsOf": m.core_months_of,
                     "newCustomers": m.new_customers,
                     "newShare": m.new_share,
+                    "newMonths": m.new_months,
                 }
                 for m in self.members
             ],
@@ -319,16 +330,18 @@ def build(today: date, facts_rows: Iterable[Sequence[Any]],
     members = []
     for product_id in sorted(core | on_traffic):
         f = by_id[product_id]
-        n_new = new.by_product.get(product_id, 0)
+        in_core, brings = product_id in core, product_id in on_traffic
+        # A traffic member was in a first order, so `new.total` is not 0.
+        n_new = new.by_product[product_id] if brings else None
         members.append(Member(
             product_id=product_id,
-            roles=tuple(r for r, held in ((PROFIT_CORE, product_id in core),
-                                          (TRAFFIC, product_id in on_traffic)) if held),
-            retail_gp_month=round(float(f.retail_gp) / WINDOW_MONTHS, 2),
-            months=f.sale_months,
-            months_of=months_present(f.first_seen, end),
+            roles=tuple(r for r, held in ((PROFIT_CORE, in_core), (TRAFFIC, brings)) if held),
+            retail_gp_month=round(float(f.retail_gp) / WINDOW_MONTHS, 2) if in_core else None,
+            core_months=f.sale_months if in_core else None,
+            core_months_of=months_present(f.first_seen, end) if in_core else None,
             new_customers=n_new,
-            new_share=round(n_new / new.total, 4) if new.total else None,
+            new_share=round(n_new / new.total, 4) if n_new is not None else None,
+            new_months=new.months_by_product[product_id] if brings else None,
         ))
     return Matrices(as_of=today, start=start, end=end,
                     new_customers=new.total, members=tuple(members))
