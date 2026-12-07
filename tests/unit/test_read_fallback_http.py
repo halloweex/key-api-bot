@@ -308,6 +308,9 @@ TABS: Dict[str, Union[str, FrozenSet[str]]] = {
     "marketing": "/api/promocodes/",
     "expenses": "/api/expense",           # /api/expenses*, /api/expense-types
     "inventory": "/api/stocks/",
+    # The profit core and the traffic matrix, shown on /inventory's «Дозаказ»
+    # (core/assortment_matrix.py): its refusal names `inventory`.
+    "assortment matrix": frozenset({"/api/assortment/matrix"}),
     "goals": "/api/goals",
     "promotions calendar": "/api/promotions",
     # The Meta ad spend and the cost of a new customer (revision 0043): its

@@ -161,6 +161,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/products/performance` | Top by revenue, category breakdown |
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
 | `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
+| `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the figures its roles give (null for the rest) — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
 | `/api/categories` | Root categories list |
 | `/api/categories/{id}/children` | Subcategories for parent |
 | `/api/brands` | All brands list |
@@ -861,6 +862,7 @@ What does exist:
 - ML revenue prediction (forecast bars for remaining month days)
 - The revenue trend's toggle «Постоянные и новые»: each sold bar split into returning and new customers
 - «Дозаказ» on /inventory: how long each good's stock lasts, what to order, the money at stake
+- The assortment matrices: the goods the shop earns on and the goods that bring it customers, by rule
 - Responsive design with mobile optimizations
 
 ### The trend split into returning and new customers
@@ -951,8 +953,63 @@ of stock for most of the window read as slow, and it said nothing of money.
   (the admin role only), its months, its new customers and their share of all
   new ones. While the matrix does not answer — a 404 before its endpoint is
   served, a failure — the page lists all goods, as before it existed.
+  The rule and the answer: "The assortment matrices", below.
 - **Not watched**: nothing pages on it. A wrong pace is a wrong number on the
   page.
+
+### The assortment matrices (/inventory, «Дозаказ»)
+
+The owner's request of 2026-12-07: watch stock and purchasing by what a good
+does for the shop — the goods it earns on and the goods that bring it
+customers are different lists. `GET /api/assortment/matrix`
+(`core/assortment_matrix.py`, tab `inventory`) says who is in which, and
+«Дозаказ» joins the answer to its rows by product id.
+
+- **The window** is the last six full Kyiv months, and retail is the sales
+  types `retail` and `offline`: wholesale arrives in large one-off orders and
+  would decide the shop's core.
+- **The profit core** (`profit_core`): the goods that together make 80% of
+  retail gross profit, from the top (the one that takes the share past 80% is
+  out); that sold at retail in every month they were in the catalogue but
+  two, and in three at least; in the catalogue three months or more, by
+  `first_seen_at`; and not sunscreen, which is seasonal and planned apart.
+  Profit is a line's amount less its quantity at today's average purchase
+  price of the product's offers, an offer at 0 left out. A good left out by
+  the other conditions still counts in the total: the share is of all the
+  shop earned on goods.
+- **The traffic matrix** (`traffic`): a new customer is one whose first
+  non-return retail or offline order falls in the window, a first order of
+  gifts only included. The goods of those first orders are ranked by how many
+  new customers each was in; a good is in when the ones ranked above it
+  reached under half of the new customers, and it brought new customers in
+  four of the six months, so a promotion's month is not traffic. A customer
+  whose first order held two goods is reached once. Sunscreen stays in this
+  one: it is traffic in season.
+- **In neither**: testers, gift certificates, ₴1 gifts, items marked not for
+  sale (`core.stock_margin.kind_of`, «не для продажу», «пробник»), and a
+  product the catalogue no longer holds. **Names are judged in Python**: the
+  production database's ctype is C, where `~*`, `ILIKE` and `lower()` leave
+  Cyrillic as it is, and a pattern for «сонцезах» missed «Сонцезахисний» in a
+  hand-made list of the core. A test holds both queries free of name patterns.
+- **Computed on request, not stored**: two queries over months that are
+  over, nothing cached. With no table there are no manual pins, no history
+  and no exit rule (a member leaving only after two failing months in stock);
+  that is the second stage, a revision of its own, on the owner's yes. Until
+  then a good out of stock long enough to lose its profit leaves the core by
+  the rule.
+- **The answer** is the contract the page's `AssortmentMatrixResponse`
+  reads: `asOf`, `monthsOf` (6), `window` (`to` inclusive), `sizes`, and a
+  member per product with the figures its roles give, null for the rest,
+  never a missing key. The core gives `retailGpMonth` and `coreMonths` of
+  `coreMonthsOf`, the months it was in the catalogue, which the rule judges
+  it by; the traffic matrix gives `newCustomers`, `newShare` (of all the
+  window's new customers, 0..1) and `newMonths` of `monthsOf`.
+- **`retailGpMonth` is the admin role's only**, by the rule `gpMonth` on
+  `/api/stocks/restock` follows (`inventory._is_admin`): null for anybody
+  else.
+- Held by `tests/unit/test_assortment_matrix.py` (the rule and the route, on
+  invented rows) and `tests/integration/test_assortment_matrix_read.py` (the
+  two queries, on a live Postgres).
 
 ### Revenue Prediction (LightGBM)
 - Trains on ~780 days of historical daily revenue data from `gold_daily_revenue`
@@ -5132,4 +5189,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-07 («Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-07 (the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
