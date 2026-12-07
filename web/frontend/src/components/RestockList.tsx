@@ -11,8 +11,9 @@ import { TileGrid } from './TileGrid'
 import { useIsPhone } from '../hooks/useMediaQuery'
 import { formatNumber } from '../utils/formatters'
 import { plural, type T } from '../utils/plural'
+import { formatSpan } from '../utils/smsDates'
 import {
-  REORDER, STATUSES, firstDir, inScope, marginOf, moneyOf, picked, shortName, sortItems,
+  MATRIX_ROLES, REORDER, STATUSES, firstDir, inScope, marginOf, matrixCounts, moneyOf, picked, shortName, sortItems,
   type RestockFilter, type RestockMatrix, type RestockScope, type RestockSortDir, type RestockSortKey,
 } from '../utils/restock'
 import { dayMonthYear, money, moneyShort, percent, units } from '../utils/stockMargin'
@@ -82,7 +83,10 @@ export const RestockList = memo(function RestockList({
   const { t } = useTranslation()
   const isPhone = useIsPhone()
   const showsProfit = data.showsProfit
-  const hasMatrix = matrix != null && Object.keys(matrix.members).length > 0
+  // Each matrix counted by the products the list holds, so a chip's number is
+  // the rows it opens.
+  const counts = useMemo(() => matrixCounts(data.items, matrix), [data.items, matrix])
+  const hasMatrix = counts.profit_core + counts.traffic > 0
   const moneyKey: RestockSortKey = showsProfit ? 'gp' : 'rev'
 
   // Null until somebody picks: the profit core when there is one, else all
@@ -94,9 +98,9 @@ export const RestockList = memo(function RestockList({
   const [expanded, setExpanded] = useState(false)
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
 
-  const scope: RestockScope = chosenScope != null && (chosenScope === 'all' || hasMatrix)
+  const scope: RestockScope = chosenScope != null && (chosenScope === 'all' || counts[chosenScope] > 0)
     ? chosenScope
-    : (hasMatrix && matrix?.sizes.profit_core ? 'profit_core' : 'all')
+    : (counts.profit_core > 0 ? 'profit_core' : 'all')
   const phoneSorts: RestockSortKey[] = [
     moneyKey, ...(scope === 'traffic' ? ['newc' as const] : []), 'cover', 'qty', 'units', 'available',
   ]
@@ -165,7 +169,7 @@ export const RestockList = memo(function RestockList({
       height="auto"
       action={(
         <span className="flex items-center gap-3">
-          <Help data={data} hasMatrix={hasMatrix} />
+          <Help data={data} hasMatrix={hasMatrix} span={hasMatrix ? ruleSpan(matrix) : null} />
           {!isPhone && (
             <Button variant="secondary" size="sm" disabled={exporting || list.length + seasonal.length === 0}
               onClick={() => onExport([...list, ...seasonal])}>
@@ -175,12 +179,12 @@ export const RestockList = memo(function RestockList({
         </span>
       )}
     >
-      {hasMatrix && matrix && (
+      {hasMatrix && (
         <div className="mb-3 flex gap-2 overflow-x-auto pb-1" role="group" aria-label={t('restock.scope.label')}>
-          {(['profit_core', 'traffic'] as const).map((role) => matrix.sizes[role] != null && (
+          {MATRIX_ROLES.map((role) => counts[role] > 0 && (
             <span key={role} className="shrink-0 whitespace-nowrap">
               <FilterChip active={scope === role} tone="slate" size={isPhone ? 'md' : 'sm'} onClick={() => pickScope(role)}>
-                {role === 'profit_core' ? '★ ' : '↗ '}{t(`restock.scope.${role}`)} · {formatNumber(matrix.sizes[role] ?? 0)}
+                {role === 'profit_core' ? '★ ' : '↗ '}{t(`restock.scope.${role}`)} · {formatNumber(counts[role])}
               </FilterChip>
             </span>
           ))}
@@ -474,13 +478,24 @@ function Details({ item, phone, data, matrix }: {
   if (item.lastPaid) rows.push([t('restock.d.lastPaid'), dayMonthYear(item.lastPaid)])
   if (item.lastIn) rows.push([t('restock.d.lastIn'), dayMonthYear(item.lastIn)])
   const member = matrix?.members[item.id]
+  const of = matrix?.monthsOf
+  // The rule's figures end in «по правилу матрицы», so they cannot pass for
+  // the columns' (its profit is retail only, over its own months).
+  const span = ruleSpan(matrix)
+  const rule = span ? t('restock.m.byRuleWindow', { span }) : t('restock.m.byRule')
+  const byRule = (parts: string[]) => (parts.length > 0 ? `${parts.join(', ')} — ${rule}` : t('restock.v.member'))
   if (member?.roles.includes('profit_core')) {
-    rows.push([t('restock.d.core'), member.retailGpMonth != null
-      ? t('restock.v.core', { money: money(member.retailGpMonth) }) : t('restock.v.member')])
+    const parts: string[] = []
+    if (member.retailGpMonth != null) parts.push(t('restock.m.gp', { money: money(member.retailGpMonth) }))
+    if (member.coreMonths != null && of) parts.push(t('restock.m.coreMonths', { n: member.coreMonths, of }))
+    rows.push([t('restock.d.core'), byRule(parts)])
   }
   if (member?.roles.includes('traffic')) {
-    rows.push([t('restock.d.traffic'), member.newCustomers != null
-      ? t('restock.v.traffic', { n: formatNumber(member.newCustomers) }) : t('restock.v.member')])
+    const parts: string[] = []
+    if (member.newCustomers != null) parts.push(t('restock.m.newCustomers', { n: formatNumber(member.newCustomers) }))
+    if (member.newShare != null) parts.push(t('restock.m.newShare', { pct: percent(member.newShare, 1) }))
+    if (member.newMonths != null && of) parts.push(t('restock.m.newMonths', { n: member.newMonths, of }))
+    rows.push([t('restock.d.traffic'), byRule(parts)])
   }
   const whole = (item.name ?? '').trim()
   // On a wide screen the panel keeps the name column's width: the whole name
@@ -501,7 +516,12 @@ function Details({ item, phone, data, matrix }: {
 }
 
 /** What every figure means, read once and kept under "?". */
-function Help({ data, hasMatrix }: { data: RestockResponse; hasMatrix: boolean }) {
+/** The rule's months in words («1 июня – 30 ноября»), when the matrix says them. */
+function ruleSpan(matrix?: RestockMatrix): string | null {
+  return matrix?.window ? formatSpan(matrix.window.from, matrix.window.to, { withYear: false }) : null
+}
+
+function Help({ data, hasMatrix, span }: { data: RestockResponse; hasMatrix: boolean; span: string | null }) {
   const { t } = useTranslation()
   const r = data.rules
   const lead = data.leadTime
@@ -515,7 +535,7 @@ function Help({ data, hasMatrix }: { data: RestockResponse; hasMatrix: boolean }
         <li>{t('restock.how.qty', { lead, target: r.targetCoverDays })}</li>
         <li>{t(data.showsProfit ? 'restock.how.profit' : 'restock.how.revenue')}</li>
         <li>{t('restock.how.longOut', { months: r.longOutMinMonths, money: money(r.longOutMinGpMonth) })}</li>
-        {hasMatrix && <li>{t('restock.how.matrix')}</li>}
+        {hasMatrix && <li>{span ? t('restock.how.matrixWindow', { span }) : t('restock.how.matrix')}</li>}
       </ul>
     </HelpSheet>
   )

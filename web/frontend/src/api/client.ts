@@ -42,6 +42,7 @@ import type {
   StockAction,
   RestockAlert,
   RestockResponse,
+  AssortmentMatrixResponse,
   CurrentUserResponse,
   AdminUsersResponse,
   AdminUser,
@@ -696,6 +697,12 @@ export const api = {
   // (web/routes/api/inventory.py, core/restock.py). Profit for admins only.
   getRestock: (options?: FetchOptions) =>
     fetchApi<RestockResponse>('/stocks/restock', undefined, options),
+
+  // The assortment matrix — the profit core and the products that bring new
+  // customers, by the rule the owner approved (web/routes/api/assortment.py).
+  // «Дозаказ» draws it when it is there; a 404 is "not served yet".
+  getAssortmentMatrix: (options?: FetchOptions) =>
+    fetchApi<AssortmentMatrixResponse>('/assortment/matrix', undefined, options),
 
   // Inside Telegram a page cannot save a file, so the bot sends it to the
   // user's own chat instead (utils/deliverFile.ts).

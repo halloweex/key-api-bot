@@ -945,10 +945,15 @@ of stock for most of the window read as slow, and it said nothing of money.
   opens its details in place. Among all goods the sunscreen waits in a fold of
   its own. The CSV is the rows on screen.
 - **The assortment matrix** (the profit core, the traffic products) is a layer
-  `RestockList` draws when it is handed one (`matrix`, joined by product id):
-  chips above the tiles, every member listed, the rule's own figures in a
-  row's details. `GET /api/assortment/matrix` serves it ("The assortment
-  matrices", below); until the page asks for it, the page lists all goods.
+  the list draws over itself, joined by product id: `RestockSection` asks
+  `GET /api/assortment/matrix` (`useAssortmentMatrix`, kept an hour) and maps
+  the answer with `utils/restock.toRestockMatrix`. Chips above the tiles, each
+  counted by the products the list holds; every member listed; the rule's own
+  figures in a row's details, ending «по правилу матрицы» — its retail profit
+  (the admin role only), its months, its new customers and their share of all
+  new ones. While the matrix does not answer — a 404 before its endpoint is
+  served, a failure — the page lists all goods, as before it existed.
+  The rule and the answer: "The assortment matrices", below.
 - **Not watched**: nothing pages on it. A wrong pace is a wrong number on the
   page.
 

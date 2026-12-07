@@ -798,6 +798,33 @@ export interface RestockResponse {
   items: RestockItem[]
 }
 
+/** One product of the assortment matrix (`GET /api/assortment/matrix`): the
+ *  rule's own figures over its last `monthsOf` months, retail only. A figure
+ *  the product's roles do not give is null. */
+export interface AssortmentMatrixMember {
+  productId: number
+  roles: Array<'profit_core' | 'traffic'>
+  /** Retail profit a month; the admin role only, null for anybody else. */
+  retailGpMonth: number | null
+  /** Months with retail sales (the profit core's rule). */
+  coreMonths: number | null
+  /** New customers whose first order held it (the traffic rule). */
+  newCustomers: number | null
+  /** Their share of all the shop's new customers, 0..1. */
+  newShare: number | null
+  /** Months it brought new customers (the traffic rule). */
+  newMonths: number | null
+}
+
+export interface AssortmentMatrixResponse {
+  asOf: string
+  /** The rule's whole months, `to` inclusive. */
+  window: { from: string; to: string }
+  monthsOf: number
+  sizes: { profit_core?: number; traffic?: number }
+  members: AssortmentMatrixMember[]
+}
+
 // ─── Inventory Turnover Types ────────────────────────────────────────────────
 
 export interface ABCClassData {
