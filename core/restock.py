@@ -63,7 +63,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from core.stock_margin import GOODS, kind_of
 
@@ -284,16 +284,30 @@ def rank_key(item: Mapping[str, Any]):
     return (gp is None, -(gp or 0.0), -(item.get("revMonth") or 0.0), item["id"])
 
 
+StopOf = Callable[[int, Optional[str]], Optional[Mapping[str, Any]]]
+
+
 def restock(rows: Iterable[Mapping[str, Any]], today: date, *,
             lead_time: int = DEFAULT_LEAD_TIME,
-            shows_profit: bool) -> Dict[str, Any]:
+            shows_profit: bool,
+            stop_of: Optional[StopOf] = None) -> Dict[str, Any]:
     """The answer of `GET /api/stocks/restock`: every listed product, the
-    rules it was judged by, and the profit only for whoever may see it."""
+    rules it was judged by, and the profit only for whoever may see it.
+
+    `stop_of(product_id, brand)` names the «больше не закупаем» mark that
+    covers a product — `{"id", "brand", "since"}`, `brand` set when the mark
+    is the whole brand's — or None. A stopped product keeps its status, a
+    fact of the shelf, and has nothing to order; the page lists it apart."""
     items: List[Dict[str, Any]] = []
     for row in rows:
         item = assess(row, today, lead_time)
-        if item is not None:
-            items.append(item)
+        if item is None:
+            continue
+        stop = stop_of(item["id"], item["brand"]) if stop_of is not None else None
+        item["stop"] = dict(stop) if stop else None
+        if stop:
+            item["orderQty"] = None
+        items.append(item)
     items.sort(key=rank_key)
     if not shows_profit:
         for item in items:

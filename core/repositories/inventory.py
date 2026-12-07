@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from core.sql_dialect import (
@@ -1217,15 +1217,18 @@ class InventoryMixin:
 
     async def get_restock(
         self, lead_time: int = restock.DEFAULT_LEAD_TIME, *, shows_profit: bool,
+        stop_of: Optional[restock.StopOf] = None,
     ) -> Dict[str, Any]:
         """«Дозаказ»: every product with stock now or a paid sale within a
         year, how long its stock lasts, what to order for ``lead_time`` days
         of delivery and the money at stake (`core.restock`). The profit is
-        left out unless ``shows_profit``."""
+        left out unless ``shows_profit``; ``stop_of`` names the «больше не
+        закупаем» mark covering a product, if any."""
         rows = await self._inventory_rows(RESTOCK_SQL)
         records = [dict(zip(restock.COLUMNS, row)) for row in rows]
         today = records[0]["today"] if records else datetime.now(_KYIV).date()
-        return restock.restock(records, today, lead_time=lead_time, shows_profit=shows_profit)
+        return restock.restock(records, today, lead_time=lead_time, shows_profit=shows_profit,
+                               stop_of=stop_of)
 
 
     # ─── Inventory Turnover & Optimal Stock ──────────────────────────────────

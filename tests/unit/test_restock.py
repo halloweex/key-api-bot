@@ -202,7 +202,51 @@ class TestTheAnswer:
         assert [i["id"] for i in answer["items"]] == [1, 3, 2]
         assert answer["showsProfit"] is False
 
+    def test_without_marks_every_product_is_purchased(self):
+        items = R.restock(self.ROWS, TODAY, lead_time=14, shows_profit=True)["items"]
+        assert [i["stop"] for i in items] == [None, None, None]
+
     def test_the_rules_are_the_module_s(self):
         rules = R.restock([], TODAY, shows_profit=True)["rules"]
         assert rules["window"] == R.RATE_WINDOW_DAYS
         assert rules["targetCoverDays"] == R.TARGET_COVER_DAYS
+
+
+class TestNoLongerPurchased:
+    """A product marked «больше не закупаем», alone or by its whole brand,
+    keeps its status — a fact of the shelf — and has nothing to order."""
+
+    ROWS = [
+        _row(product_id=1, available=10),
+        _row(product_id=2, brand="Brand Gone", available=10),
+        _row(product_id=3, available=10),
+    ]
+
+    @staticmethod
+    def _stop_of(product_id, brand):
+        if product_id == 1:
+            return {"id": 5, "brand": None, "since": "2031-03-02"}
+        if brand == "Brand Gone":
+            return {"id": 6, "brand": "Brand Gone", "since": "2031-03-08"}
+        return None
+
+    def _items(self):
+        answer = R.restock(self.ROWS, TODAY, lead_time=14, shows_profit=True, stop_of=self._stop_of)
+        return {i["id"]: i for i in answer["items"]}
+
+    def test_the_mark_is_named_and_nothing_is_ordered(self):
+        items = self._items()
+        assert items[1]["stop"] == {"id": 5, "brand": None, "since": "2031-03-02"}
+        assert items[1]["orderQty"] is None
+        assert items[2]["stop"] == {"id": 6, "brand": "Brand Gone", "since": "2031-03-08"}
+        assert items[2]["orderQty"] is None
+
+    def test_the_status_stays_the_shelf_s(self):
+        items = self._items()
+        # Ten days of stock at a unit a day: gone before a 14-day batch.
+        assert items[1]["status"] == items[3]["status"] == R.URGENT
+
+    def test_a_product_no_mark_covers_is_ordered_as_before(self):
+        items = self._items()
+        assert items[3]["stop"] is None
+        assert items[3]["orderQty"] == R.order_qty(1.0, 10, 14)
