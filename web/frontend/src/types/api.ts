@@ -776,6 +776,32 @@ export interface RestockItem {
   seasonal: boolean
   /** Long gone, and a steady earner while it sold: listed among all goods. */
   longOutShown: boolean
+  /** Marked «больше не закупаем»: the mark, which covers this product alone
+   *  or its whole brand; null while it is purchased. A stopped product has no
+   *  order. Absent from an answer the server gave before marks existed. */
+  stop?: RestockStop | null
+}
+
+/** A product taken off purchasing, as the restock answer names it. */
+export interface RestockStop {
+  /** The mark's id: `DELETE /api/assortment/stops/{id}` purchases again. */
+  id: number
+  /** The brand when the mark covers the whole brand; null for the product alone. */
+  brand: string | null
+  /** The Kyiv day it was marked, YYYY-MM-DD. */
+  since: string
+}
+
+/** What `POST /api/assortment/stops` takes: one product or a whole brand. */
+export type PurchaseStopIn = { productId: number } | { brand: string }
+
+/** One mark of `/api/assortment/stops`: exactly one of `productId`, `brand`. */
+export interface PurchaseStop {
+  id: number
+  productId: number | null
+  brand: string | null
+  note: string | null
+  stoppedAt: string
 }
 
 export interface RestockRules {

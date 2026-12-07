@@ -1,6 +1,6 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo, useState, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Sun } from 'lucide-react'
+import { Ban, Sun } from 'lucide-react'
 import { Button } from './Button'
 import { ChartContainer } from './ChartContainer'
 import { DataTable, SortableTh, Td, Tr } from './DataTable'
@@ -14,7 +14,7 @@ import { plural, type T } from '../utils/plural'
 import { formatSpan } from '../utils/smsDates'
 import {
   MATRIX_ROLES, REORDER, STATUSES, firstDir, inScope, marginOf, matrixCounts, moneyOf, picked, shortName, sortItems,
-  type RestockFilter, type RestockMatrix, type RestockScope, type RestockSortDir, type RestockSortKey,
+  splitStopped, type RestockFilter, type RestockMatrix, type RestockScope, type RestockSortDir, type RestockSortKey,
 } from '../utils/restock'
 import { dayMonthYear, money, moneyShort, percent, units } from '../utils/stockMargin'
 import type { RestockItem, RestockResponse, RestockStatus } from '../types/api'
@@ -34,6 +34,11 @@ import type { RestockItem, RestockResponse, RestockStatus } from '../types/api'
 // product id), chips above the tiles narrow everything to one of them, and a
 // matrix lists every member. Without one the page lists all goods, the
 // sunscreen in a fold of its own.
+//
+// Goods marked «больше не закупаем» are in none of it — not the tiles, the
+// order, the chips' counts or the CSV — and wait in a fold of their own at
+// the bottom, whatever the scope. A row's details offer the mark, or take it
+// back, to whoever may edit the tab.
 
 /** Lists longer than this open with their first PAGE rows. */
 const SHOW_ALL_UP_TO = 120
@@ -46,6 +51,13 @@ interface RestockListProps {
   /** Deliver the rows on screen as a CSV. */
   onExport: (rows: RestockItem[]) => void
   exporting?: boolean
+  /** «Больше не закупаем» on a row: the product alone or its whole brand.
+   *  Absent for whoever may not edit the tab. */
+  onStop?: (item: RestockItem, wholeBrand: boolean) => void
+  /** «Вернуть» on a stopped row; absent likewise. */
+  onRestore?: (item: RestockItem) => void
+  /** A mark is being written: its buttons wait. */
+  writing?: boolean
 }
 
 // The mockup's colours: red for nothing left and gone before the batch,
@@ -78,14 +90,15 @@ const SUB: Partial<Record<RestockSortKey, string>> = {
 }
 
 export const RestockList = memo(function RestockList({
-  data, matrix, onExport, exporting = false,
+  data, matrix, onExport, exporting = false, onStop, onRestore, writing = false,
 }: RestockListProps) {
   const { t } = useTranslation()
   const isPhone = useIsPhone()
   const showsProfit = data.showsProfit
+  const { active, stopped } = useMemo(() => splitStopped(data.items), [data.items])
   // Each matrix counted by the products the list holds, so a chip's number is
   // the rows it opens.
-  const counts = useMemo(() => matrixCounts(data.items, matrix), [data.items, matrix])
+  const counts = useMemo(() => matrixCounts(active, matrix), [active, matrix])
   const hasMatrix = counts.profit_core + counts.traffic > 0
   const moneyKey: RestockSortKey = showsProfit ? 'gp' : 'rev'
 
@@ -112,8 +125,8 @@ export const RestockList = memo(function RestockList({
   const dir: RestockSortDir = key === sortKey ? sortDir : 'desc'
 
   const inView = useMemo(
-    () => data.items.filter((i) => inScope(i, scope, matrix)),
-    [data.items, scope, matrix],
+    () => active.filter((i) => inScope(i, scope, matrix)),
+    [active, scope, matrix],
   )
   const main = useMemo(() => (scope === 'all' ? inView.filter((i) => !i.seasonal) : inView), [inView, scope])
   const list = useMemo(
@@ -125,6 +138,10 @@ export const RestockList = memo(function RestockList({
       ? sortItems(inView.filter((i) => i.seasonal && picked(i, filter)), key, dir, showsProfit, matrix)
       : []),
     [inView, scope, filter, key, dir, showsProfit, matrix],
+  )
+  const stoppedList = useMemo(
+    () => sortItems(stopped, key, dir, showsProfit, matrix),
+    [stopped, key, dir, showsProfit, matrix],
   )
   const reorderCount = main.filter((i) => REORDER.includes(i.status)).length
   const shown = list.length > SHOW_ALL_UP_TO && !expanded ? list.slice(0, PAGE) : list
@@ -161,7 +178,7 @@ export const RestockList = memo(function RestockList({
     ...(showsProfit ? ['gp' as const, 'margin' as const] : []),
     'rev', 'units', 'available',
   ]
-  const view: View = { key, dir, onSort, open, onToggle: toggle, data, matrix, columns }
+  const view: View = { key, dir, onSort, open, onToggle: toggle, data, matrix, columns, onStop, onRestore, writing }
 
   return (
     <ChartContainer
@@ -169,7 +186,8 @@ export const RestockList = memo(function RestockList({
       height="auto"
       action={(
         <span className="flex items-center gap-3">
-          <Help data={data} hasMatrix={hasMatrix} span={hasMatrix ? ruleSpan(matrix) : null} />
+          <Help data={data} hasMatrix={hasMatrix} span={hasMatrix ? ruleSpan(matrix) : null}
+            stops={stopped.length > 0 || onStop != null} />
           {!isPhone && (
             <Button variant="secondary" size="sm" disabled={exporting || list.length + seasonal.length === 0}
               onClick={() => onExport([...list, ...seasonal])}>
@@ -267,6 +285,19 @@ export const RestockList = memo(function RestockList({
           </div>
         </details>
       )}
+
+      {stopped.length > 0 && (
+        <details className="mt-4 border-t border-slate-200 pt-3">
+          <summary className="min-h-11 cursor-pointer text-sm font-semibold text-slate-800 sm:min-h-0">
+            <Ban className="mr-1 inline h-4 w-4 align-[-2px] text-slate-500" aria-hidden />
+            {t('restock.stopped')}{' '}
+            <span className="font-normal tabular-nums text-slate-500">{formatNumber(stopped.length)}</span>
+          </summary>
+          <div className="mt-2">
+            <Rows items={stoppedList} isPhone={isPhone} view={view} />
+          </div>
+        </details>
+      )}
     </ChartContainer>
   )
 })
@@ -300,7 +331,8 @@ function Tile({ status, items, scope, total, showsProfit, pressed, onPress }: {
 }
 
 /** How long the stock lasts, in words and the status's colour. A screen
- *  reader hears the status first, which the colour alone would not say. */
+ *  reader hears the status first, which the colour alone would not say. A
+ *  product no longer purchased is not to be ordered: its words stay grey. */
 function Cover({ item }: { item: RestockItem }) {
   const { t } = useTranslation()
   let text: string
@@ -315,7 +347,7 @@ function Cover({ item }: { item: RestockItem }) {
     text = `${formatNumber(n)} ${plural(t, 'word.days', n)}`
   }
   return (
-    <span className={`whitespace-nowrap font-semibold ${WORD_TONE[item.status]}`}>
+    <span className={`whitespace-nowrap font-semibold ${item.stop ? 'text-slate-600' : WORD_TONE[item.status]}`}>
       <span className="sr-only">{t(`restock.status.${item.status}`)}: </span>
       {text}
     </span>
@@ -331,12 +363,16 @@ interface View {
   data: RestockResponse
   matrix?: RestockMatrix
   columns: RestockSortKey[]
+  onStop?: (item: RestockItem, wholeBrand: boolean) => void
+  onRestore?: (item: RestockItem) => void
+  writing: boolean
 }
 
 /** The table on a wide screen, two-line rows on a phone. */
 function Rows({ items, isPhone, view }: { items: RestockItem[]; isPhone: boolean; view: View }) {
   const { t } = useTranslation()
   const { key, dir, onSort, open, onToggle, data, matrix, columns } = view
+  const stops: StopActions = { onStop: view.onStop, onRestore: view.onRestore, writing: view.writing }
 
   if (isPhone) {
     // The second line's figure is the one the list is sorted by; by days or
@@ -369,7 +405,7 @@ function Rows({ items, isPhone, view }: { items: RestockItem[]; isPhone: boolean
                     <span className="whitespace-nowrap tabular-nums text-slate-500">{figure(i, fig, t, matrix)}</span>
                   </span>
                 </button>
-                {isOpen && <Details item={i} phone data={data} matrix={matrix} />}
+                {isOpen && <Details item={i} phone data={data} matrix={matrix} stops={stops} />}
               </li>
             )
           })}
@@ -402,7 +438,7 @@ function Rows({ items, isPhone, view }: { items: RestockItem[]; isPhone: boolean
                     {shortName(i.name, i.brand)}
                   </span>
                 </button>
-                {isOpen && <Details item={i} phone={false} data={data} matrix={matrix} />}
+                {isOpen && <Details item={i} phone={false} data={data} matrix={matrix} stops={stops} />}
               </Td>
               {columns.map((k) => (
                 <Td key={k} align={k === 'cover' ? 'left' : 'right'} tabular valign="top">{cell(i, k, t, matrix)}</Td>
@@ -447,14 +483,21 @@ function figure(i: RestockItem, k: RestockSortKey, t: T, matrix?: RestockMatrix)
 /** What a row opens: the whole name and the facts the row leaves out. The
  *  matrix rule's own figures are worded apart, so they cannot pass for the
  *  columns'. */
-function Details({ item, phone, data, matrix }: {
+function Details({ item, phone, data, matrix, stops }: {
   item: RestockItem
   phone: boolean
   data: RestockResponse
   matrix?: RestockMatrix
+  stops: StopActions
 }) {
   const { t } = useTranslation()
   const rows: [string, string][] = []
+  if (item.stop) {
+    const date = dayMonthYear(item.stop.since)
+    rows.push([t('restock.d.stopped'), item.stop.brand
+      ? t('restock.v.stoppedBrand', { date, brand: item.stop.brand })
+      : t('restock.v.stopped', { date })])
+  }
   if (phone) {
     rows.push([t('restock.d.available'), t('restock.v.pieces', { n: units(item.available) })])
     rows.push([t('restock.d.units'), t('restock.v.unitsMonth', { n: units(item.unitsMonth) })])
@@ -516,6 +559,67 @@ function Details({ item, phone, data, matrix }: {
           </div>
         ))}
       </dl>
+      <StopControls item={item} phone={phone} stops={stops} />
+    </div>
+  )
+}
+
+interface StopActions {
+  onStop?: (item: RestockItem, wholeBrand: boolean) => void
+  onRestore?: (item: RestockItem) => void
+  writing: boolean
+}
+
+/** «Больше не закупаем» under a purchased row, then what: the product alone
+ *  or its whole brand; «Вернуть» under a stopped one. Nothing for whoever may
+ *  not edit the tab. A click here never folds the row it sits in. */
+function StopControls({ item, phone, stops }: { item: RestockItem; phone: boolean; stops: StopActions }) {
+  const { t } = useTranslation()
+  const [asking, setAsking] = useState(false)
+  const { onStop, onRestore, writing } = stops
+  const size = phone ? 'lg' : 'sm'
+  const quiet = (run: () => void) => (e: MouseEvent) => {
+    e.stopPropagation()
+    run()
+  }
+
+  if (item.stop) {
+    if (!onRestore) return null
+    return (
+      <div className="mt-2">
+        <Button size={size} fullWidth={phone} disabled={writing} onClick={quiet(() => onRestore(item))}>
+          {item.stop.brand ? t('restock.stop.restoreBrand', { brand: item.stop.brand }) : t('restock.stop.restore')}
+        </Button>
+      </div>
+    )
+  }
+  if (!onStop) return null
+  if (!asking) {
+    return (
+      <div className="mt-2">
+        <Button size={size} fullWidth={phone} disabled={writing} onClick={quiet(() => setAsking(true))}>
+          {t('restock.stop.button')}
+        </Button>
+      </div>
+    )
+  }
+  const brand = item.brand?.trim()
+  return (
+    <div className="mt-2" role="group" aria-label={t('restock.stop.ask')}>
+      <p className="mb-1.5 font-medium text-slate-700">{t('restock.stop.ask')}</p>
+      <div className={`flex gap-2 ${phone ? 'flex-col' : 'flex-wrap'}`}>
+        <Button size={size} fullWidth={phone} disabled={writing} onClick={quiet(() => onStop(item, false))}>
+          {t('restock.stop.product')}
+        </Button>
+        {brand && (
+          <Button size={size} fullWidth={phone} disabled={writing} onClick={quiet(() => onStop(item, true))}>
+            {t('restock.stop.brand', { brand })}
+          </Button>
+        )}
+        <Button variant="ghost" size={size} fullWidth={phone} onClick={quiet(() => setAsking(false))}>
+          {t('common.cancel')}
+        </Button>
+      </div>
     </div>
   )
 }
@@ -526,7 +630,13 @@ function ruleSpan(matrix?: RestockMatrix): string | null {
   return matrix?.window ? formatSpan(matrix.window.from, matrix.window.to, { withYear: false }) : null
 }
 
-function Help({ data, hasMatrix, span }: { data: RestockResponse; hasMatrix: boolean; span: string | null }) {
+function Help({ data, hasMatrix, span, stops }: {
+  data: RestockResponse
+  hasMatrix: boolean
+  span: string | null
+  /** Goods are stopped, or the reader may stop them: say where they go. */
+  stops: boolean
+}) {
   const { t } = useTranslation()
   const r = data.rules
   const lead = data.leadTime
@@ -541,6 +651,7 @@ function Help({ data, hasMatrix, span }: { data: RestockResponse; hasMatrix: boo
         <li>{t(data.showsProfit ? 'restock.how.profit' : 'restock.how.revenue')}</li>
         <li>{t('restock.how.longOut', { months: r.longOutMinMonths, money: money(r.longOutMinGpMonth) })}</li>
         {hasMatrix && <li>{span ? t('restock.how.matrixWindow', { span }) : t('restock.how.matrix')}</li>}
+        {stops && <li>{t('restock.how.stopped')}</li>}
       </ul>
     </HelpSheet>
   )
