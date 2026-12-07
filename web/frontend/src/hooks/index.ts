@@ -54,6 +54,7 @@ export {
   useSkuRotation,
   useRestockAlerts,
   useRestock,
+  useAssortmentMatrix,
   useInventoryTurnover,
   useAbcSkus,
   // Traffic Analytics

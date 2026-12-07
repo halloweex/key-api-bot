@@ -42,6 +42,7 @@ import type {
   StockAction,
   RestockAlert,
   RestockResponse,
+  AssortmentMatrixResponse,
   TrafficAnalyticsResponse,
   TrafficOrganicResponse,
   TrafficPixelOnlyResponse,
@@ -142,6 +143,7 @@ export const queryKeys = {
   skuRotation: () => ['skuRotation'] as const,
   restockAlerts: () => ['restockAlerts'] as const,
   restock: () => ['restock'] as const,
+  assortmentMatrix: () => ['assortmentMatrix'] as const,
   // Traffic analytics
   trafficAnalytics: (params: string) => ['trafficAnalytics', params] as const,
   trafficOrganic: (params: string) => ['trafficOrganic', params] as const,
@@ -689,6 +691,20 @@ export function useRestock() {
     queryFn: () => api.getRestock(),
     staleTime: CACHE_TTL.STANDARD,
     refetchInterval: 10 * 60 * 1000,
+  })
+}
+
+/**
+ * The assortment matrix «Дозаказ» draws over its list. The server decides it
+ * once a day, so an hour here is plenty. Until the endpoint is served it
+ * answers 404, which the client never retries (a 4xx), and the page lists all
+ * goods as before.
+ */
+export function useAssortmentMatrix() {
+  return useQuery<AssortmentMatrixResponse>({
+    queryKey: queryKeys.assortmentMatrix(),
+    queryFn: () => api.getAssortmentMatrix(),
+    staleTime: 60 * 60 * 1000,
   })
 }
 
