@@ -39,6 +39,8 @@ export interface RestockMatrix {
   members: Record<number, RestockMatrixMember>
   /** How many months the rule looks back over. */
   monthsOf?: number
+  /** Those months, `to` inclusive: the page says them beside the rule's figures. */
+  window?: { from: string; to: string }
 }
 
 export const MATRIX_ROLES: readonly MatrixRole[] = ['profit_core', 'traffic']
@@ -60,7 +62,7 @@ export function toRestockMatrix(answer: AssortmentMatrixResponse): RestockMatrix
     }
   }
   if (Object.keys(members).length === 0) return undefined
-  return { members, monthsOf: answer.monthsOf }
+  return { members, monthsOf: answer.monthsOf, window: answer.window }
 }
 
 /** How many of the listed products each matrix holds. */

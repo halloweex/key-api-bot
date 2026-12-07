@@ -818,6 +818,8 @@ export interface AssortmentMatrixMember {
 
 export interface AssortmentMatrixResponse {
   asOf: string
+  /** The rule's whole months, `to` inclusive. */
+  window: { from: string; to: string }
   monthsOf: number
   sizes: { profit_core?: number; traffic?: number }
   members: AssortmentMatrixMember[]

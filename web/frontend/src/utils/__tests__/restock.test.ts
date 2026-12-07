@@ -42,7 +42,8 @@ describe('the matrix from its endpoint', () => {
     productId, roles, retailGpMonth: null, coreMonths: null, newCustomers: null, newShare: null, newMonths: null, ...over,
   })
   const answer = (members: AssortmentMatrixMember[]): AssortmentMatrixResponse => ({
-    asOf: '2031-03-10', monthsOf: 6, sizes: { profit_core: 2, traffic: 1 }, members,
+    asOf: '2031-03-10', window: { from: '2030-09-01', to: '2031-02-28' }, monthsOf: 6,
+    sizes: { profit_core: 2, traffic: 1 }, members,
   })
 
   it('keys the members by product id and keeps the rule\'s figures', () => {
@@ -51,6 +52,7 @@ describe('the matrix from its endpoint', () => {
       member(3, ['profit_core'], { coreMonths: 5 }),
     ]))
     expect(m?.monthsOf).toBe(6)
+    expect(m?.window).toEqual({ from: '2030-09-01', to: '2031-02-28' })
     expect(m?.members[1]).toEqual({
       roles: ['profit_core', 'traffic'], retailGpMonth: 36000, coreMonths: 6, newCustomers: 140, newShare: 0.041, newMonths: null,
     })

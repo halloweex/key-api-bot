@@ -93,4 +93,5 @@ export const RESTOCK_MATRIX: RestockMatrix = {
     2: { roles: ['traffic'], newCustomers: 60, newShare: 0.018, newMonths: 4 },
   },
   monthsOf: 6,
+  window: { from: '2030-09-01', to: '2031-02-28' },
 }

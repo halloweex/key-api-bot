@@ -11,6 +11,7 @@ import { TileGrid } from './TileGrid'
 import { useIsPhone } from '../hooks/useMediaQuery'
 import { formatNumber } from '../utils/formatters'
 import { plural, type T } from '../utils/plural'
+import { formatSpan } from '../utils/smsDates'
 import {
   MATRIX_ROLES, REORDER, STATUSES, firstDir, inScope, marginOf, matrixCounts, moneyOf, picked, shortName, sortItems,
   type RestockFilter, type RestockMatrix, type RestockScope, type RestockSortDir, type RestockSortKey,
@@ -168,7 +169,7 @@ export const RestockList = memo(function RestockList({
       height="auto"
       action={(
         <span className="flex items-center gap-3">
-          <Help data={data} hasMatrix={hasMatrix} />
+          <Help data={data} hasMatrix={hasMatrix} span={hasMatrix ? ruleSpan(matrix) : null} />
           {!isPhone && (
             <Button variant="secondary" size="sm" disabled={exporting || list.length + seasonal.length === 0}
               onClick={() => onExport([...list, ...seasonal])}>
@@ -480,8 +481,9 @@ function Details({ item, phone, data, matrix }: {
   const of = matrix?.monthsOf
   // The rule's figures end in «по правилу матрицы», so they cannot pass for
   // the columns' (its profit is retail only, over its own months).
-  const byRule = (parts: string[]) =>
-    (parts.length > 0 ? `${parts.join(', ')} — ${t('restock.m.byRule')}` : t('restock.v.member'))
+  const span = ruleSpan(matrix)
+  const rule = span ? t('restock.m.byRuleWindow', { span }) : t('restock.m.byRule')
+  const byRule = (parts: string[]) => (parts.length > 0 ? `${parts.join(', ')} — ${rule}` : t('restock.v.member'))
   if (member?.roles.includes('profit_core')) {
     const parts: string[] = []
     if (member.retailGpMonth != null) parts.push(t('restock.m.gp', { money: money(member.retailGpMonth) }))
@@ -514,7 +516,12 @@ function Details({ item, phone, data, matrix }: {
 }
 
 /** What every figure means, read once and kept under "?". */
-function Help({ data, hasMatrix }: { data: RestockResponse; hasMatrix: boolean }) {
+/** The rule's months in words («1 июня – 30 ноября»), when the matrix says them. */
+function ruleSpan(matrix?: RestockMatrix): string | null {
+  return matrix?.window ? formatSpan(matrix.window.from, matrix.window.to, { withYear: false }) : null
+}
+
+function Help({ data, hasMatrix, span }: { data: RestockResponse; hasMatrix: boolean; span: string | null }) {
   const { t } = useTranslation()
   const r = data.rules
   const lead = data.leadTime
@@ -528,7 +535,7 @@ function Help({ data, hasMatrix }: { data: RestockResponse; hasMatrix: boolean }
         <li>{t('restock.how.qty', { lead, target: r.targetCoverDays })}</li>
         <li>{t(data.showsProfit ? 'restock.how.profit' : 'restock.how.revenue')}</li>
         <li>{t('restock.how.longOut', { months: r.longOutMinMonths, money: money(r.longOutMinGpMonth) })}</li>
-        {hasMatrix && <li>{t('restock.how.matrix')}</li>}
+        {hasMatrix && <li>{span ? t('restock.how.matrixWindow', { span }) : t('restock.how.matrix')}</li>}
       </ul>
     </HelpSheet>
   )
