@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.395
+
+- feat(inventory): the matrix's months beside its figures
+- feat(inventory): «Дозаказ» reads the assortment matrix
+
+
 ## 3.0.394
 
 - feat(inventory): «Дозаказ» on the page — two sections, the list, the help
