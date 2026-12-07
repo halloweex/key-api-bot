@@ -973,6 +973,22 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: Weekly store report (daily tick at 10:00 Kyiv, delivers once)
+        #
+        # The offline store's week (`core/store_report.py`), the same shape
+        # again and a quarter of an hour after the traffic report: its own
+        # message, because the store is run by different people from the
+        # online shop and its levers are the till's, not the ads'.
+        self._add_job(
+            job_id="store_report",
+            name="Weekly Store Report",
+            description="Last complete week of the offline store: receipts, items, days, hours",
+            func=self._run_store_report,
+            trigger=CronTrigger(hour=10, minute=0),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # The legacy 06:00 `reconciliation_check` (DuckDB order counts per day
         # against KeyCRM, 14 days, logged to `reconciliation_log`) was retired
         # by the owner's decision OD-10 (2026-09-30): `dq_reconciliation`
@@ -4039,6 +4055,112 @@ class BackgroundScheduler:
                 "rich": bool(with_rich),
             }
             logger.info("Traffic report sent", extra=result)
+            return result
+
+    async def _run_store_report(self) -> Dict[str, Any]:
+        """Deliver last week of the offline store, once, to the admins.
+
+        The weekly report's gates in its order — already delivered, warehouse
+        not yet past the week end, nothing to say — and the traffic report's
+        audience: the admins and a list a human typed
+        (`KS_STORE_REPORT_RECIPIENTS`, empty by default), never everyone who
+        can open a tab. Its weeks go in the sales report's ledger under the
+        store's own sales type, `offline`: the ledger is keyed by sales type
+        and the store is one, so a week of the store and a week of the shop
+        never share a row.
+        """
+        from datetime import datetime as _datetime
+
+        from core import read_fallback
+        from core.store import get_store
+        from core import report_ledger
+        from core.store_report import STORE_SALES_TYPE, build_report
+        from core.weekly_report import last_complete_week, warehouse_max_date
+
+        sales_type = STORE_SALES_TYPE
+
+        with correlation_context():
+            store = await get_store()
+            today = _datetime.now(SCHEDULER_TIMEZONE).date()
+            week_start, week_end = last_complete_week(today)
+            week = week_start.isoformat()
+
+            if await report_ledger.already_sent(
+                    report_ledger.WEEKLY, week_start, sales_type):
+                logger.debug("Store report for %s already sent", week)
+                return {"sent": False, "week": week, "reason": "already_sent"}
+
+            try:
+                max_date = await warehouse_max_date(store)
+                if max_date is None or max_date < week_end:
+                    logger.info(
+                        "Store report deferred: warehouse at %s, week ends %s",
+                        max_date, week_end,
+                    )
+                    return {"sent": False, "week": week, "reason": "warehouse_behind"}
+
+                report = await build_report(store, today, sales_type)
+            except read_fallback.ReadUnavailable as exc:
+                return {"sent": False, "week": week, **read_fallback.answered(
+                    "store_report", exc,
+                    f"week {week} deferred to tomorrow's tick, no ledger row")}
+
+            if report.current.receipts == 0:
+                # A closed week or a store not yet open: nothing to say, and
+                # nothing recorded, so a late receipt is still reported.
+                logger.warning("Store report skipped: no receipts in %s", week)
+                return {"sent": False, "week": week, "reason": "no_orders"}
+
+            from core.bot_prefs import default_language_for, group_by_language
+            from core.config import ADMIN_USER_IDS
+            from core.store_report import audience, format_report, format_report_rich
+            from core.telegram_alerts import (
+                send_admin_message_http,
+                send_rich_message_http,
+            )
+
+            readers = audience(ADMIN_USER_IDS)
+            defaults = {uid: default_language_for(uid, ADMIN_USER_IDS)
+                        for uid in readers}
+
+            delivered = 0
+            with_rich = 0
+            for lang, recipients in group_by_language(readers, defaults).items():
+                sent_here = await send_rich_message_http(
+                    format_report_rich(report, lang), media={}, chat_ids=recipients,
+                )
+                if sent_here:
+                    with_rich += sent_here
+                else:
+                    logger.warning(
+                        "Store report: the rich form reached nobody in %s, "
+                        "falling back to text", lang,
+                    )
+                    sent_here = await send_admin_message_http(
+                        format_report(report, lang), chat_ids=recipients,
+                    )
+                delivered += sent_here
+
+            if not delivered:
+                logger.warning("Store report for %s reached no admin", week)
+                return {"sent": False, "week": week, "reason": "not_delivered"}
+
+            ledger = await report_ledger.mark_sent(
+                report_ledger.WEEKLY, week_start, sales_type,
+                report.current.revenue, report.current.receipts)
+
+            result = {
+                "sent": True,
+                "week": week,
+                "ledger": ledger,
+                "sales_type": sales_type,
+                "revenue": round(report.current.revenue, 2),
+                "orders": report.current.receipts,
+                "delivered": delivered,
+                "recipients": len(readers),
+                "rich": bool(with_rich),
+            }
+            logger.info("Store report sent", extra=result)
             return result
 
     async def _run_order_gap_backfill(self) -> Dict[str, Any]:

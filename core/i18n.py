@@ -361,6 +361,58 @@ _STRINGS: Dict[str, Dict[str, str]] = {
     "weekday.5": {EN: "Sat", UK: "Сб", RU: "Сб"},
     "weekday.6": {EN: "Sun", UK: "Нд", RU: "Вс"},
 
+    # ── The weekly store report (core/store_report.py) ──
+    "store.title": {EN: "Store report", UK: "Звіт магазину", RU: "Отчёт магазина"},
+    "store.summary": {
+        EN: "{revenue} from {receipts} receipts, {delta} vs last week.",
+        UK: "{revenue} з {receipts} чеків, {delta} до минулого тижня.",
+        RU: "{revenue} с {receipts} чеков, {delta} к прошлой неделе.",
+    },
+    "store.summary_basket": {
+        EN: "Average receipt {receipt}, {items} items per receipt (last week {was}).",
+        UK: "Середній чек {receipt}, товарів у чеку {items} (минулого тижня {was}).",
+        RU: "Средний чек {receipt}, товаров в чеке {items} (на прошлой неделе {was}).",
+    },
+    "store.summary_till": {
+        EN: "One item only on {single}% of receipts; a phone number on {phone}%.",
+        UK: "Один товар у {single}% чеків; телефон записано у {phone}%.",
+        RU: "Один товар в {single}% чеков; телефон записан в {phone}%.",
+    },
+    "store.numbers": {EN: "The week in numbers", UK: "Тиждень у цифрах", RU: "Неделя в цифрах"},
+    "store.row.revenue": {EN: "Revenue", UK: "Виручка", RU: "Выручка"},
+    "store.row.receipts": {EN: "Receipts", UK: "Чеків", RU: "Чеков"},
+    "store.row.avg_receipt": {EN: "Average receipt", UK: "Середній чек", RU: "Средний чек"},
+    "store.row.items": {EN: "Items per receipt", UK: "Товарів у чеку", RU: "Товаров в чеке"},
+    "store.row.single": {EN: "One-item receipts", UK: "Чеки з 1 товаром", RU: "Чеки с 1 товаром"},
+    "store.row.phone": {EN: "With a phone number", UK: "З телефоном", RU: "С телефоном"},
+    "store.row.new": {EN: "New customers", UK: "Нові клієнти", RU: "Новые клиенты"},
+    "store.row.returning": {EN: "Came back", UK: "Прийшли вдруге", RU: "Пришли повторно"},
+    "store.row.margin": {EN: "Margin", UK: "Маржа", RU: "Маржа"},
+    "store.row.discount": {EN: "Discount", UK: "Знижка", RU: "Скидка"},
+    # Percentage points: a share that moved from 50% to 53% moved 3 of them.
+    "store.pp": {EN: "pp", UK: "в.п.", RU: "п.п."},
+    "store.free": {
+        EN: "Without payment at the till (a certificate redeemed or a gift): {count} orders, {value} at receipt prices. Not counted above.",
+        UK: "Без оплати на касі (сертифікат або подарунок): {count} замовл. на {value} за цінами. У цифрах вище не враховано.",
+        RU: "Без оплаты на кассе (сертификат или подарок): {count} заказ. на {value} по ценам. В цифрах выше не учтено.",
+    },
+    "store.by_day": {EN: "By day", UK: "По днях", RU: "По дням"},
+    "store.by_hour": {EN: "By time of day", UK: "За часом дня", RU: "По времени дня"},
+    "store.col_receipts": {EN: "receipts", UK: "чеки", RU: "чеки"},
+    "store.col_avg": {EN: "average", UK: "сер. чек", RU: "ср. чек"},
+    "store.top": {EN: "Best sellers", UK: "Хіти тижня", RU: "Хиты недели"},
+    "store.pcs": {EN: "pcs", UK: "шт.", RU: "шт."},
+    "store.singles": {
+        EN: "Most often bought on their own",
+        UK: "Найчастіше купують одним товаром",
+        RU: "Чаще всего покупают одним товаром",
+    },
+    "store.margin_note": {
+        EN: "Margin at today's purchase prices, after the discount on the receipt.",
+        UK: "Маржа за сьогоднішніми закупівельними цінами, після знижки на чек.",
+        RU: "Маржа по сегодняшним закупочным ценам, после скидки на чек.",
+    },
+
     # ── The weekly traffic report ──
     "traffic.title": {
         EN: "Traffic report",

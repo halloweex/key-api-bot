@@ -185,6 +185,14 @@ class TestAlertsGoToAdminsOnly:
         `notify`, held to the same dataflow: written to `audience(...)` and
         nobody else. It carries a campaign's name, its days and its discount
         — what the person already sees on /marketing — and three buttons.
+
+        The eighth and ninth are the weekly store report's two rungs (the rich
+        form, then plain text; `core/store_report.py`, 2026-12-07). It widens
+        past the admins the way the traffic report does and for its reason:
+        `KS_STORE_REPORT_RECIPIENTS` is an explicit list typed by a human,
+        empty by default, applied by `core.store_report.audience` — the
+        store's director is the reader it exists for, and nobody is added by
+        a rule. Held to the same dataflow as the promotions question.
         """
         hits = []
         for path in ("core/scheduler.py", "core/store.py",
@@ -194,14 +202,14 @@ class TestAlertsGoToAdminsOnly:
                      "bot/main.py", "bot/canary.py", "bot/memory_watch.py",
                      "web/routes/api/webhooks.py"):
             hits += [(path, *c) for c in _calls_with_chat_ids(path)]
-        assert len(hits) == 7, hits
+        assert len(hits) == 9, hits
         assert {name for _, name, _ in hits} == {
             "send_rich_message_http",
             "send_admin_photo_http",
             "send_admin_message_http",
         }, hits
         reports = [hit for hit in hits if hit[0] == "core/scheduler.py"]
-        assert len(reports) == 5, hits
+        assert len(reports) == 7, hits
         src = (ROOT / "core/scheduler.py").read_text().splitlines()
         for _, _, line in reports:
             context = "\n".join(src[line - 40:line])
@@ -219,6 +227,18 @@ class TestAlertsGoToAdminsOnly:
                          and fn.lineno <= question[2] <= (fn.end_lineno or fn.lineno)]
             assert sender.name == name
             _assert_written_to_its_audience_alone(sender)
+
+        # The store report: both rungs inside `_run_store_report`, and that
+        # function written to `audience(...)`'s answer alone.
+        tree = ast.parse((ROOT / "core/scheduler.py").read_text())
+        (store_job,) = [fn for fn in ast.walk(tree)
+                        if isinstance(fn, ast.AsyncFunctionDef)
+                        and fn.name == "_run_store_report"]
+        inside = [hit for hit in reports
+                  if store_job.lineno <= hit[2] <= (store_job.end_lineno or store_job.lineno)]
+        assert sorted(name for _, name, _ in inside) == [
+            "send_admin_message_http", "send_rich_message_http"], inside
+        _assert_written_to_its_audience_alone(store_job)
 
     @pytest.mark.parametrize("body", list(_WIDENED.values()), ids=list(_WIDENED))
     def test_the_dataflow_guard_refuses_a_widened_question(self, body):
