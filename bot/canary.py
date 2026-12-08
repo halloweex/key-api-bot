@@ -768,6 +768,7 @@ BLOCK_KEY_PREFIXES: "tuple[tuple[str, tuple[str, ...]], ...]" = (
     ("derivation", ("derivation_marks_",)),
     ("write_chains", ("report_ledger_pending",)),
     ("meta_ads", ("meta_ads_sync_failing",)),
+    ("bank_statement", ("bank_statement_sync_failing",)),
 )
 
 # The keys a probe judges from its own answer, never from the payload: the
@@ -1003,6 +1004,42 @@ def check_meta_ads(payload: Optional[dict]) -> "list[tuple[str, str]]":
     return []
 
 
+# The bank statement import (revision 0046, `core/bank_statement.py`), an
+# hourly job that skips the 05 hour. Failing: three runs in a row failed, the
+# last success over six hours old or never. Stalled: no success for a day,
+# whether or not a run was attempted — the job not running at all fails
+# nothing. KeyCRM keeps the whole statement, so nothing is lost meanwhile:
+# the next run catches up.
+BANK_STATEMENT_FAILURES = 3
+BANK_STATEMENT_FAILING_AGE_S = 6 * 3600
+BANK_STATEMENT_STALE_S = 24 * 3600
+
+
+def check_bank_statement(payload: Optional[dict]) -> "list[tuple[str, str]]":
+    """Judge `/api/health`'s `bank_statement` block: the import failing for
+    over six hours, or not succeeding for a day. Warn: KeyCRM keeps the
+    statement and the next run catches up, but the costs stop moving. An
+    absent block, one that is not an object, or an import that cannot run is
+    nothing to judge."""
+    block = (payload or {}).get("bank_statement")
+    if not isinstance(block, dict) or block.get("configured") is not True:
+        return []
+    failures = _number(block.get("failures_since_ok")) or 0
+    ok_age = _number(block.get("last_ok_age_s"))
+    error = block.get("last_error_class")
+    named = f" ({error})" if isinstance(error, str) and error else ""
+    if failures >= BANK_STATEMENT_FAILURES and (
+            ok_age is None or ok_age > BANK_STATEMENT_FAILING_AGE_S):
+        since = ("it has never succeeded" if ok_age is None
+                 else f"the last success {_format_age(ok_age)} ago")
+        return [("bank_statement_sync_failing",
+                 f"Bank statement import failing: {failures} runs in a row{named}, {since}")]
+    if ok_age is not None and ok_age > BANK_STATEMENT_STALE_S:
+        return [("bank_statement_sync_failing",
+                 f"Bank statement import: no successful run for {_format_age(ok_age)}{named}")]
+    return []
+
+
 # ─── Orchestration ──────────────────────────────────────────────────────────
 
 async def run_canary(
@@ -1127,6 +1164,13 @@ async def run_canary(
             fail(key, message)
         if meta_ads_failures and severity == "ok":
             severity = "warn"
+        # The bank statement import failing for over six hours: warn. KeyCRM
+        # keeps the statement; the costs stop moving meanwhile.
+        bank_failures = check_bank_statement(payload)
+        for key, message in bank_failures:
+            fail(key, message)
+        if bank_failures and severity == "ok":
+            severity = "warn"
         # A delivered report whose ledger row is spooled: warn.
         ledger_failures = check_report_ledger_pending(payload)
         for key, message in ledger_failures:
@@ -1211,6 +1255,9 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
     ("meta_ads_sync_failing",
      "/api/health's meta_ads names the error class; grep 'Meta ads import' in web's log. "
      "MetaAuthError: a new token in .env, up -d web. Then POST /api/jobs/meta_ads_sync/trigger"),
+    ("bank_statement_sync_failing",
+     "/api/health's bank_statement names the error class; grep 'Bank statement import' in web's log. "
+     "StatementRefused names the operation and field KeyCRM changed. Then POST /api/jobs/bank_statement_sync/trigger"),
     # Last: when an engine is down its own key names the cause, and a refusal
     # is what that cause cost the pages.
     ("read_refused",

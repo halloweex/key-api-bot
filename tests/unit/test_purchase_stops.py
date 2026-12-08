@@ -42,14 +42,16 @@ def _sql() -> str:
 # ─── the revision ────────────────────────────────────────────────────────────
 
 class TestTheRevision:
-    def test_it_follows_0044_and_is_the_head_the_code_requires(self):
-        """Kills: 0045 hung off anything but 0044, or the pin left behind."""
+    def test_it_follows_0044_and_is_in_the_lineage_the_code_requires(self):
+        """Kills: 0045 hung off anything but 0044, or left out of the
+        lineage. It was the head until 0046, the bank statement, which
+        follows it (`tests/unit/test_bank_statement_revision.py`)."""
         from core import pg
 
         rev = _module()
         assert rev.revision == REV_ID and rev.down_revision == BEFORE
-        assert pg.REQUIRED_REVISION == REV_ID
-        assert [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)][-2:] == [BEFORE, REV_ID]
+        lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
+        assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
     def test_it_creates_the_one_table_idempotently(self):
         sql = _sql()

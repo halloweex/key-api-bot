@@ -1107,6 +1107,30 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: the bank statement KeyCRM holds (hourly at :23 Kyiv, not at
+        # 05), revision 0046.
+        #
+        # The recent days pulled again, the totals compared, and the months
+        # that differ read again, at most 60 pages a run, six seconds apart:
+        # KeyCRM's 20 requests a minute are shared with the order sync
+        # (`core/bank_statement.py`). The 05 hour is the 05:15 refresh's and
+        # the 05:30 reconciliation's. Never raises: a failure is its stamp in
+        # `meta.mirror_state` and `/api/health`'s `bank_statement` block.
+        from core.bank_statement import RUN_MINUTE as BANK_RUN_MINUTE
+        from core.bank_statement import SKIPPED_HOURS as BANK_SKIPPED_HOURS
+
+        self._add_job(
+            job_id="bank_statement_sync",
+            name="Bank statement import",
+            description="The bank accounts' operations KeyCRM holds, into bronze.bank_transactions",
+            func=self._run_bank_statement_sync,
+            trigger=CronTrigger(
+                hour=",".join(str(h) for h in range(24) if h not in BANK_SKIPPED_HOURS),
+                minute=BANK_RUN_MINUTE),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: Memory monitor (every 30 minutes)
         # Reads cgroup memory stats and alerts admin via Telegram
         # when usage crosses warning/critical thresholds
@@ -1507,6 +1531,17 @@ class BackgroundScheduler:
         history the scheduler shares with the sync. No heavy lock: it reads
         Meta and the NBU and writes only its own three tables."""
         from core.ad_spend import run_sync
+
+        with correlation_context():
+            return await run_sync()
+
+    async def _run_bank_statement_sync(self) -> Dict[str, Any]:
+        """The bank statement import (revision 0046, `core/bank_statement.py`).
+
+        Never raises, as `_run_meta_ads_sync` does not: a KeyCRM or Postgres
+        fault is the import's stamp and its result's `error`. No heavy lock:
+        it reads KeyCRM and writes only its own table."""
+        from core.bank_statement import run_sync
 
         with correlation_context():
             return await run_sync()

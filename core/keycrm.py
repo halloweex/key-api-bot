@@ -363,6 +363,16 @@ class KeyCRMClient:
     # USER/MANAGER METHODS
     # ═══════════════════════════════════════════════════════════════════════════
 
+    async def get_external_transactions(
+        self,
+        params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """One page of the bank statement KeyCRM holds, as served: `data`,
+        `total`, `last_page`. `filter[created_between]` (UTC) is the one date
+        filter KeyCRM takes here; an unknown filter is a 400. Read by
+        `core/bank_statement.py` alone."""
+        return await self._request("GET", "payments/external-transactions", params=params)
+
     async def search_orders(
         self,
         query: str,

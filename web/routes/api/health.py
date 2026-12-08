@@ -363,6 +363,47 @@ async def _meta_ads_block() -> "dict | None":
         return data
 
 
+# The bank statement import's stamp, on the stats' TTL; only a successful read
+# is cached.
+_bank_statement_cache: dict = {"data": None, "expires_at": 0}
+_bank_statement_lock = asyncio.Lock()
+_BANK_STATEMENT_TIMEOUT_S = 5
+
+
+async def _bank_statement_block() -> "dict | None":
+    """The `bank_statement` block: whether the import can run, and, when it
+    can, its stamp out of `meta.mirror_state` (`core.bank_statement.
+    health_state`): the ages of the last success and the last attempt, the
+    runs failed in a row, the last error's CLASS (never its text: this
+    endpoint is public, and the text may quote an operation) and the rows
+    held at the last success. `{"configured": false}` without KeyCRM's key or
+    Postgres, read from the environment and nothing else. None when Postgres
+    cannot be read, which the canary takes as "not judged" and holds its page
+    on (`BLOCK_KEY_PREFIXES`). Judged by the canary as
+    `bank_statement_sync_failing`."""
+    from core import bank_statement
+
+    if not bank_statement.configured():
+        return {"configured": False}
+    now = time.time()
+    async with _bank_statement_lock:
+        if (_bank_statement_cache["data"] is not None
+                and now < _bank_statement_cache["expires_at"]):
+            return _bank_statement_cache["data"]
+        try:
+            from core.pg import get_pool
+
+            state = await asyncio.wait_for(
+                bank_statement.health_state(await get_pool()), _BANK_STATEMENT_TIMEOUT_S)
+        except Exception as e:  # noqa: BLE001 — public endpoint: class only
+            logger.debug(f"Bank statement import state unavailable: {type(e).__name__}")
+            return None
+        data = {"configured": True, **state}
+        _bank_statement_cache["data"] = data
+        _bank_statement_cache["expires_at"] = now + _STATS_CACHE_TTL
+        return data
+
+
 def _backups() -> "dict | None":
     """The ages of what the host's backup scripts last proved
     (`core.backup_evidence`) — chain 3's flip evidence once, judged by the
@@ -551,6 +592,7 @@ async def health_check(request: Request):
         "buyer_sync": await _buyer_sync_block(),
         "backups": _backups(),
         "meta_ads": await _meta_ads_block(),
+        "bank_statement": await _bank_statement_block(),
     }
 
 
