@@ -30,6 +30,7 @@ from .analytics import router as analytics_router
 from .customers import router as customers_router
 from .goals import router as goals_router
 from .inventory import router as inventory_router
+from .assortment import router as assortment_router
 from .expenses import router as expenses_router
 from .traffic import router as traffic_router
 from .users import router as users_router
@@ -55,6 +56,11 @@ router.include_router(customers_router)
 router.include_router(goals_router)
 router.include_router(
     inventory_router, dependencies=[Depends(require_permission("inventory"))],
+)
+# Which products are in the profit core and the traffic matrix, by rule
+# (core/assortment_matrix.py) — shown on /inventory's «Дозаказ», so its tab.
+router.include_router(
+    assortment_router, dependencies=[Depends(require_permission("inventory"))],
 )
 router.include_router(expenses_router)
 router.include_router(

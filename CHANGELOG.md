@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.398
+
+- fix(inventory): the core's chip without «profit» in its name
+
+
+## 3.0.397
+
+- feat(inventory): the matrix answer is the contract «Дозаказ» reads
+- feat(inventory): the assortment matrices — the profit core and the traffic goods
+
+
+## 3.0.396
+
+- fix(inventory): a core product's months of its months in the catalogue
+
+
 ## 3.0.395
 
 - feat(inventory): the matrix's months beside its figures
