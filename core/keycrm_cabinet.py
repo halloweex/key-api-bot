@@ -26,11 +26,13 @@ THE SESSION
   list of sessions in KeyCRM does not grow by one a run.
 - `PAUSE_S` between requests, the first apart. KeyCRM states no limit for the
   cabinet; this is the pace of a person paging through a list.
+- Every list stops at `PAGE_CAP` rows a page, whatever `per_page` asks
+  (measured as the robot on 2026-12-08).
 
 SECRETS
 
 The username and the password come from `KEYCRM_ROBOT_USERNAME` and
-`KEYCRM_ROBOT_PASSWORD`, which the owner writes into `.env` himself. Neither
+`KEYCRM_ROBOT_PASSWORD`, which the owner writes into `.env` themselves. Neither
 they nor any token ever reach a log line, an exception or a stamp: every text
 that leaves this module passes `redact`, and KeyCRM's answers to a failed
 login are never quoted, because they can echo the username.
@@ -40,7 +42,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence
 
 import httpx
 
@@ -52,6 +55,8 @@ URL_ENV = "KEYCRM_CABINET_URL"
 DEFAULT_URL = "https://koreanstory.api.keycrm.app"
 #: Seconds between requests, the first apart.
 PAUSE_S = 3.0
+#: The most rows a list page holds, whatever `per_page` asks.
+PAGE_CAP = 50
 TIMEOUT_S = 30.0
 #: The longest Retry-After honoured, and how many 429s or 5xx one request rides out.
 MAX_RETRY_AFTER_S = 60.0
@@ -100,26 +105,40 @@ def _retry_after(response: httpx.Response) -> float:
         return 5.0
 
 
-def pagination(answer: Any) -> Tuple[List[Any], Optional[int], Optional[int]]:
-    """A list answer's rows, its current page and its last page, in either
-    of the two shapes the cabinet uses: `meta.pagination` (`current_page`,
-    `total_pages`), as the payments journal reads it, or Laravel's own
-    (`current_page`, `last_page`), as the stock history does. A page count
-    that is absent is None; rows that are not a list are a `CabinetError`."""
+@dataclass
+class Page:
+    """One page of a list answer: its rows, the page it says it is, its last
+    page and the rows the whole list holds, each None where the answer does
+    not say. `final` is set by `CabinetSession.pages` on the list's last page."""
+
+    rows: List[Any]
+    current: Optional[int]
+    last: Optional[int]
+    total: Optional[int]
+    final: bool = False
+
+
+def _count(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def pagination(answer: Any) -> Page:
+    """A list answer as a `Page`, in either of the two shapes the cabinet
+    uses: `meta.pagination` (`current_page`, `total_pages`, `total`), as the
+    payments journal answers, or Laravel's own (`current_page`, `last_page`,
+    `total` beside `data`), as the stock movements do. Rows that are not a
+    list are a `CabinetError`."""
     if isinstance(answer, list):
-        return answer, None, None
+        return Page(answer, None, None, None)
     if not isinstance(answer, dict) or not isinstance(answer.get("data"), list):
         raise CabinetError(f"a list answer without a `data` list: {type(answer).__name__} "
                            f"with {sorted(answer)[:10] if isinstance(answer, dict) else '-'}")
-    rows = answer["data"]
     meta = answer.get("meta")
-    page_info = meta.get("pagination") if isinstance(meta, dict) else None
-    if isinstance(page_info, dict):
-        current, last = page_info.get("current_page"), page_info.get("total_pages")
-    else:
-        current, last = answer.get("current_page"), answer.get("last_page")
-    as_int = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None  # noqa: E731
-    return rows, as_int(current), as_int(last)
+    info = meta.get("pagination") if isinstance(meta, dict) else None
+    source = info if isinstance(info, dict) else answer
+    last = source.get("total_pages") if isinstance(info, dict) else source.get("last_page")
+    return Page(answer["data"], _count(source.get("current_page")), _count(last),
+                _count(source.get("total")))
 
 
 class CabinetSession:
@@ -254,21 +273,22 @@ class CabinetSession:
         return answer
 
     async def pages(self, path: str, params: Optional[Dict[str, Any]] = None, *,
-                    per_page: int = 50, max_pages: int = 20,
-                    first_page: int = 1) -> AsyncIterator[List[Any]]:
-        """A list's pages from `first_page`, at most `max_pages`, each as its
-        rows. Stops after the last page the answer names, or at the first
-        empty one."""
+                    per_page: int = PAGE_CAP, max_pages: int = 20,
+                    first_page: int = 1) -> AsyncIterator[Page]:
+        """A list's pages from `first_page`, at most `max_pages`, each as a
+        `Page`, the last of the list marked `final`. Stops after that one, at
+        the first empty page (yielded as nothing), or when `max_pages` is
+        spent, its last page then not `final`."""
         page = first_page
         for _ in range(max_pages):
             answer = await self.get(path, {**(params or {}), "page": page, "per_page": per_page})
-            rows, current, last = pagination(answer)
-            if not rows:
+            out = pagination(answer)
+            if not out.rows:
                 return
-            yield rows
-            if last is not None and (current or page) >= last:
-                return
-            if last is None and len(rows) < per_page:
+            out.final = (out.last is not None and (out.current or page) >= out.last) or (
+                out.last is None and len(out.rows) < min(per_page, PAGE_CAP))
+            yield out
+            if out.final:
                 return
             page += 1
 

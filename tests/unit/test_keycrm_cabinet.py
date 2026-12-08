@@ -52,9 +52,12 @@ class Fake:
         page = int(request.url.params.get("page", 1))
         rows = [{"id": i} for i in self.pages.get(page, [])]
         last = max(self.pages)
+        total = sum(len(ids) for ids in self.pages.values())
         if self.shape == "meta":
-            return httpx.Response(200, json={"data": rows, "meta": {"pagination": {"current_page": page, "total_pages": last}}})
-        return httpx.Response(200, json={"data": rows, "current_page": page, "last_page": last})
+            return httpx.Response(200, json={"data": rows, "meta": {"pagination": {
+                "total": total, "count": len(rows), "current_page": page, "total_pages": last}}})
+        return httpx.Response(200, json={"data": rows, "current_page": page, "last_page": last,
+                                         "total": total})
 
 
 async def _noop(_s: float) -> None:
@@ -139,10 +142,34 @@ def test_pages_follow_either_pagination_to_the_last_page(shape):
 
     async def go():
         async with _session(fake) as s:
-            return [row["id"] async for rows in s.pages("/finance/payments", per_page=2) for row in rows]
-    assert _run(go()) == [1, 2, 3, 4, 5]
+            return [page async for page in s.pages("/finance/payments", per_page=2)]
+    pages = _run(go())
+    assert [row["id"] for page in pages for row in page.rows] == [1, 2, 3, 4, 5]
+    assert [page.final for page in pages] == [False, False, True]
+    assert {page.total for page in pages} == {5} and pages[-1].last == 3
     asked = [c for c in fake.calls if c[1] == "/finance/payments"]
     assert len(asked) == 3
+
+
+def test_a_list_cut_by_max_pages_ends_on_a_page_that_is_not_final():
+    """The journal prunes only a list read to its end. Kills: the last page
+    read taken for the list's last."""
+    fake = Fake(pages={1: [1, 2], 2: [3, 4], 3: [5]})
+
+    async def go():
+        async with _session(fake) as s:
+            return [page async for page in s.pages("/finance/payments", per_page=2, max_pages=2)]
+    pages = _run(go())
+    assert len(pages) == 2 and not pages[-1].final
+
+
+def test_an_empty_list_yields_no_page():
+    fake = Fake(pages={1: []})
+
+    async def go():
+        async with _session(fake) as s:
+            return [page async for page in s.pages("/finance/payments")]
+    assert _run(go()) == []
 
 
 def test_requests_are_paced_and_the_first_waits_for_nothing():
@@ -162,6 +189,13 @@ def test_requests_are_paced_and_the_first_waits_for_nothing():
 def test_a_list_without_data_is_refused_by_shape():
     with pytest.raises(kc.CabinetError, match="without a `data` list"):
         kc.pagination({"items": []})
+
+
+def test_counts_that_are_not_counts_read_as_unknown():
+    """Kills: a `true` or a negative total taken for a count."""
+    page = kc.pagination({"data": [], "meta": {"pagination": {
+        "total": True, "current_page": -1, "total_pages": "3"}}})
+    assert (page.total, page.current, page.last) == (None, None, None)
 
 
 def test_redact_hides_every_secret_longest_first():

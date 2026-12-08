@@ -1131,6 +1131,26 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: KeyCRM's payment journal, the entries no order carries
+        # (nightly at 02:20 Kyiv), revision 0047.
+        #
+        # Every kind read whole through the view-only robot's session, three
+        # seconds a request, about six minutes (`core/finance_journal.py`).
+        # Never raises: a failure is its stamp in `meta.mirror_state` and
+        # `/api/health`'s `finance_journal` block.
+        from core.finance_journal import RUN_AT as JOURNAL_RUN_AT
+
+        self._add_job(
+            job_id="finance_journal_sync",
+            name="Finance journal import",
+            description=("KeyCRM's general expenses and the journal's other entries no "
+                         "order carries, into bronze.finance_payments"),
+            func=self._run_finance_journal_sync,
+            trigger=CronTrigger(hour=JOURNAL_RUN_AT.hour, minute=JOURNAL_RUN_AT.minute),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: Memory monitor (every 30 minutes)
         # Reads cgroup memory stats and alerts admin via Telegram
         # when usage crosses warning/critical thresholds
@@ -1542,6 +1562,18 @@ class BackgroundScheduler:
         fault is the import's stamp and its result's `error`. No heavy lock:
         it reads KeyCRM and writes only its own table."""
         from core.bank_statement import run_sync
+
+        with correlation_context():
+            return await run_sync()
+
+    async def _run_finance_journal_sync(self) -> Dict[str, Any]:
+        """KeyCRM's payment journal, the entries no order carries (revision
+        0047, `core/finance_journal.py`).
+
+        Never raises, as `_run_bank_statement_sync` does not: a cabinet or
+        Postgres fault is the import's stamp and its result's `error`. No
+        heavy lock: it reads KeyCRM and writes only its own table."""
+        from core.finance_journal import run_sync
 
         with correlation_context():
             return await run_sync()
