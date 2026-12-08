@@ -13,6 +13,7 @@ from core import pg_inventory_write
 from core import purchase_stops
 from core import read_fallback
 from core import restock
+from core import stock_cost
 from core.landing_rows import offer_rows
 
 logger = logging.getLogger(__name__)
@@ -856,16 +857,21 @@ class InventoryMixin:
         self,
         carrying_rate: float = 0.25,
         liquidation_discount: float = 0.50,
+        *,
+        shows_cost: bool,
     ) -> List[Dict[str, Any]]:
         """All SKUs with full NPV/decision computation, sorted by excess capital desc.
 
         Same per-SKU enrichment as get_dead_stock_deep, but returns only the items
         list (no aggregates). Used by the SKU rotation table — client filters/sorts.
+        Without `shows_cost` the cost is null and the excess is ranked at sale
+        price (`core.stock_cost`).
         """
         full = await self.get_dead_stock_deep(
             limit=None,
             carrying_rate=carrying_rate,
             liquidation_discount=liquidation_discount,
+            shows_cost=shows_cost,
         )
         return full["items"]
 
@@ -874,6 +880,8 @@ class InventoryMixin:
         limit: int | None = 100,
         carrying_rate: float = 0.25,
         liquidation_discount: float = 0.50,
+        *,
+        shows_cost: bool,
     ) -> Dict[str, Any]:
         """Dead-stock analysis with cost basis, GMROI, and NPV-based recommendation.
 
@@ -881,6 +889,9 @@ class InventoryMixin:
             limit: Max items in the items list (sorted by excess capital cost)
             carrying_rate: Annual carrying cost as fraction of cost basis (default 25%)
             liquidation_discount: Discount fraction for liquidation NPV (default 0.5 = -50%)
+            shows_cost: The admin's answer. Anybody else's carries no figure
+                computed from the purchase price, and its items are the ones
+                with the most excess at sale price (`core.stock_cost`).
 
         Returns:
             Dict with items, quadrantMatrix, concentration, costQuality, gmroiDistribution
@@ -928,6 +939,9 @@ class InventoryMixin:
             excess_units = max(0, available - adv90 * OPTIMAL_DAYS)
             unit_cost = float(effective_unit_cost or 0)
             excess_capital_cost = excess_units * unit_cost
+            # The same excess at sale price: what anybody but an admin is
+            # ranked by (`core.stock_cost`).
+            excess_sale_value = excess_units * float(price or 0)
 
             # NPV: hold for 1 year vs liquidate now at discount
             # Liquidate: sale at (1 - discount), recover cash immediately
@@ -977,6 +991,7 @@ class InventoryMixin:
                 "saleValue": sale_value,
                 "costBasis": cost_basis,
                 "excessCapitalCost": excess_capital_cost,
+                "excessSaleValue": excess_sale_value,
                 "daysSinceSale": days_since_sale,
                 "daysInStock": days_in_stock,
                 "daysOfSupply": int(dos) if dos is not None else None,
@@ -1073,8 +1088,8 @@ class InventoryMixin:
             "discount": liquidation_discount,
         }
 
-        return {
-            "items": items_by_excess if limit is None else items_by_excess[:limit],
+        answer = {
+            "items": items_by_excess,
             "quadrantMatrix": matrix,
             "concentration": concentration,
             "costQuality": cost_quality,
@@ -1086,13 +1101,24 @@ class InventoryMixin:
                 "optimalDays": OPTIMAL_DAYS,
             },
         }
+        if not shows_cost:
+            # Ranked again before the cut, so the items kept are the ones
+            # with the most excess at sale price, not at cost.
+            answer = stock_cost.analysis_without_cost(answer)
+        if limit is not None:
+            answer["items"] = answer["items"][:limit]
+        return answer
 
-    async def get_brand_rotation(self, min_skus: int = 1) -> List[Dict[str, Any]]:
+    async def get_brand_rotation(
+        self, min_skus: int = 1, *, shows_cost: bool,
+    ) -> List[Dict[str, Any]]:
         """Brand-level rotation scorecard from v_sku_dead_stock_v2.
 
         Returns list of brands sorted by frozen capital (descending).
         Each brand: rotation days, GMROI, cost basis, sale value, 90d revenue,
-        SKU count, frozen SKU share.
+        SKU count, frozen SKU share. Without `shows_cost` the cost and the
+        profit are null and the brands are ranked by their stock at sale price
+        (`core.stock_cost`).
         """
         rows = await self._inventory_rows("""
             SELECT
@@ -1128,17 +1154,7 @@ class InventoryMixin:
             rotation_days = (cost_basis / (cogs_90d / 90.0)) if cogs_90d > 0 else None
             gmroi = (gross_profit / cost_basis) if cost_basis > 0 else None
 
-            # Health score: 0=red 1=green based on rotation_days
-            if rotation_days is None or rotation_days > 365:
-                health = "critical"
-            elif rotation_days > 200:
-                health = "poor"
-            elif rotation_days > 120:
-                health = "warning"
-            elif rotation_days > 60:
-                health = "ok"
-            else:
-                health = "great"
+            health = stock_cost.rotation_health(rotation_days)
 
             result.append({
                 "brand": brand,
@@ -1155,7 +1171,7 @@ class InventoryMixin:
                 "gmroi": gmroi,
                 "health": health,
             })
-        return result
+        return result if shows_cost else stock_cost.brands_without_cost(result)
 
     async def get_recommended_actions(self, limit: int = 50) -> List[Dict[str, Any]]:
         """Get recommended actions for dead stock using Layer 4 view.
@@ -1248,6 +1264,7 @@ class InventoryMixin:
         safety_multiplier: float = 1.5,
         buffer_days: int = 5,
         max_acceptable_days: int = 60,
+        shows_cost: bool,
     ) -> Dict[str, Any]:
         """Compute inventory turnover KPIs, ABC analysis, sell-through, and excess stock.
 
@@ -1260,6 +1277,9 @@ class InventoryMixin:
             safety_multiplier: Safety stock multiplier on lead time (e.g. 1.5 = 50% buffer)
             buffer_days: Extra buffer days for customs/logistics
             max_acceptable_days: Max acceptable stock days (yellow/red boundary)
+            shows_cost: The admin's answer. Anybody else's `currentStock.valueCost`
+                is null (`core.stock_cost`); every other figure here is at
+                sale price.
 
         Returns:
             Dict with turnover, currentStock, kpis, optimal, excess,
@@ -1385,7 +1405,7 @@ class InventoryMixin:
             for r in excess_rows
         ]
 
-        return {
+        answer = {
             "turnover": {
                 "periodDays": days,
                 "totalRevenue": round(total_revenue, 2),
@@ -1439,6 +1459,7 @@ class InventoryMixin:
             },
             "topExcess": top_excess,
         }
+        return answer if shows_cost else stock_cost.turnover_without_cost(answer)
 
     async def get_abc_skus(self, abc_class: str, limit: int = 50) -> List[Dict[str, Any]]:
         """Get SKUs for a specific ABC class, sorted by revenue descending."""

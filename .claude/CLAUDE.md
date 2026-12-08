@@ -1068,6 +1068,55 @@ by `core/purchase_stops.py` alone.
   routes and the one writer) and `tests/integration/test_purchase_stops_pg.py`
   (the indexes, two presses at once, the history, the first rows).
 
+### What the stock cost: the admin's only (/inventory, «Обзор»)
+
+The owner's decision of 2026-12-08 («Да, скрой»). «Дозаказ» already showed
+its profit to the admin role alone, while «Обзор», on the same tab, gave every
+account the tab is open to the purchase price, the margin and the profit of
+each product. By default that is every approved account
+(`ACCESS_PRESETS["standard"]`). Now every figure computed from
+`purchased_price` is the admin role's only, by the rule `gpMonth` follows:
+the admin role or an admin by id; a ticked `margin` tab hands nothing over.
+
+- **The server decides** (`core/stock_cost.py`). Four readers take a required
+  `shows_cost`, and the routes pass `_is_admin`:
+  - `/api/stocks/skus` and the items of `/api/stocks/analysis`: the purchase
+    price, the unit cost, the cost quality, the stock and the excess at cost,
+    the annual gross profit, GMROI and the two NPVs;
+  - `/api/stocks/analysis`: also each matrix cell's `costBasis`, the
+    concentration, the cost quality and the GMROI distribution whole, and the
+    liquidation's `costBasis` and `carryingCostSavedPerYear`;
+  - `/api/stocks/brand-rotation`: `costBasis`, `annualGrossProfit` and `gmroi`;
+  - `/api/stocks/turnover`: `currentStock.valueCost`.
+
+  For anybody else they are null, never a missing key.
+- **An order that follows cost is not kept either.** For anybody else the
+  products are ranked by `excessSaleValue` (the stock above 60 days of supply
+  at its price, a field every answer now carries), then by offer id. The
+  analysis keeps its 100 items after that ranking. The brands are ranked by
+  their stock at sale price, and their days to rotate are that stock over the
+  90-day pace: the admin's figure with the cost cancelled out.
+- **What stays for everybody**: stock, sales, the stock and its excess at sale
+  price, and the decision (hold, promote, liquidate), with the liquidation
+  queue's size and money at sale price. A decision is computed from cost too.
+  It is a recommendation, which the owner kept.
+- **The page draws what the answer carries, never the role**
+  (`utils/stockCost.ts`), so a label cannot sit over figures of the other kind.
+  Without the cost:
+  - no capital-at-risk panel;
+  - no cost or GMROI column;
+  - no margin or NPV in a row's details;
+  - no suggested discount or carrying saved, since the largest discount that
+    keeps a margin gives the margin away;
+  - the matrix and the dead-stock list measured at sale price;
+  - the CSV without those columns.
+- Held by `tests/unit/test_stock_cost.py` (the rule, and the four routes for
+  every role), `tests/integration/test_stock_cost_hidden_pg.py` and
+  `components/__tests__/StockOverviewCost.test.tsx` (the page on both answers).
+  The integration test asks each reader on a live Postgres, then changes every
+  purchase price by a different factor. Nothing anybody else is shown may
+  move, the decisions aside. A field added later is held the same way.
+
 ### Revenue Prediction (LightGBM)
 - Trains on ~780 days of historical daily revenue data from `gold_daily_revenue`
 - **25 features, revenue only**:
@@ -5271,4 +5320,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-08 («Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

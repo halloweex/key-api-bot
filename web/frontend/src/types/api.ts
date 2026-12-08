@@ -571,6 +571,10 @@ export type VelocityTier = 'hot' | 'healthy' | 'warm' | 'cold' | 'frozen'
 export type AbcClass = 'A' | 'B' | 'C'
 export type DeadStockDecision = 'HOLD' | 'PROMO' | 'LIQUIDATE'
 
+// What the stock cost is the admin role's only (`core/stock_cost.py`, the
+// owner's decision of 2026-12-08): every figure computed from the purchase
+// price is null for anybody else, and the lists come ranked by the excess at
+// sale price (`excessSaleValue`) instead of at cost.
 export interface InventoryAnalysisItem {
   // Identity
   offerId: number
@@ -584,11 +588,13 @@ export interface InventoryAnalysisItem {
   units: number
   price: number
   purchasedPrice: number | null
-  effectiveUnitCost: number
-  costQuality: 'actual' | 'fallback'
+  effectiveUnitCost: number | null
+  costQuality: 'actual' | 'fallback' | null
   saleValue: number
-  costBasis: number
-  excessCapitalCost: number
+  costBasis: number | null
+  excessCapitalCost: number | null
+  /** The stock above 60 days of supply at its price: anybody's ranking. */
+  excessSaleValue: number
   // Aging
   daysSinceSale: number | null
   daysInStock: number | null
@@ -601,11 +607,11 @@ export interface InventoryAnalysisItem {
   avgDailySales30d: number
   avgDailySales90d: number
   velocityRatio30to90: number | null
-  // Profitability
-  annualGrossProfit: number
+  // Profitability (the admin's only)
+  annualGrossProfit: number | null
   gmroi: number | null
-  npvHold: number
-  npvLiquidate: number
+  npvHold: number | null
+  npvLiquidate: number | null
   decision: DeadStockDecision
   // Back-compat aliases (legacy code uses these)
   id?: number
@@ -618,7 +624,7 @@ export interface InventoryAnalysisItem {
 export interface QuadrantCell {
   skuCount: number
   units: number
-  costBasis: number
+  costBasis: number | null
   saleValue: number
   revenue90d: number
 }
@@ -665,11 +671,11 @@ export interface BrandRotationItem {
   frozenSkus: number
   frozenShare: number
   units: number
-  costBasis: number
+  costBasis: number | null
   saleValue: number
   revenue90d: number
   qtySold90d: number
-  annualGrossProfit: number
+  annualGrossProfit: number | null
   rotationDays: number | null
   gmroi: number | null
   health: 'great' | 'ok' | 'warning' | 'poor' | 'critical'
@@ -677,10 +683,10 @@ export interface BrandRotationItem {
 
 export interface LiquidationSummary {
   skuCount: number
-  costBasis: number
+  costBasis: number | null
   saleValue: number
   recoveryAtDiscount: number
-  carryingCostSavedPerYear: number
+  carryingCostSavedPerYear: number | null
   discount: number
 }
 
@@ -701,9 +707,9 @@ export interface InventoryAnalysisResponse {
   categoryThresholds: CategoryVelocity[]
   items: InventoryAnalysisItem[]
   quadrantMatrix: QuadrantMatrix
-  concentration: Concentration
-  costQuality: CostQuality
-  gmroiDistribution: GmroiDistribution
+  concentration: Concentration | null
+  costQuality: CostQuality | null
+  gmroiDistribution: GmroiDistribution | null
   liquidationSummary: LiquidationSummary
   params: {
     carryingRate: number
@@ -906,7 +912,7 @@ export interface InventoryTurnoverResponse {
   }
   currentStock: {
     valueSale: number
-    valueCost: number
+    valueCost: number | null
     units: number
     activeSkus: number
   }

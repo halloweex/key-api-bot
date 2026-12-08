@@ -8,6 +8,7 @@ import { useSkuRotation } from '../hooks'
 import { saveCsv } from '../utils/deliverFile'
 import { useFileExport } from './useFileExport'
 import { formatCurrency, formatNumber } from '../utils/formatters'
+import { excessOf, listShowsCost } from '../utils/stockCost'
 import type {
   SkuRotationItem,
   AbcClass,
@@ -20,6 +21,11 @@ import type {
 const LEAD_TIME_DAYS = 14
 const SAFETY_DAYS = 7
 const TARGET_COVER_DAYS = LEAD_TIME_DAYS + SAFETY_DAYS  // 21
+
+// The row's columns, with GMROI and without: GMROI is the admin's only
+// (`utils/stockCost`). Two literal strings, so Tailwind builds both.
+const GRID_WITH_COST = 'grid-cols-[28px_minmax(200px,2.4fr)_minmax(80px,0.7fr)_minmax(40px,0.4fr)_minmax(70px,0.5fr)_minmax(60px,0.45fr)_minmax(110px,0.85fr)_minmax(60px,0.5fr)_minmax(75px,0.6fr)_minmax(70px,0.55fr)_minmax(70px,0.55fr)_minmax(90px,0.7fr)_minmax(150px,1fr)]'
+const GRID_WITHOUT_COST = 'grid-cols-[28px_minmax(200px,2.4fr)_minmax(80px,0.7fr)_minmax(40px,0.4fr)_minmax(70px,0.5fr)_minmax(60px,0.45fr)_minmax(110px,0.85fr)_minmax(60px,0.5fr)_minmax(75px,0.6fr)_minmax(70px,0.55fr)_minmax(90px,0.7fr)_minmax(150px,1fr)]'
 const MARGIN_FLOOR = 0.05  // never recommend discount that gives <5% margin
 const MAX_DISCOUNT = 0.5
 const MIN_DISCOUNT = 0.2
@@ -67,7 +73,7 @@ const PRESETS: PresetDef[] = [
     emoji: '🔍',
     description: 'Все SKU без фильтра',
     match: () => true,
-    defaultSort: 'excessCapitalCost',
+    defaultSort: 'excess',
     defaultSortDir: 'desc',
   },
   {
@@ -77,8 +83,8 @@ const PRESETS: PresetDef[] = [
     description: 'Кандидаты на скидку для cashflow recovery (frozen/cold + LIQUIDATE)',
     match: (it) =>
       it.decision === 'LIQUIDATE' ||
-      ((it.velocityTier === 'frozen' || it.velocityTier === 'cold') && it.excessCapitalCost > 0),
-    defaultSort: 'excessCapitalCost',
+      ((it.velocityTier === 'frozen' || it.velocityTier === 'cold') && excessOf(it) > 0),
+    defaultSort: 'excess',
     defaultSortDir: 'desc',
   },
   {
@@ -100,8 +106,8 @@ const PRESETS: PresetDef[] = [
     label: 'Skip on next PO',
     emoji: '🚫',
     description: 'Frozen с большим избытком — не закупать',
-    match: (it) => it.velocityTier === 'frozen' && it.excessCapitalCost > 5000,
-    defaultSort: 'excessCapitalCost',
+    match: (it) => it.velocityTier === 'frozen' && excessOf(it) > 5000,
+    defaultSort: 'excess',
     defaultSortDir: 'desc',
   },
   {
@@ -120,15 +126,24 @@ const PRESETS: PresetDef[] = [
 
 type SortKey =
   | 'sku' | 'name' | 'brand' | 'abcClass' | 'velocityTier'
-  | 'units' | 'saleValue' | 'excessCapitalCost' | 'daysOfSupply' | 'gmroi'
+  | 'units' | 'saleValue' | 'excess' | 'daysOfSupply' | 'gmroi'
   | 'velocityRatio30to90' | 'decision' | 'qtySold30d' | 'qtySold90d'
   | 'revenue90d' | 'daysSinceSale'
 
 type SortDir = 'asc' | 'desc'
 
+// `excess` is the stock above 60 days of supply: at cost in the admin's
+// answer, at sale price in anybody else's (`utils/stockCost.excessOf`).
+function sortValue(it: SkuRotationItem, key: SortKey): unknown {
+  return key === 'excess' ? excessOf(it) : (it as unknown as Record<string, unknown>)[key]
+}
+
 // ─── Smart suggestions ───────────────────────────────────────────────────────
 
-function suggestedDiscount(it: SkuRotationItem): { pct: number; recovery: number } {
+function suggestedDiscount(it: SkuRotationItem): { pct: number; recovery: number } | null {
+  // The admin's only: the largest discount that keeps a margin gives the
+  // margin away, so an answer without the cost suggests none.
+  if (it.costBasis === null) return null
   if (it.saleValue <= 0 || it.costBasis <= 0) return { pct: 0, recovery: 0 }
   const costRatio = it.costBasis / it.saleValue
   // Max we can discount keeping MARGIN_FLOOR margin: 1 - costRatio - MARGIN_FLOOR
@@ -151,18 +166,19 @@ function suggestedReorderQty(it: SkuRotationItem): { qty: number; daysCover: num
 
 // ─── CSV export ──────────────────────────────────────────────────────────────
 
-function buildCsv(rows: SkuRotationItem[], preset: PresetKey): string {
+function buildCsv(rows: SkuRotationItem[], preset: PresetKey, showsCost: boolean): string {
   const baseHeaders = [
     'SKU', 'Name', 'Brand', 'Category', 'ABC', 'Velocity', 'Units',
     'Retail ₴', 'Excess retail ₴', 'DOS',
     'Days since sale', 'Qty sold 30d', 'Qty sold 90d', 'Revenue 90d ₴',
-    '30/90 ratio', 'GMROI %', 'Decision',
+    '30/90 ratio', ...(showsCost ? ['GMROI %'] : []), 'Decision',
   ]
+  // GMROI, the discount and the carrying cost come from the cost: the admin's only.
   const presetHeaders: Record<PresetKey, string[]> = {
     all: [],
-    discount: ['Suggested discount %', 'Recovery ₴'],
+    discount: showsCost ? ['Suggested discount %', 'Recovery ₴'] : [],
     reorder: ['Suggested qty', 'Days cover'],
-    skip: ['Carrying saved/yr ₴'],
+    skip: showsCost ? ['Carrying saved/yr ₴'] : [],
     decelerating: ['30d/day rate', '90d/day rate'],
   }
   const headers = [...baseHeaders, ...presetHeaders[preset]]
@@ -178,28 +194,26 @@ function buildCsv(rows: SkuRotationItem[], preset: PresetKey): string {
 
   const lines = [headers.join(',')]
   for (const it of rows) {
-    const excessUnits = Math.max(0, it.units - it.avgDailySales90d * 60)
-    const excessRetail = excessUnits * it.price
     const base = [
       it.sku, it.name ?? '', it.brand ?? '', it.categoryName ?? '',
       it.abcClass, it.velocityTier, it.units,
-      Math.round(it.saleValue), Math.round(excessRetail),
+      Math.round(it.saleValue), Math.round(it.excessSaleValue),
       it.daysOfSupply ?? '',
       it.daysSinceSale ?? '', it.qtySold30d, it.qtySold90d,
       Math.round(it.revenue90d),
       it.velocityRatio30to90 ?? '',
-      it.gmroi != null ? Math.round(it.gmroi * 100) : '',
+      ...(showsCost ? [it.gmroi != null ? Math.round(it.gmroi * 100) : ''] : []),
       it.decision,
     ]
     let extras: (string | number)[] = []
     if (preset === 'discount') {
-      const s = suggestedDiscount(it)
-      extras = [Math.round(s.pct * 100), Math.round(s.recovery)]
+      const s = showsCost ? suggestedDiscount(it) : null
+      if (s) extras = [Math.round(s.pct * 100), Math.round(s.recovery)]
     } else if (preset === 'reorder') {
       const s = suggestedReorderQty(it)
       extras = [s.qty, isFinite(s.daysCover) ? Math.round(s.daysCover) : '']
     } else if (preset === 'skip') {
-      extras = [Math.round(it.costBasis * 0.25)]
+      if (showsCost) extras = [Math.round((it.costBasis ?? 0) * 0.25)]
     } else if (preset === 'decelerating') {
       extras = [it.avgDailySales30d.toFixed(2), it.avgDailySales90d.toFixed(2)]
     }
@@ -225,9 +239,11 @@ function SkuRotationTableComponent({
   onClearExternalFilter,
 }: SkuRotationTableProps) {
   const { data: skus, isLoading, error } = useSkuRotation()
+  // The admin's answer carries the cost; anybody else's is drawn without it.
+  const showsCost = skus ? listShowsCost(skus) : false
 
   const [preset, setPreset] = useState<PresetKey>('all')
-  const [sortKey, setSortKey] = useState<SortKey>('excessCapitalCost')
+  const [sortKey, setSortKey] = useState<SortKey>('excess')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
   const [search, setSearch] = useState('')
   const [abcFilter, setAbcFilter] = useState<Set<AbcClass>>(new Set())
@@ -303,8 +319,8 @@ function SkuRotationTableComponent({
 
     const dir = sortDir === 'asc' ? 1 : -1
     result.sort((a, b) => {
-      const va = (a as unknown as Record<string, unknown>)[sortKey]
-      const vb = (b as unknown as Record<string, unknown>)[sortKey]
+      const va = sortValue(a, sortKey)
+      const vb = sortValue(b, sortKey)
       if (va == null && vb == null) return 0
       if (va == null) return 1
       if (vb == null) return -1
@@ -328,25 +344,30 @@ function SkuRotationTableComponent({
   // Action footer aggregates (retail-based)
   const aggregates = useMemo(() => {
     const totalRetail = filtered.reduce((s, it) => s + it.saleValue, 0)
-    const totalExcessRetail = filtered.reduce((s, it) => {
-      const excessUnits = Math.max(0, it.units - it.avgDailySales90d * 60)
-      return s + excessUnits * it.price
-    }, 0)
+    const totalExcessRetail = filtered.reduce((s, it) => s + it.excessSaleValue, 0)
     const totalUnits = filtered.reduce((s, it) => s + it.units, 0)
     const totalRev90 = filtered.reduce((s, it) => s + it.revenue90d, 0)
     // Carrying cost is intrinsically tied to actual capital invested (cost basis),
     // computed but never displayed as cost basis — only as a savings metric.
-    const totalCarryingSaved = filtered.reduce((s, it) => s + it.costBasis * 0.25, 0)
+    // The admin's only, like the discount below: both come from the cost.
+    const totalCarryingSaved = showsCost
+      ? filtered.reduce((s, it) => s + (it.costBasis ?? 0) * 0.25, 0)
+      : null
 
     if (preset === 'discount') {
-      let recovery = 0
-      let pctSum = 0
-      for (const it of filtered) {
-        const s = suggestedDiscount(it)
-        recovery += s.recovery
-        pctSum += s.pct
+      let recovery: number | null = null
+      let avgPct: number | null = null
+      if (showsCost) {
+        let pctSum = 0
+        recovery = 0
+        for (const it of filtered) {
+          const s = suggestedDiscount(it)
+          if (!s) continue
+          recovery += s.recovery
+          pctSum += s.pct
+        }
+        avgPct = filtered.length > 0 ? pctSum / filtered.length : 0
       }
-      const avgPct = filtered.length > 0 ? pctSum / filtered.length : 0
       return { kind: 'discount' as const, count: filtered.length, totalRetail, totalExcessRetail, recovery, avgPct, carrySaved: totalCarryingSaved }
     }
     if (preset === 'reorder') {
@@ -367,7 +388,7 @@ function SkuRotationTableComponent({
       return { kind: 'decelerating' as const, count: filtered.length, atRisk: totalRetail, totalUnits }
     }
     return { kind: 'all' as const, count: filtered.length, totalRetail, totalRev90, totalUnits }
-  }, [filtered, preset])
+  }, [filtered, preset, showsCost])
 
   // Sort helper
   const onSort = (key: SortKey) => {
@@ -402,7 +423,7 @@ function SkuRotationTableComponent({
 
   const onExport = () => {
     const filename = `sku-${preset}-${new Date().toISOString().slice(0, 10)}.csv`
-    void runExport(() => saveCsv(buildCsv(filtered, preset), filename))
+    void runExport(() => saveCsv(buildCsv(filtered, preset, showsCost), filename))
   }
 
   // ─── Render ────────────────────────────────────────────────────────────────
@@ -432,7 +453,7 @@ function SkuRotationTableComponent({
     let conditional: { label: string; value: string; tooltip?: string }[] = []
     if (preset === 'discount') {
       const s = suggestedDiscount(it)
-      if (s.pct > 0) {
+      if (s && s.pct > 0) {
         conditional = [
           { label: 'Discount', value: `${Math.round(s.pct * 100)}%` },
           { label: 'Recovery', value: formatCurrency(s.recovery) },
@@ -457,7 +478,7 @@ function SkuRotationTableComponent({
 
     return (
       <div className={`border-b border-white/60 ${TIER_BG[it.velocityTier]} hover:brightness-95 transition`}>
-        <div className="grid grid-cols-[28px_minmax(200px,2.4fr)_minmax(80px,0.7fr)_minmax(40px,0.4fr)_minmax(70px,0.5fr)_minmax(60px,0.45fr)_minmax(110px,0.85fr)_minmax(60px,0.5fr)_minmax(75px,0.6fr)_minmax(70px,0.55fr)_minmax(70px,0.55fr)_minmax(90px,0.7fr)_minmax(150px,1fr)] gap-2 items-center px-3 py-1.5 text-sm">
+        <div className={`grid ${showsCost ? GRID_WITH_COST : GRID_WITHOUT_COST} gap-2 items-center px-3 py-1.5 text-sm`}>
           <button
             onClick={() => toggleSetItem(expanded, it.offerId, setExpanded)}
             className="text-slate-400 hover:text-slate-700 text-xs"
@@ -490,22 +511,16 @@ function SkuRotationTableComponent({
             {it.velocityTier}
           </span>
           <span className="text-right tabular-nums text-slate-700">{formatNumber(it.units)}</span>
-          {(() => {
-            const excessUnits = Math.max(0, it.units - it.avgDailySales90d * 60)
-            const excessRetail = excessUnits * it.price
-            return (
-              <div className="text-right tabular-nums">
-                <div className="font-medium text-slate-800" title="Retail value = units × sale price">
-                  {formatCurrency(it.saleValue)}
-                </div>
-                {excessRetail > 0 && (
-                  <div className="text-[10px] text-red-600" title="Стоимость остатков сверх 60-дневной нормы (по retail)">
-                    excess {formatCurrency(excessRetail)}
-                  </div>
-                )}
+          <div className="text-right tabular-nums">
+            <div className="font-medium text-slate-800" title="Retail value = units × sale price">
+              {formatCurrency(it.saleValue)}
+            </div>
+            {it.excessSaleValue > 0 && (
+              <div className="text-[10px] text-red-600" title="Стоимость остатков сверх 60-дневной нормы (по retail)">
+                excess {formatCurrency(it.excessSaleValue)}
               </div>
-            )
-          })()}
+            )}
+          </div>
           <span className="text-right tabular-nums text-slate-600">
             {it.daysOfSupply != null ? `${it.daysOfSupply}d` : '—'}
           </span>
@@ -520,9 +535,11 @@ function SkuRotationTableComponent({
           >
             {it.daysSinceSale != null ? `${it.daysSinceSale}d` : 'never'}
           </span>
-          <span className={`text-right font-medium tabular-nums ${gmroiColor}`}>
-            {gmroiPct != null ? `${gmroiPct}%` : '—'}
-          </span>
+          {showsCost && (
+            <span className={`text-right font-medium tabular-nums ${gmroiColor}`}>
+              {gmroiPct != null ? `${gmroiPct}%` : '—'}
+            </span>
+          )}
           <span className={`text-right tabular-nums font-medium ${ratioColor}`} title="30d daily rate / 90d daily rate. <0.7 = decay">
             {ratioVal != null ? `${ratioArrow} ${ratioVal.toFixed(2)}` : '—'}
           </span>
@@ -565,22 +582,26 @@ function SkuRotationTableComponent({
               <div className="text-slate-700 mt-0.5">
                 Price: <strong>{formatCurrency(it.price)}</strong>
               </div>
-              <div className="text-slate-700">
-                Margin: <strong>
-                  {it.price > 0
-                    ? `${Math.round((1 - it.effectiveUnitCost / it.price) * 100)}%`
-                    : '—'}
-                </strong>
-                {it.costQuality === 'fallback' && (
-                  <span className="text-amber-600 ml-1" title="оценочно">~est</span>
-                )}
+              {it.effectiveUnitCost !== null && (
+                <div className="text-slate-700">
+                  Margin: <strong>
+                    {it.price > 0
+                      ? `${Math.round((1 - it.effectiveUnitCost / it.price) * 100)}%`
+                      : '—'}
+                  </strong>
+                  {it.costQuality === 'fallback' && (
+                    <span className="text-amber-600 ml-1" title="оценочно">~est</span>
+                  )}
+                </div>
+              )}
+            </div>
+            {it.npvHold !== null && it.npvLiquidate !== null && (
+              <div>
+                <div className="text-slate-400 text-[10px] uppercase tracking-wide">NPV</div>
+                <div className="text-slate-700 mt-0.5">Hold: {formatCurrency(it.npvHold)}</div>
+                <div className="text-slate-700">Liquidate: {formatCurrency(it.npvLiquidate)}</div>
               </div>
-            </div>
-            <div>
-              <div className="text-slate-400 text-[10px] uppercase tracking-wide">NPV</div>
-              <div className="text-slate-700 mt-0.5">Hold: {formatCurrency(it.npvHold)}</div>
-              <div className="text-slate-700">Liquidate: {formatCurrency(it.npvLiquidate)}</div>
-            </div>
+            )}
           </div>
         )}
       </div>
@@ -594,7 +615,7 @@ function SkuRotationTableComponent({
         <InfoPopover title="SKU rotation table">
           <div className="space-y-2 text-xs text-slate-300 max-w-md">
             <p>Полная таблица 388 SKU с 4 пресетами под конкретные решения:</p>
-            <p><strong className="text-red-300">🔴 Discount</strong> — frozen/cold + LIQUIDATE. Suggested % = max скидка с margin floor 5%.</p>
+            <p><strong className="text-red-300">🔴 Discount</strong> — frozen/cold + LIQUIDATE.{showsCost && ' Suggested % = max скидка с margin floor 5%.'}</p>
             <p><strong className="text-emerald-300">🛒 Reorder</strong> — hot/healthy + cover &lt; 30d. Suggested qty = avg_daily_30d × {TARGET_COVER_DAYS}d − units (boost +30% если accelerating).</p>
             <p><strong className="text-slate-300">🚫 Skip</strong> — frozen с excess &gt; ₴5k. Список «не закупать в следующий PO».</p>
             <p><strong className="text-amber-300">📉 Decelerating</strong> — 30d/90d ratio &lt; 0.7, ранний сигнал ухудшения.</p>
@@ -694,7 +715,7 @@ function SkuRotationTableComponent({
 
           {/* Table header */}
           <div className="border border-slate-200 rounded overflow-hidden">
-            <div className="grid grid-cols-[28px_minmax(200px,2.4fr)_minmax(80px,0.7fr)_minmax(40px,0.4fr)_minmax(70px,0.5fr)_minmax(60px,0.45fr)_minmax(110px,0.85fr)_minmax(60px,0.5fr)_minmax(75px,0.6fr)_minmax(70px,0.55fr)_minmax(70px,0.55fr)_minmax(90px,0.7fr)_minmax(150px,1fr)] gap-2 px-3 py-2 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500 font-medium">
+            <div className={`grid ${showsCost ? GRID_WITH_COST : GRID_WITHOUT_COST} gap-2 px-3 py-2 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500 font-medium`}>
               <div></div>
               <SortHeader label="Name" sortKey="name" current={sortKey} dir={sortDir} onSort={onSort} />
               <SortHeader label="Brand" sortKey="brand" current={sortKey} dir={sortDir} onSort={onSort} />
@@ -704,11 +725,13 @@ function SkuRotationTableComponent({
               <SortHeader label="Retail ₴" sortKey="saleValue" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Розничная стоимость остатка (units × sale price). Excess строкой ниже — что сверх 60-дневной нормы." />
               <SortHeader label="DOS" sortKey="daysOfSupply" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Days of supply at 90d sales pace" />
               <SortHeader label="Last sale" sortKey="daysSinceSale" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Days since last actual sale (0d = today, 'never' = no sales recorded)" />
-              <SortHeader label="GMROI" sortKey="gmroi" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Annualized gross profit / capital invested. <100% = SKU теряет деньги на хранении. Бенчмарк cosmetics 200-400%." />
+              {showsCost && (
+                <SortHeader label="GMROI" sortKey="gmroi" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Annualized gross profit / capital invested. <100% = SKU теряет деньги на хранении. Бенчмарк cosmetics 200-400%." />
+              )}
               <SortHeader label="Δ30/90" sortKey="velocityRatio30to90" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="30d daily rate / 90d daily rate. <0.7 = deceleration" />
               <SortHeader label="Decision" sortKey="decision" current={sortKey} dir={sortDir} onSort={onSort} align="right" />
               <div className="text-right">{
-                preset === 'discount' ? 'Discount / recovery' :
+                preset === 'discount' ? (showsCost ? 'Discount / recovery' : '') :
                 preset === 'reorder' ? 'Order / cover' :
                 preset === 'decelerating' ? '30d/90d rate' :
                 ''
@@ -888,9 +911,9 @@ interface ActionFooterProps {
 function buildAggregates() {
   return {} as
     | { kind: 'all'; count: number; totalRetail: number; totalRev90: number; totalUnits: number }
-    | { kind: 'discount'; count: number; totalRetail: number; totalExcessRetail: number; recovery: number; avgPct: number; carrySaved: number }
+    | { kind: 'discount'; count: number; totalRetail: number; totalExcessRetail: number; recovery: number | null; avgPct: number | null; carrySaved: number | null }
     | { kind: 'reorder'; count: number; qty: number; retail: number; projectedRev30d: number }
-    | { kind: 'skip'; count: number; totalRetail: number; totalExcessRetail: number; carrySaved: number }
+    | { kind: 'skip'; count: number; totalRetail: number; totalExcessRetail: number; carrySaved: number | null }
     | { kind: 'decelerating'; count: number; atRisk: number; totalUnits: number }
 }
 
@@ -908,9 +931,15 @@ function ActionFooter({ aggregates }: ActionFooterProps) {
       <div className="flex flex-wrap gap-x-4 gap-y-1 items-center">
         <span><strong>{aggregates.count}</strong> SKU</span>
         <span>· retail <strong className="text-red-700">{formatCurrency(aggregates.totalRetail)}</strong></span>
-        <span>· avg discount <strong>{Math.round(aggregates.avgPct * 100)}%</strong></span>
-        <span>· recovery <strong className="text-emerald-700">{formatCurrency(aggregates.recovery)}</strong></span>
-        <span>· экономит carrying <strong className="text-emerald-700">{formatCurrency(aggregates.carrySaved)}/yr</strong></span>
+        {aggregates.avgPct !== null && (
+          <span>· avg discount <strong>{Math.round(aggregates.avgPct * 100)}%</strong></span>
+        )}
+        {aggregates.recovery !== null && (
+          <span>· recovery <strong className="text-emerald-700">{formatCurrency(aggregates.recovery)}</strong></span>
+        )}
+        {aggregates.carrySaved !== null && (
+          <span>· экономит carrying <strong className="text-emerald-700">{formatCurrency(aggregates.carrySaved)}/yr</strong></span>
+        )}
       </div>,
       'border-red-400'
     )
@@ -932,7 +961,9 @@ function ActionFooter({ aggregates }: ActionFooterProps) {
         <span><strong>{aggregates.count}</strong> SKU не закупать</span>
         <span>· retail <strong className="text-red-700">{formatCurrency(aggregates.totalRetail)}</strong></span>
         <span>· excess <strong>{formatCurrency(aggregates.totalExcessRetail)}</strong></span>
-        <span>· экономит <strong className="text-emerald-700">{formatCurrency(aggregates.carrySaved)}/yr</strong> carrying</span>
+        {aggregates.carrySaved !== null && (
+          <span>· экономит <strong className="text-emerald-700">{formatCurrency(aggregates.carrySaved)}/yr</strong> carrying</span>
+        )}
       </div>,
       'border-slate-400'
     )
