@@ -1,4 +1,4 @@
-"""The contract `ks_worker::py` (rust/crates/ks-worker/src/py.rs) is held to.
+r"""The contract `ks_worker::py` (rust/crates/ks-worker/src/py.rs) is held to.
 
 К2 step 5a: the Rust worker must never refuse a batch Python's writer writes,
 so where a payload's text is read by CPython through Unicode — a digit
@@ -18,7 +18,12 @@ answers, exported here into `rust/contract/py.json`:
   is cased when a letter after it is lowercased by `title()`, and
   case-ignorable when the final-sigma rule looks through it;
 * what `float()`, `int()`, `Decimal()` and `str.title()` answer for every
-  text below.
+  text below;
+* for К3's UTM parse (`ks_worker::utm`, `core/utm_classify.py`): what `re`
+  matches `\w` and `\s` with in a `str` pattern, and each letter its
+  patterns read without regard to case (`(?i:…)`), every one read off the
+  engine itself over every code point; which characters `str.isdigit()`
+  takes; and what `str.lower()` answers for every text below.
 
 `rust/crates/ks-worker/tests/py_contract.rs` holds the Rust side to the file
 (and `py.rs` embeds its tables), and `tests/unit/test_rust_py_contract.py`
@@ -32,6 +37,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sys
 import unicodedata
 from decimal import Decimal
@@ -103,6 +109,44 @@ def _casing(chars: List[str]) -> Dict[str, Any]:
     }
 
 
+# The letters `core/utm_classify.py`'s patterns match without regard to case:
+# `(?i:UTM)` and the block's `(?i:utm_|_fb|ttp|fbclid|fbp|fbc)`. The
+# underscore is among them because the engine is asked, not assumed: it is
+# matched as itself, being no cased character.
+IGNORECASE_LETTERS = "_bcdfilmptu"
+
+
+def _regex(chars: List[str]) -> Dict[str, Any]:
+    """The classes and the case-insensitive letters as `re` matches them in a
+    `str` pattern, each found by the engine over one text of every code
+    point, so no property table stands between the contract and `_sre`."""
+    every = "".join(chars)
+    word = [ord(c) for c in re.findall(r"\w", every)]
+    space = [ord(c) for c in re.findall(r"\s", every)]
+    # The port reads `\s*\w+` as two runs that cannot share a character.
+    assert not set(word) & set(space), r"a character re reads as both \w and \s"
+    return {
+        "word": _ranges(word),
+        "space": _ranges(space),
+        "digit": _ranges([ord(c) for c in chars if c.isdigit()]),
+        "ignorecase": {
+            letter: [f"{ord(c):04X}" for c in re.findall(f"(?i:{letter})", every)]
+            for letter in IGNORECASE_LETTERS
+        },
+    }
+
+
+# Texts `str.lower()` is asked: the full mappings, the final sigma, and the
+# characters outside ASCII that lowercase into it (the Kelvin sign, the dotted
+# capital I), which the UTM classifier compares with ASCII names.
+LOWER_TEXTS: List[str] = [
+    "UTM_SOURCE", "Facebook", "TIKTOK", "tiKtok", "META.Aİ",
+    "İSTANBUL", "ΟΔΟΣ", "ΣΑΣ σας", "AΣ", "AΣB", "AΣ.", "Σ", "ÁΣ",
+    "ǅEMAL", "ẞ", "Ⅷ", "Ⓐⓐ", "ДОСТАВКА", "ҐЇЄІ", "\U00010400", "ΣΣ", "αΣΣα",
+    "Sales_Manager_Ivan", "ＦＢＡＤＳ", "Ǆ", "ᾈ", "Iı", "",
+]
+
+
 # Texts each builtin is asked: the shapes `_PyUnicode_TransformDecimalAndSpace
 # ToASCII` and `numeric_as_ascii` distinguish, in several scripts.
 NUMBER_TEXTS: List[str] = [
@@ -167,6 +211,8 @@ def render() -> str:
         "int_cases": [[t, _answer(lambda t=t: str(int(t)))] for t in NUMBER_TEXTS],
         "decimal_cases": [[t, _decimal(t)] for t in NUMBER_TEXTS],
         "title_cases": [[t, t.title()] for t in TITLE_TEXTS],
+        **_regex(chars),
+        "lower_cases": [[t, t.lower()] for t in LOWER_TEXTS],
     }
     return json.dumps(contract, ensure_ascii=False, indent=1) + "\n"
 
