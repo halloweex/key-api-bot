@@ -116,7 +116,7 @@ pub struct Opened {
 }
 
 fn failed(error: PgError) -> Value {
-    refusal(Reason::Write, error.to_string())
+    crate::k2_live::write_failed(&error)
 }
 
 /// The write's first statements, on its transaction: the statement timeout,

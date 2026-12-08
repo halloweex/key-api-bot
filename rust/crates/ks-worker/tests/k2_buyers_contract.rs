@@ -226,14 +226,6 @@ fn float_of_text_and_repr_are_cpythons() {
             FloatText::Value(value) if value.is_nan() => json!("nan"),
             FloatText::Value(value) => json!(bits(value)),
             FloatText::NotAFloat => Value::Null,
-            FloatText::NotPorted => {
-                // The one named gap: a digit outside ASCII.
-                assert!(
-                    given.chars().any(|c| !c.is_ascii() && c.is_numeric()),
-                    "float({given:?}) was not ported though it has no such digit"
-                );
-                continue;
-            }
         };
         assert_eq!(ours, case["python"], "float({given:?})");
     }

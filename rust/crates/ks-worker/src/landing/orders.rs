@@ -30,8 +30,9 @@
 //!   are `datetime.fromisoformat` (CPython's C module,
 //!   [`crate::py::fromisoformat`]) of the text with every `Z` made
 //!   `+00:00`; one it cannot read is none. `int()`, `float()`, `Decimal()`
-//!   and `json.dumps` are [`py`]'s, which reads `float()` and `Decimal()`
-//!   through the shared [`crate::py`].
+//!   and `json.dumps` are [`py`]'s, which reads `int()`, `float()` and
+//!   `Decimal()` through the shared [`crate::py`]: Unicode digits and
+//!   whitespace, and each builtin's underscores, as CPython reads them.
 //! - **The batch.** A refused id is refused in every copy; of the rest, the
 //!   last copy of each id is the order, kept where its first copy stood.
 //!   Each order is judged with the lines of every copy of its id, and those
@@ -40,7 +41,11 @@
 //!   order. A header-only refresh never creates an order (deferred); an
 //!   order whose `updated_at` has not moved past the stored one is skipped
 //!   (`force_update`: one older than the stored is); a payload without one
-//!   never rewrites a stored order that has one.
+//!   never rewrites a stored order that has one. `_as_utc` reads a stamp
+//!   without an offset by its wall time, as though it were UTC
+//!   ([`OrderRow::decided_updated_at`]); asyncpg sends it in Python's local
+//!   zone, `astimezone(utc)` ([`crate::py::PyDateTime::instant`]), the web
+//!   container's `TZ`, which the worker's own `TZ` must name.
 //! - **The write.** The header upsert keeps a stored `manager_comment`
 //!   where the payload has none. Money is the float's shortest text, as
 //!   `pg_landing._numeric` sends it, rounded half away from zero to the
@@ -53,28 +58,28 @@
 //! - **What Postgres refuses.** Python retries a batch Postgres refuses
 //!   with a value error order by order, each in a transaction of its own,
 //!   and refuses the orders that fail alone. So does this. Every row it
-//!   writes has passed Python's judgement, which leaves one such value: a
-//!   timestamp whose instant falls outside years 1..9999, which asyncpg's
-//!   encoder refuses. It is found before it is sent.
+//!   writes has passed Python's judgement, which leaves two such values,
+//!   both refused by asyncpg's encoder: a timestamp whose instant falls
+//!   outside years 1..9999, and an expense amount with more than 16 383
+//!   places. Each is found before it is sent, and costs its order.
 //!
 //! WHAT IS NOT PORTED
 //!
 //! Each refuses the batch loudly, with nothing written and a failure
 //! counted on [`SHADOW_STATE`]: never a different row.
 //!
-//! - A timestamp with no offset. Python sends it to Postgres in the web
-//!   container's own zone (`TZ=Europe/Kyiv`) and compares it as UTC.
-//! - `-0` where Python's judgement asks for an integer: an id, a source, a
-//!   buyer, a manager, a product. To Python it is the integer 0, to
-//!   serde_json a float.
-//! - The values [`py`] does not read: text with an underscore or outside
-//!   ASCII given to `int()`, text with a numeric character outside ASCII
-//!   given to `float()`, text outside ASCII given to `Decimal()`; in
-//!   `discount_data`, `-0`, an integral number of 2^63 or more and two keys
-//!   that are one without NUL.
+//! - A timestamp with no offset when the worker's zone is one this build
+//!   cannot name ([`NAIVE_UNKNOWN_ZONE`]).
+//! - The values [`py`] does not read: in `discount_data`, an integral
+//!   number of 2^63 or more and two keys that are one without NUL;
+//!   `Decimal()` of text whose exponent is 10^9 or more.
 //! - JSON that Python's `json` reads and serde_json does not: `NaN`,
 //!   `Infinity`, a number past f64, a lone surrogate, nesting deeper than
 //!   128. The file is refused before the parse.
+//!
+//! `-0` is read as Python's `json` reads the text, the integer 0
+//! (`Landing::ship_text`); a `-0.0` is Python's float, refused as one where
+//! an integer is judged.
 //!
 //! An integer past u64 is a float to serde_json and an int to Python; as an
 //! id either is refused, though where two such ids collide in a float and
@@ -118,6 +123,12 @@ use py::{Dec, Int, Raise};
 /// The live tables, Python's (chain 3). Named for the contract test alone.
 pub const LIVE_TABLE: &str = "bronze.orders";
 pub const LIVE_LINES: &str = "bronze.order_products";
+/// Why a stamp without an offset is refused: the worker's `TZ` names a zone
+/// this build cannot (`crate::py::local_zone`), so the instant asyncpg
+/// sends in Python's is unknown.
+pub const NAIVE_UNKNOWN_ZONE: &str =
+    "a timestamp with no offset, in a local zone this build cannot name";
+
 /// The shadows: the live names with `_rust`, as the other К2 shadows are.
 pub const SHADOW_TABLE: &str = "bronze.orders_rust";
 pub const SHADOW_LINES: &str = "bronze.order_products_rust";
@@ -407,10 +418,14 @@ pub struct OrderRow {
     pub status_id: i32,
     pub status_group_id: Option<i32>,
     pub grand_total: Decimal,
-    /// Instants, in UTC; a year outside 1..9999 is refused at the write.
+    /// Instants, in UTC, as asyncpg sends them; a year outside 1..9999 is
+    /// refused at the write.
     pub ordered_at: Option<NaiveDateTime>,
     pub created_at: Option<NaiveDateTime>,
     pub updated_at: Option<NaiveDateTime>,
+    /// `updated_at` as [`decide`] compares it, `_as_utc`'s: a stamp without
+    /// an offset by its wall time, as though it were UTC.
+    pub decided_updated_at: Option<NaiveDateTime>,
     pub buyer_id: Option<i32>,
     pub manager_id: Option<i32>,
     pub manager_comment: Option<String>,
@@ -748,9 +763,8 @@ fn int4(value: &Value, field: Field) -> Result<Option<i32>, Judged> {
                 .map(Some)
                 .map_err(|_| refuse(Reason::OutOfRange)),
             (None, Some(_)) => Err(refuse(Reason::OutOfRange)),
-            (None, None) if number.as_f64() == Some(0.0) => {
-                Err(Judged::Gap("-0 where an integer is judged"))
-            }
+            // A float, `-0.0` included: `k2_journal.encode` writes Python's
+            // `-0` as `0`, and the text is read as Python reads it.
             (None, None) => Err(refuse(Reason::NotInteger)),
         },
         Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
@@ -799,7 +813,8 @@ fn sent<const N: usize>(discounts: &[Option<Dec>; N]) -> [Option<Decimal>; N] {
 
 /// `order_refusal`: the NOT NULL columns, then the integers, the text and
 /// the money, in `_row_refusal`'s order; then whether this port reads the
-/// timestamps.
+/// timestamps: a stamp without an offset only where the worker's zone is
+/// one this build cannot name.
 pub fn judge(header: &Header) -> Result<OrderRow, Judged> {
     for (field, value) in [
         (Field::Id, &header.id),
@@ -830,9 +845,10 @@ pub fn judge(header: &Header) -> Result<OrderRow, Judged> {
             Some(parsed) => parsed
                 .instant()
                 .map(Some)
-                .ok_or(Judged::Gap("a timestamp with no offset")),
+                .ok_or(Judged::Gap(NAIVE_UNKNOWN_ZONE)),
         }
     };
+    let decided_updated_at = header.updated_at.as_ref().and_then(PyDateTime::as_utc);
     Ok(OrderRow {
         id,
         source_id,
@@ -842,6 +858,7 @@ pub fn judge(header: &Header) -> Result<OrderRow, Judged> {
         ordered_at: instant(&header.ordered_at)?,
         created_at: instant(&header.created_at)?,
         updated_at: instant(&header.updated_at)?,
+        decided_updated_at,
         buyer_id,
         manager_id,
         manager_comment,
@@ -1101,7 +1118,7 @@ pub fn decide(
             None if mode.skip_products => deferred += 1,
             None => write.push(i),
             Some(held) => {
-                let newer = match (held, row.updated_at) {
+                let newer = match (held, row.decided_updated_at) {
                     (Some(_), None) => false,
                     (None, _) => true,
                     (Some(held), Some(incoming)) => {
@@ -1284,14 +1301,6 @@ fn in_range(row: &OrderRow) -> bool {
         .all(|instant| (1..=9999).contains(&instant.year()))
 }
 
-/// Whether asyncpg's encoder takes an expense's instants: years 1..9999.
-fn expense_in_range(row: &ExpenseRow) -> bool {
-    [row.payment_date, row.created_at]
-        .into_iter()
-        .flatten()
-        .all(|instant| (1..=9999).contains(&instant.year()))
-}
-
 /// An expense as the shadow returns it.
 type StoredExpense = (
     i32,
@@ -1307,16 +1316,21 @@ type StoredExpense = (
 fn stored_expense(row: StoredExpense) -> ExpenseRow {
     let (id, order_id, expense_type_id, amount, description, status, payment_date, created_at) =
         row;
-    ExpenseRow {
-        id,
-        order_id,
-        expense_type_id,
-        amount,
-        description,
-        status,
-        payment_date: payment_date.map(|at| at.naive_utc()),
-        created_at: created_at.map(|at| at.naive_utc()),
-    }
+    ExpenseRow::stored(
+        (id, order_id, expense_type_id, amount, description, status),
+        payment_date.map(|at| at.naive_utc()),
+        created_at.map(|at| at.naive_utc()),
+    )
+}
+
+/// Why an expense is not sent: asyncpg's encoder raises `DataError` on it
+/// ([`ExpenseRow::sendable`]).
+fn unsendable(cost: &ExpenseRow) -> String {
+    format!(
+        "expense {}: an amount past asyncpg's 16 383 places, or a timestamp whose instant \
+         is outside years 1..9999",
+        cost.id
+    )
 }
 
 /// An expense the delete returned: its id, order, type and amount.
@@ -1464,11 +1478,8 @@ async fn write_group(
             orders[bad].0.id
         )));
     }
-    if let Some(bad) = changed.iter().find(|cost| !expense_in_range(cost)) {
-        return Err(Failure::Data(format!(
-            "expense {}: a timestamp whose instant is outside years 1..9999",
-            bad.id
-        )));
+    if let Some(bad) = changed.iter().find(|cost| !cost.sendable()) {
+        return Err(Failure::Data(unsendable(bad)));
     }
     // The expenses first, as Python writes them: the stale deleted, the
     // rest written, and the state row stamped with what was written.
@@ -1491,11 +1502,11 @@ async fn write_group(
                     .bind(cost.id)
                     .bind(cost.order_id)
                     .bind(cost.expense_type_id)
-                    .bind(cost.amount)
+                    .bind(cost.sent.amount)
                     .bind(&cost.description)
                     .bind(&cost.status)
-                    .bind(utc(cost.payment_date))
-                    .bind(utc(cost.created_at))
+                    .bind(utc(cost.sent.payment_date))
+                    .bind(utc(cost.sent.created_at))
                     .execute(&mut *tx),
             )
             .await
@@ -1757,11 +1768,12 @@ mod tests {
             Ok(Parse::Landed(header, _)) => assert_eq!(header.grand_total, 10.0),
             other => panic!("float('1_0') is 10.0 to Python: {other:?}"),
         }
-        assert_eq!(
-            parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z",
-                "grand_total": "١٠" })),
-            Err("float() of text with a numeric character outside ASCII")
-        );
+        match parse_of(json!({ "id": 1, "ordered_at": "2026-01-01T00:00:00Z",
+            "grand_total": "١٠" }))
+        {
+            Ok(Parse::Landed(header, _)) => assert_eq!(header.grand_total, 10.0),
+            other => panic!("float('١٠') is 10.0 to Python: {other:?}"),
+        }
     }
 
     #[test]
@@ -1825,14 +1837,19 @@ mod tests {
             refused(base(json!({ "promocode": "a\u{0}" }))),
             Judged::Refused(Field::Promocode, Reason::Nul)
         );
+        // A stamp without an offset: decided as UTC, sent in the local
+        // zone, which is UTC here.
+        let naive = judge(&landed(base(json!({ "updated_at": "2026-01-02T03:04:05" }))).0).unwrap();
         assert_eq!(
-            refused(base(json!({ "updated_at": "2026-01-02T03:04:05" }))),
-            Judged::Gap("a timestamp with no offset")
+            naive.decided_updated_at,
+            fromisoformat("2026-01-02T03:04:05+00:00").and_then(|at| at.instant())
         );
-        let minus_zero: Value = serde_json::from_str("-0").unwrap();
+        assert_eq!(naive.updated_at, naive.decided_updated_at);
+        // `-0.0` is Python's float.
+        let minus_zero: Value = serde_json::from_str("-0.0").unwrap();
         assert_eq!(
             refused(base(json!({ "source_id": minus_zero }))),
-            Judged::Gap("-0 where an integer is judged")
+            Judged::Refused(Field::SourceId, Reason::NotInteger)
         );
         let row = judge(&landed(base(json!({ "grand_total": 2.675 }))).0).unwrap();
         assert_eq!(
@@ -1987,6 +2004,7 @@ mod tests {
             ordered_at: updated,
             created_at: None,
             updated_at: updated,
+            decided_updated_at: updated,
             buyer_id: None,
             manager_id: None,
             manager_comment: None,

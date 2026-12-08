@@ -90,3 +90,20 @@ def test_only_the_run_loop_takes_a_lease():
 
 def test_the_pool_and_one_lease_fit_the_login():
     assert _pool_max() + 1 <= _limit()
+
+
+def _tz(service: str) -> str:
+    env = COMPOSE["services"][service]["environment"]
+    if isinstance(env, dict):
+        return str(env["TZ"])
+    found = [item.split("=", 1)[1] for item in env if item.startswith("TZ=")]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_the_worker_reads_a_stamp_without_an_offset_in_webs_zone():
+    """asyncpg sends a naive datetime in Python's local zone, web's `TZ`; the
+    worker reads one in its own (`ks_worker::py::process_zone`, set at
+    start), so the two must name one zone (К2 step 5a)."""
+    assert _tz("rust-worker") == _tz("web")
+    assert re.search(r"py::set_local_zone\(zone\)", MAIN)

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono-tz = { version = "0.10", default-features = false }
 ks-core = { path = "../ks-core" }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 # A float's text read to the nearest double, as Python's `json.loads` reads it:

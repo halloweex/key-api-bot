@@ -24,7 +24,12 @@ Python modules that own them, into `rust/contract/stocks.json`:
 
 A case marked `gap` is one the port refuses the batch on where Python goes on
 (`ks_worker::landing::stocks`, "WHERE RUST DOES OTHERWISE"). What is recorded
-for it is still Python's; the Rust side holds only that it refuses.
+for it is still Python's; the Rust side holds only that it refuses. Since К2
+step 5a no case is: a NaN, a list of three, digits outside ASCII and places
+past asyncpg's limit are each written as Python writes them. A row whose money
+asyncpg's encoder refuses (more than 16 383 places) is recorded with
+`past_asyncpg`: Python's write meets a `DataError` and writes the batch row by
+row, so that row alone is not written.
 
 `rust/crates/ks-worker/tests/k2_stocks_contract.rs` holds the Rust side to the
 file, and `tests/unit/test_rust_k2_stocks_contract.py` holds the file to the
@@ -117,12 +122,15 @@ CASES: List[Tuple[Any, ...]] = [
     ("a row that is text", "stock"),
     ("a row that is null", None),
     ("a row that is a number", 5),
-    # What Python writes and the port refuses the batch on.
-    ("gap: NaN as text", {"id": 542, "price": "NaN"}, GAP),
-    ("gap: NaN spelled with underscores", {"id": 543, "purchased_price": "N_a_N"}, GAP),
-    ("gap: a list of three, read as a tuple", {"id": 544, "price": [0, [1, 2], -2]}, GAP),
-    ("gap: digits outside ASCII", {"id": 545, "price": "١٢"}, GAP),
-    ("gap: places past asyncpg's limit", {"id": 546, "price": "1e-16384"}, GAP),
+    # The port refused the batch on each of these until К2 step 5a.
+    ("NaN as text", {"id": 542, "price": "NaN"}),
+    ("NaN spelled with underscores", {"id": 543, "purchased_price": "N_a_N"}),
+    ("a list of three, read as a tuple", {"id": 544, "price": [0, [1, 2], -2]}),
+    ("a NaN tuple", {"id": 547, "price": [1, [5], "n"]}),
+    ("digits outside ASCII", {"id": 545, "price": "١٢"}),
+    ("digits and spaces outside ASCII", {"id": 548, "purchased_price": "\u00a0１.５\u3000"}),
+    ("places past asyncpg's limit", {"id": 546, "price": "1e-16384"}),
+    ("a cost past asyncpg's limit", {"id": 549, "purchased_price": "0e-20000"}),
 ]
 
 DEDUPE: List[Tuple[str, List[Any]]] = [
@@ -173,7 +181,10 @@ def _column(why: Optional[str]) -> Optional[str]:
 
 def _cents(value: Any) -> Optional[str]:
     """What Postgres stores from what asyncpg is handed: `Decimal(value)`,
-    rounded half away from zero to the cent; NaN as NaN."""
+    rounded half away from zero to the cent; NaN as NaN, which NUMERIC stores
+    without a sign or a payload."""
+    if value is not None and Decimal(value).is_nan():
+        return "NaN"
     if value is None:
         return None
     sent = Decimal(value)
@@ -182,12 +193,27 @@ def _cents(value: Any) -> Optional[str]:
     return str(sent.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+# asyncpg's binary NUMERIC encoder (`pgproto` `numeric_encode_binary`):
+# `ValueError: cannot encode Decimal value into numeric: exponent is too
+# small`, which asyncpg raises as `DataError` at the execute.
+MAX_DSCALE = 0x3FFF
+
+
+def _past_asyncpg(value: Any) -> bool:
+    if value is None:
+        return False
+    exponent = Decimal(value).as_tuple().exponent
+    return isinstance(exponent, int) and -exponent > MAX_DSCALE
+
+
 def _judged(payload: Any) -> Dict[str, Any]:
     from core.pg_inventory_write import _as_int4, stock_refusal
 
     why = stock_refusal(payload)
     judged: Dict[str, Any] = {"refused": _column(why), "why": why}
     if why is None:
+        judged["past_asyncpg"] = any(
+            _past_asyncpg(payload.get(column)) for column in ("price", "purchased_price"))
         judged["sent"] = {
             "id": _as_int4(payload.get("id")),
             "sku": payload.get("sku"),

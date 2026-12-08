@@ -926,6 +926,7 @@ name = "ks-worker"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "ks-core",
  "rust_decimal",
  "serde_json",

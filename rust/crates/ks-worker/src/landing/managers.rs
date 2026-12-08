@@ -405,9 +405,7 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> 
 }
 
 async fn write_live(pool: &PgPool, timeout: Duration, rows: &[ManagerRow]) -> Result<(), Value> {
-    let failed = |error: ks_core::pg::PgError| {
-        crate::k2_live::refusal(crate::k2_live::Reason::Write, error.to_string())
-    };
+    let failed = |error: ks_core::pg::PgError| crate::k2_live::write_failed(&error);
     // The writer's clock, as the store passes `datetime.now(timezone.utc)`.
     let set_at = Utc::now();
     let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;

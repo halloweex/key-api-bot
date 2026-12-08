@@ -24,17 +24,17 @@ a line's price are sent as the float's shortest text, so 2.675 is stored as
 2.68, where a product's price is stored as 2.67. So is an expense's amount:
 Python judges it by its shortest text and asyncpg sends its binary value.
 
-Twelve batches are expected to differ, and are named: a timestamp without
-an offset, `-0` as an id, a quantity with an underscore, a grand total in
-digits outside ASCII, a discount written outside ASCII, `discount_data` past
-2^63, a `NaN` in a field nothing reads, and of the expenses `-0` as an id, a
-timestamp without an offset, an amount in digits outside ASCII, a listed id
-with an underscore and a listing under an order id past int4. Python writes
-each, and the worker refuses it. Two more Python's write raises on, and the
-worker refuses too: an expense id that is a list, and that listing past
-int4 with nothing else in the batch. A total or a discount with underscores, or with whitespace
-outside ASCII around a total, is read as Python reads it, through the shared
-`ks_worker::py`, and so is a float on a tie in `discount_data`.
+Three batches are expected to differ, and are named: `discount_data` past
+2^63, a `NaN` in a field nothing reads, and a listing under an order id past
+int4 beside an order to write. Python writes each, and the worker refuses
+it. Two more Python's write raises on, and the worker refuses too: an
+expense id that is a list, and that listing past int4 with nothing else in
+the batch. What the worker refused until К2 step 5a is written as Python
+writes it (`READ_AS_PYTHON`): a timestamp without an offset (in the
+process's zone, which the worker reads as Python does), `-0` (Python's 0),
+digits, whitespace and underscores outside ASCII, through the shared
+`ks_worker::py`; and an expense amount past asyncpg's 16 383 places costs its
+own order, written order by order, as Python's encoder makes it.
 
 The shadow tables and their grants are made here, by the statements the
 revision that brings them to production will run. Until that revision
@@ -189,6 +189,35 @@ def _shop() -> List[Dict[str, Any]]:
 
 
 WRITES, GAP, RAISES = "writes", "gap", "raises"
+# What the worker refused until К2 step 5a, written as Python writes it.
+READ_AS_PYTHON: List[Tuple[str, str]] = [
+    ("a timestamp without an offset",
+     _text([_order(70), _order(71, updated_at="2026-02-01T11:00:00")])),
+    ("an ordered_at and an updated_at without an offset, on a stored order",
+     _text([_order(1, ordered_at="2026-01-02T10:00:00",
+                   updated_at="2026-01-02T10:00:00")])),
+    ("-0 as an id", '[{"id": -0, "source_id": 4, "status_id": 1, '
+     '"ordered_at": "2026-02-01T10:00:00Z"}]'),
+    ("a quantity with an underscore", _text([_order(72, products=[_line(1, quantity="1_0")])])),
+    ("a quantity in digits outside ASCII",
+     _text([_order(78, products=[_line(1, quantity="\u0662")])])),
+    ("a grand total in digits outside ASCII", _text([_order(75), _order(76, grand_total="١٢")])),
+    ("a discount written outside ASCII", _text([_order(77, products_total="\xa012")])),
+    ("discount_data holding -0.0", _text([_order(79, discount_data={"a": -0.0})])),
+    ("-0 as an expense id",
+     '[{"id": 91, "source_id": 4, "status_id": 1, "ordered_at": "2026-02-01T10:00:00Z", '
+     '"expenses": [{"id": -0, "amount": 1}]}]'),
+    ("an expense timestamp without an offset",
+     _text([_order(92, expenses=[_cost(9801, payment_date="2026-02-01T10:00:00",
+                                       created_at=20260201)])])),
+    ("an amount in digits outside ASCII",
+     _text([_order(93, expenses=[_cost(9802, "١٢"), _cost(9805, "\u3000１_２.５\xa0")])])),
+    ("a listed expense id with an underscore", _text([_order(94, expenses=[_cost("9_803")])])),
+    ("an amount past asyncpg's places costs its order alone",
+     _text([_order(97, expenses=[_cost(9806)]),
+            _order(98, expenses=[_cost(9804, "1e-20000")]),
+            _order(99, expenses=[_cost(9807, "1e-16383")])])),
+]
 PLAIN, FORCED, REFRESH = (), ("--force-update",), ("--force-update", "--skip-products")
 BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
     ("the production shape", _text(_shop()), PLAIN, WRITES),
@@ -319,31 +348,12 @@ BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
                    expenses=[STORED_9001, STORED_9002])]), PLAIN, WRITES),
     ("an empty batch writes nothing, the clocks included", "[]", PLAIN, WRITES),
     ("a batch of refusals writes nothing", _text([_order(60, source_id=None)]), PLAIN, WRITES),
-    ("gap: a timestamp without an offset",
-     _text([_order(70), _order(71, updated_at="2026-02-01T11:00:00")]), PLAIN, GAP),
-    ("gap: -0 as an id", '[{"id": -0, "source_id": 4, "status_id": 1, '
-     '"ordered_at": "2026-02-01T10:00:00Z"}]', PLAIN, GAP),
-    ("gap: a quantity with an underscore",
-     _text([_order(72, products=[_line(1, quantity="1_0")])]), PLAIN, GAP),
-    ("gap: a grand total in digits outside ASCII",
-     _text([_order(75), _order(76, grand_total="١٢")]), PLAIN, GAP),
-    ("gap: a discount written outside ASCII",
-     _text([_order(77, products_total="\xa012")]), PLAIN, GAP),
+    *[(f"reads as Python: {label}", text, PLAIN, WRITES) for label, text in READ_AS_PYTHON],
     ("gap: discount_data past 2^63", _text([_order(73, discount_data={"a": 2 ** 64})]),
      PLAIN, GAP),
     ("gap: NaN where nothing reads it",
      '[{"id": 74, "source_id": 4, "status_id": 1, "ordered_at": "2026-02-01T10:00:00Z", '
      '"extra": NaN}]', PLAIN, GAP),
-    ("gap: -0 as an expense id",
-     '[{"id": 91, "source_id": 4, "status_id": 1, "ordered_at": "2026-02-01T10:00:00Z", '
-     '"expenses": [{"id": -0, "amount": 1}]}]', PLAIN, GAP),
-    ("gap: an expense timestamp without an offset",
-     _text([_order(92, expenses=[_cost(9801, payment_date="2026-02-01T10:00:00")])]),
-     PLAIN, GAP),
-    ("gap: an amount in digits outside ASCII", _text([_order(93, expenses=[_cost(9802, "١٢")])]),
-     PLAIN, GAP),
-    ("gap: a listed expense id with an underscore",
-     _text([_order(94, expenses=[_cost("9_803")])]), PLAIN, GAP),
     ("gap: a listing under an order id past int4, beside an order to write",
      _text([_order(95), _order(2 ** 31, ordered_at=None, expenses=[])]), PLAIN, GAP),
     ("raises: an expense id that is a list", _text([_order(96, expenses=[_cost([1])])]),

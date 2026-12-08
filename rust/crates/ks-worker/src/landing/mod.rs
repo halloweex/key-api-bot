@@ -151,7 +151,7 @@ impl Landing {
     /// counted on the shadow's state row like any other refusal.
     pub async fn ship_text(self, pool: &PgPool, timeout: Duration, text: &[u8]) -> Value {
         let kind = self.kind();
-        match serde_json::from_slice::<Value>(text) {
+        match serde_json::from_slice::<Value>(&python_zero(text)) {
             Ok(Value::Array(payloads)) => self.ship(pool, timeout, &payloads).await,
             Ok(_) => {
                 let why = format!("the {kind} payloads are not a JSON list");
@@ -186,7 +186,7 @@ impl Landing {
     /// Python writes it.
     pub async fn ship_live_text(self, pool: &PgPool, timeout: Duration, text: &[u8]) -> Value {
         let kind = self.kind();
-        match serde_json::from_slice::<Value>(text) {
+        match serde_json::from_slice::<Value>(&python_zero(text)) {
             Ok(Value::Array(payloads)) => self.ship_live(pool, timeout, &payloads).await,
             Ok(_) => crate::k2_live::refusal(
                 crate::k2_live::Reason::Write,
@@ -197,5 +197,68 @@ impl Landing {
                 format!("the {kind} payloads are not JSON this port reads: {error}"),
             ),
         }
+    }
+}
+
+/// The text as Python's `json` reads `-0`: the integer 0, where serde_json
+/// reads the float -0.0 (its parser converts `-0` to a float). Every `-0`
+/// that opens a number outside a string — at the start, or after `[`, `,`
+/// or `:` — and is followed by neither a fraction, an exponent nor a digit
+/// (Python reads the first two as the float -0.0, and refuses the third, as
+/// serde_json does) loses its sign; nothing else changes. Python's
+/// `k2_journal.encode` never writes one, since `json.dumps(0)` is `0`: this
+/// is the text a file or a harness hands over.
+pub fn python_zero(text: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !text.windows(2).any(|pair| pair == b"-0") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = Vec::with_capacity(text.len());
+    let (mut in_string, mut escaped) = (false, false);
+    let mut previous: Option<u8> = None;
+    for (i, &byte) in text.iter().enumerate() {
+        if in_string {
+            out.push(byte);
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        let opens = matches!(previous, None | Some(b'[' | b',' | b':'));
+        let zero = text.get(i + 1) == Some(&b'0')
+            && !matches!(text.get(i + 2), Some(b'.' | b'e' | b'E' | b'0'..=b'9'));
+        if byte == b'-' && opens && zero {
+            previous = Some(byte);
+            continue;
+        }
+        out.push(byte);
+        if byte == b'"' {
+            in_string = true;
+        }
+        if !byte.is_ascii_whitespace() {
+            previous = Some(byte);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod python_zero_tests {
+    use super::python_zero;
+
+    #[test]
+    fn minus_zero_is_pythons_integer_and_nothing_else_moves() {
+        let read =
+            |text: &str| String::from_utf8(python_zero(text.as_bytes()).into_owned()).unwrap();
+        assert_eq!(
+            read(r#"[-0, -0.0, "-0", {"a": -0}, -0e1, -0E1, -01, "a\"-0", -5, 1-0]"#),
+            r#"[0, -0.0, "-0", {"a": 0}, -0e1, -0E1, -01, "a\"-0", -5, 1-0]"#
+        );
+        assert_eq!(read("-0"), "0");
+        assert_eq!(read("[ -0 ]"), "[ 0 ]");
+        let value: serde_json::Value = serde_json::from_slice(&python_zero(b"[-0]")).unwrap();
+        assert!(value[0].is_u64(), "an integer, as Python reads it");
     }
 }

@@ -143,9 +143,13 @@ BATCHES: List[Tuple[str, str, str]] = [
     ("refused: a lone surrogate",
      _text([VALID]).rstrip("]") + ', {"id": 12, "name": "a\\ud800b"}]', REFUSES),
     ("refused: NaN for an id", _text([VALID]).rstrip("]") + ', {"id": NaN, "name": "x"}]', REFUSES),
-    # The two named differences.
-    ("gap: titlecasing text that is not ASCII",
-     _text([{"id": 13, "name": KEY + "x", "alias": "доставка_курʼєром"}]), GAP),
+    # Titled as CPython titles it since К2 step 5a: final sigma, a digraph, a
+    # ligature, an apostrophe.
+    ("titlecasing text that is not ASCII",
+     _text([{"id": 13, "name": KEY + "x", "alias": "доставка_курʼєром"},
+            {"id": 15, "name": KEY + "x", "alias": "ΣΑΣ_σας ǆemal ﬁle"},
+            {"id": 16, "name": KEY + "пакування"}]), WRITES),
+    # The one named difference.
     ("gap: NaN where nothing reads it", '[{"id": 14, "name": "x", "extra": NaN}]', GAP),
 ]
 

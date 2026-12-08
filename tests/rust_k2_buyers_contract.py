@@ -25,8 +25,12 @@ Python modules that own it, into `rust/contract/buyers.json`:
 
 A payload marked with a gap is one the port names rather than reproduces
 (the module's docs in `landing/buyers.rs`): Python writes it, and the port
-refuses it for that reason. `-0`, `NaN` and a lone surrogate cannot be said
-in a payload Python writes as JSON; the harness sends them as text.
+leaves that buyer out and names it. Since К2 step 5a one is left: an integer
+past u64 as a contact, which serde_json reads as a float. A stamp without an
+offset is sent as asyncpg sends it, in the process's zone, which this file
+states as UTC (`local_zone`), the zone the Rust tests read in; the worker
+reads its own `TZ`, set as web's. `-0`, `NaN` and a lone surrogate cannot be
+said in a payload Python writes as JSON; the harness sends them as text.
 
 `rust/crates/ks-worker/tests/k2_buyers_contract.rs` holds the Rust side to
 the file, and `tests/unit/test_rust_k2_buyers_contract.py` holds the file to
@@ -102,14 +106,21 @@ def _stamp(value: Optional[datetime]) -> Optional[List[Any]]:
             value.microsecond, None if offset is None else offset // timedelta(microseconds=1)]
 
 
+# The process zone this file is written for: asyncpg's encoder reads a
+# stamp without an offset in it (`astimezone`).
+LOCAL_ZONE = "UTC"
+
+
 def _sent(value: Optional[datetime]) -> Any:
     """What asyncpg's timestamptz encoder sends: the UTC instant in
-    microseconds since 1970, `naive` for a stamp it reads in the process's
-    zone, or the error `astimezone` raises."""
+    microseconds since 1970, a stamp without an offset read in
+    `LOCAL_ZONE`, or the error `astimezone` raises."""
     if value is None:
         return None
     if value.utcoffset() is None:
-        return "naive"
+        from zoneinfo import ZoneInfo
+
+        value = value.replace(tzinfo=ZoneInfo(LOCAL_ZONE))
     try:
         utc = value.astimezone(timezone.utc)
     except OverflowError:
@@ -244,7 +255,7 @@ CASES: List[Tuple[str, Any, Optional[str]]] = [
      None),
     ("an empty object for phones", _with(phone={}), None),
     ("zero for phones", _with(phone=0), None),
-    ("a phone of -0.0", _with(phone=[-0.0]), "MinusZero"),
+    ("a phone of -0.0", _with(phone=[-0.0]), None),
     ("a phone past u64", _with(phone=["p", 10 ** 20]), "IntegerPastU64"),
     # The manager and the company.
     ("a null manager beside a manager_id", _with(manager=None, manager_id=9), None),
@@ -268,8 +279,9 @@ CASES: List[Tuple[str, Any, Optional[str]]] = [
     ("a discount just under its bound", _with(loyalty=[{"discount": 999.994}]), None),
     ("a discount of 2.675", _with(loyalty=[{"discount": 2.675}]), None),
     ("an amount just under its bound", _with(loyalty=[{"amount": 9999999999.994}]), None),
-    ("a discount in Arabic-Indic digits", _with(loyalty=[{"discount": "١٢"}]),
-     "UnicodeDigits"),
+    ("a discount in Arabic-Indic digits", _with(loyalty=[{"discount": "١٢"}]), None),
+    ("an amount in fullwidth digits and spaces",
+     _with(loyalty=[{"amount": "\u3000１_０.５\u00a0"}]), None),
     # Rows `_refusal` refuses, by the column it names first.
     ("a null id", {"id": None}, None),
     ("a string id", {"id": "5"}, None),
@@ -303,8 +315,8 @@ CASES: List[Tuple[str, Any, Optional[str]]] = [
     # Stamps asyncpg cannot send, and stamps without a zone.
     ("an instant before year 1", _with(created_at="0001-01-01T00:00:00+04:00"), None),
     ("an instant past year 9999", _with(updated_at="9999-12-31T23:00:00-02:00"), None),
-    ("a stamp without a zone", _with(created_at="2024-01-05T10:00:00"), "NaiveStamp"),
-    ("a date for a stamp", _with(updated_at="2024-01-05"), "NaiveStamp"),
+    ("a stamp without a zone", _with(created_at="2024-01-05T10:00:00"), None),
+    ("a date for a stamp", _with(updated_at="2024-01-05"), None),
     # Payloads that stop the batch.
     ("a number for a stamp", _with(created_at=5), None),
     ("true for a stamp", _with(updated_at=True), None),

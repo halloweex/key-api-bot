@@ -23,6 +23,7 @@ use ks_worker::landing::orders::{
     LIVE_EXPENSES, LIVE_LINES, LIVE_TABLE, Line, LineId, MONEY, ORDER_DISCOUNTS, Parse,
     UNKNOWN_NAME, expenses, py,
 };
+use ks_worker::landing::stocks::Money;
 use ks_worker::py::{self as shared, PyDateTime};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -372,6 +373,11 @@ fn every_expense_is_read_and_judged_as_python_does() {
                 assert_eq!(python["refused"], Value::Null, "{label}: Python refuses it");
                 let cents: Decimal = text(&python["cents"]).parse().expect("cents");
                 assert_eq!(row.amount, cents, "{label}: the cents");
+                assert_eq!(
+                    json!(matches!(row.sent.amount, Money::PastAsyncpg(_))),
+                    python["past_asyncpg"],
+                    "{label}: past asyncpg's places, never sent"
+                );
             }
             Err(orders::Judged::Refused(field, _)) => assert_eq!(
                 python["refused"].as_str(),
@@ -417,12 +423,6 @@ fn a_listing_names_the_ids_python_reads_in_it() {
             .map(str::to_owned)
             .collect();
         assert_eq!(mine, python, "listed_expense_ids({})", case["expenses"]);
-    }
-    for value in contract["listed_gaps"].as_array().expect("the gaps") {
-        assert!(
-            expenses::listed_ids(Some(value)).is_err(),
-            "listed_expense_ids({value})"
-        );
     }
 }
 
@@ -573,24 +573,12 @@ fn int_and_float_are_cpythons() {
             (mine, python) => panic!("int({}): {mine:?} against {python:?}", case["value"]),
         }
     }
-    for value in contract["int_gaps"].as_array().expect("the int gaps") {
-        assert!(
-            matches!(py::int(value), Err(py::Raise::Gap(_))),
-            "int({value})"
-        );
-    }
     for case in contract["float_cases"].as_array().expect("the float cases") {
         match (py::float(&case["value"]), case["python"].as_str()) {
             (Ok(f), Some(python)) => assert_eq!(repr(f), python, "float({})", case["value"]),
             (Err(py::Raise::Caught), None) => {}
             (mine, python) => panic!("float({}): {mine:?} against {python:?}", case["value"]),
         }
-    }
-    for value in contract["float_gaps"].as_array().expect("the float gaps") {
-        assert!(
-            matches!(py::float(value), Err(py::Raise::Gap(_))),
-            "float({value})"
-        );
     }
 }
 

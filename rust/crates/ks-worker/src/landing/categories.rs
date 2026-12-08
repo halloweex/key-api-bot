@@ -284,7 +284,7 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> 
 }
 
 async fn write_live(pool: &PgPool, timeout: Duration, rows: &[CategoryRow]) -> Result<(), Value> {
-    let failed = |error: PgError| k2_live::refusal(k2_live::Reason::Write, error.to_string());
+    let failed = |error: PgError| k2_live::write_failed(&error);
     let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;
     let opened = k2_catalogue::open(&mut tx, timeout, LIVE_TABLE).await?;
     for row in rows {

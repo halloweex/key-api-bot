@@ -14,11 +14,12 @@ tables are compared row for row, with which rows the batch touched, which
 rows the clock calls carried and which retired, and whether each side wrote
 or refused.
 
-Three batches are expected to differ, and are named. `-0` for an id or a
-parent is an integer to Python and a float to serde_json, and a `NaN` in a
-field nothing reads is JSON Python's `json` reads and serde_json does not:
-Python writes each, and the worker refuses it. A refusal, never a different
-row, and it moves no clock, so it retires nothing.
+One batch is expected to differ, and is named: a `NaN` in a field nothing
+reads is JSON Python's `json` reads and serde_json does not. Python writes
+it, and the worker refuses it. A refusal, never a different row, and it
+moves no clock, so it retires nothing. `-0` for an id or a parent is read as
+Python's `json` reads it, the integer 0, since К2 step 5a
+(`Landing::ship_text`).
 
 The shadow table and its grants are made here, by the statements the
 revision that brings the shadow to production will run. Until that revision
@@ -149,9 +150,10 @@ BATCHES: List[Tuple[str, str, str]] = [
             {"id": -2 ** 31, "name": "Min", "parent_id": 2 ** 31 - 1}]), WRITES),
     ("an empty batch writes nothing, the clocks included", "[]", WRITES),
     *[(f"refused: {label}", text, REFUSES) for label, text in REFUSED],
-    # The named differences: a batch Python writes and the worker refuses.
-    ("gap: -0 for an id", _after_valid('{"id": -0, "name": "Zero"}'), GAP),
-    ("gap: -0 for a parent", _after_valid('{"id": 12, "name": "x", "parent_id": -0}'), GAP),
+    # `-0` is Python's 0.
+    ("-0 for an id", _after_valid('{"id": -0, "name": "Zero"}'), WRITES),
+    ("-0 for a parent", _after_valid('{"id": 12, "name": "x", "parent_id": -0}'), WRITES),
+    # The named difference: a batch Python writes and the worker refuses.
     ("gap: NaN where nothing reads it", '[{"id": 13, "name": "x", "extra": NaN}]', GAP),
 ]
 

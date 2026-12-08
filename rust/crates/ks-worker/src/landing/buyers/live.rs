@@ -58,24 +58,26 @@
 //! marker, which the worker cannot reach), `Write` for everything else —
 //! both named, so the night's check counts them:
 //!
-//! - a batch the shadow refuses: one Python's write raises on, or a payload
-//!   this port cannot say ([`super::Reason::is_gap`]: JSON serde_json does
-//!   not read, an integer past u64, a stamp without a zone, a figure in
-//!   other digits);
-//! - a `-0.0` anywhere in it. The journal hands over Python's reading of the
-//!   answers written again (`k2_journal.encode`): Python's `-0` is written
-//!   `0`, so a `-0.0` here is Python's float, which `_refusal` refuses as an
-//!   id and `str()` writes as a contact, where this port reads Python's
-//!   integer `-0`. KeyCRM serves neither;
+//! - a batch the shadow refuses: one Python's write raises on, or JSON
+//!   serde_json does not read;
 //! - a classifier whose tables this build cannot use
 //!   ([`crate::gender::Unported`]): Python decides the verdicts;
 //! - no connection within [`ACQUIRE_TIMEOUT`], the deadline passed, and any
-//!   statement that fails other than with a data error — a lock the
-//!   worker's login gives up after its 5 s included, where Python waits its
-//!   statement's 30. A portion committed before the failure stays
-//!   committed, as Python's would. Python then writes the whole batch again,
-//!   those buyers too: the same rows and verdicts, a later `mirrored_at`,
-//!   and one more mark each.
+//!   statement that fails other than with a data error. A portion committed
+//!   before the failure stays committed, as Python's would. A failure that
+//!   passes — a lock the worker's login gives up after its 5 s included,
+//!   where Python waits its statement's 30 — is written again by the live
+//!   loop (`k2_live::RETRY_BUDGET`); one that does not, or outlasts the
+//!   budget, is Python's: it writes the whole batch again, those buyers
+//!   too, the same rows and verdicts, a later `mirrored_at`, and one more
+//!   mark each.
+//!
+//! A buyer this port cannot say ([`super::Reason::is_gap`]: an integer past
+//! u64 as a contact, a stamp without a zone where the worker knows no zone)
+//! is left out of its portion and named in [`SKIPPED_KEY`], the rest of the
+//! portion written as Python writes it: never the batch refused (step 5a).
+//! A `-0.0` is read as the float Python holds (`k2_journal.encode` writes
+//! Python's `-0` as `0`), as the shadow reads it.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -183,7 +185,7 @@ fn failed(error: PgError) -> Failed {
     if is_data_error(&error) {
         Failed::Data(error)
     } else {
-        Failed::Refused(k2_live::refusal(Reason::Write, error.to_string()))
+        Failed::Refused(k2_live::write_failed(&error))
     }
 }
 
@@ -201,9 +203,6 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> 
         Ok(batch) => batch,
         Err(refusal) => return k2_live::refusal(Reason::Write, refusal.to_string()),
     };
-    if let Some(why) = pythons(payloads, &batch) {
-        return k2_live::refusal(Reason::Write, why);
-    }
     if !batch.unreadable_birthdays.is_empty() {
         let ids: Vec<String> = batch
             .unreadable_birthdays
@@ -222,14 +221,21 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> 
         skipped.push(refusal.id.clone());
     }
     if !batch.portions.iter().flatten().any(|c| c.row().is_some()) {
-        // Every buyer left holds a stamp asyncpg refuses: Python's portions
-        // roll back, and so does each buyer written again.
+        // Every buyer left holds a stamp asyncpg refuses — Python's portions
+        // roll back, and so does each buyer written again — or is one this
+        // port cannot say.
         for carried in batch.portions.iter().flatten() {
-            if let Carried::Unsent(refusal) = carried {
-                tracing::error!(
+            match carried {
+                Carried::Unsent(refusal) if refusal.reason.is_gap() => {
+                    tracing::error!("buyers: {refusal}; not written to Postgres");
+                }
+                Carried::Unsent(refusal) => tracing::error!(
                     "buyers: buyer {} refused by Postgres: DataError",
                     refusal.id
-                );
+                ),
+                Carried::Row(_) => continue,
+            }
+            if let Carried::Unsent(refusal) = carried {
                 skipped.push(refusal.id.clone());
             }
         }
@@ -269,39 +275,6 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> 
 /// `upsert_buyers`' return and what it adds to `skipped_out`.
 fn answer(written: usize, skipped: Vec<Value>) -> Value {
     json!({ ANSWER_KEY: written, SKIPPED_KEY: skipped })
-}
-
-/// Why a batch the shadow plans is still Python's to write: a buyer this
-/// port cannot say, or a `-0.0` (the module's docs). None for the others.
-fn pythons(payloads: &[Value], batch: &Batch) -> Option<String> {
-    let gap = batch
-        .portions
-        .iter()
-        .flatten()
-        .find_map(|carried| match carried {
-            Carried::Unsent(refusal) if refusal.reason.is_gap() => Some(refusal),
-            _ => None,
-        });
-    if let Some(refusal) = gap {
-        return Some(format!("{refusal}: Python writes the batch"));
-    }
-    payloads.iter().any(holds_minus_zero).then(|| {
-        "a buyer payload holds -0.0, Python's float, which this port reads as Python's \
-         integer -0: Python writes the batch"
-            .to_owned()
-    })
-}
-
-/// Whether a JSON value holds a negative zero anywhere.
-fn holds_minus_zero(value: &Value) -> bool {
-    match value {
-        Value::Number(number) => number
-            .as_f64()
-            .is_some_and(|n| n == 0.0 && n.is_sign_negative() && number.is_f64()),
-        Value::Array(items) => items.iter().any(holds_minus_zero),
-        Value::Object(fields) => fields.values().any(holds_minus_zero),
-        _ => false,
-    }
 }
 
 /// The classifier, or the batch refused for Python to decide its verdicts.
@@ -376,8 +349,22 @@ async fn portions(
             ));
         }
         begun += portion.len();
+        // A buyer this port cannot say is left out, and named: Python's
+        // portion writes it.
+        for carried in portion {
+            if let Carried::Unsent(refusal) = carried
+                && refusal.reason.is_gap()
+            {
+                tracing::error!("buyers: {refusal}; not written to Postgres");
+                skipped.push(refusal.id.clone());
+            }
+        }
         let rows: Vec<&BuyerRow> = portion.iter().filter_map(Carried::row).collect();
-        if rows.len() < portion.len() {
+        let fails = portion.iter().any(Carried::fails_the_portion);
+        if rows.is_empty() && !fails {
+            continue;
+        }
+        if fails {
             // Python sends it, asyncpg raises, and the portion rolls back.
             tracing::warn!(
                 "buyers: a portion of {} holds a stamp asyncpg refuses; writing it buyer by buyer",
@@ -405,6 +392,8 @@ async fn portions(
                 ));
             }
             match carried {
+                // Named above.
+                Carried::Unsent(refusal) if refusal.reason.is_gap() => {}
                 Carried::Unsent(refusal) => {
                     // The id only: the value may be somebody's phone.
                     tracing::error!(
@@ -623,39 +612,44 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_with_a_buyer_this_port_cannot_say_is_pythons() {
-        let naive = [
-            json!({ "id": 1 }),
-            json!({ "id": 2, "created_at": "2024-01-05T10:00:00" }),
-        ];
-        let why = pythons(&naive, &plan(&naive).unwrap()).expect("a stamp without a zone");
-        assert!(why.contains("has no zone"), "{why}");
-        let clean = [json!({ "id": 1 }), json!({ "id": 2, "phone": [0] })];
-        assert_eq!(pythons(&clean, &plan(&clean).unwrap()), None);
-        // A stamp asyncpg refuses is Python's skip, written round here.
-        let late = [
-            json!({ "id": 1 }),
-            json!({ "id": 2, "updated_at": "9999-12-31T23:00:00-02:00" }),
-        ];
-        assert_eq!(pythons(&late, &plan(&late).unwrap()), None);
+    fn a_buyer_this_port_cannot_say_is_one_buyer_never_the_batch() {
+        let past: Value = serde_json::from_str("100000000000000000000").unwrap();
+        let payloads = [json!({ "id": 1 }), json!({ "id": 2, "phone": ["p", past] })];
+        let batch = plan(&payloads).unwrap();
+        let carried: Vec<&Carried> = batch.portions.iter().flatten().collect();
+        assert!(carried[0].row().is_some());
+        assert!(matches!(carried[1], Carried::Unsent(r) if r.reason.is_gap()));
+        assert!(
+            !carried[1].fails_the_portion(),
+            "Python's portion writes it"
+        );
+        // A stamp without a zone is read in Python's zone, UTC here.
+        let naive = [json!({ "id": 2, "created_at": "2024-01-05T10:00:00" })];
+        let batch = plan(&naive).unwrap();
+        let row = batch.portions[0][0].row().expect("a naive stamp is read");
+        assert_eq!(
+            row.created_at.map(|at| at.to_rfc3339()).as_deref(),
+            Some("2024-01-05T10:00:00+00:00")
+        );
     }
 
     #[test]
-    fn a_minus_zero_the_journal_leaves_is_pythons_float_and_pythons_to_write() {
+    fn a_minus_zero_the_journal_hands_over_is_pythons_float() {
         let minus_zero: Value = serde_json::from_str("-0.0").unwrap();
-        for payload in [
-            json!({ "id": minus_zero.clone() }),
-            json!({ "id": 1, "manager": { "id": minus_zero.clone() } }),
-            json!({ "id": 1, "phone": ["p", minus_zero.clone()] }),
-            // Beside a stamp asyncpg refuses, where the shadow's reading
-            // names the stamp and Python's refuses the float first.
-            json!({ "id": minus_zero.clone(), "updated_at": "9999-12-31T23:00:00-02:00" }),
-        ] {
-            let payloads = [json!({ "id": 9 }), payload];
-            let batch = plan(&payloads).unwrap();
-            assert!(pythons(&payloads, &batch).is_some(), "{payloads:?}");
-        }
-        assert!(!holds_minus_zero(&json!({ "id": 0, "phone": [0, 0.0] })));
+        // As an id, a float, which `_refusal` refuses: the buyer skipped.
+        let payloads = [json!({ "id": 9 }), json!({ "id": minus_zero.clone() })];
+        assert_eq!(plan(&payloads).unwrap().skipped.len(), 1);
+        // As a phone, its `str()`.
+        let payloads = [json!({ "id": 1, "phone": ["p", minus_zero] })];
+        let batch = plan(&payloads).unwrap();
+        let row = batch.portions[0][0].row().expect("written");
+        assert_eq!(row.phone.as_deref(), Some("p"));
+        assert!(
+            batch.portions[0][0]
+                .row()
+                .is_some_and(|row| row.contacts.iter().any(|c| c.value == "-0.0")),
+            "{row:?}"
+        );
     }
 
     #[test]

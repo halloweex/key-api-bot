@@ -635,6 +635,16 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_target(false)
         .init();
+    // Python's local zone, in which asyncpg sends a stamp without an
+    // offset: the worker's `TZ` is set as web's (docker-compose.yml).
+    let zone = ks_worker::py::process_zone();
+    ks_worker::py::set_local_zone(zone);
+    if zone.is_none() {
+        tracing::warn!(
+            "the local zone (TZ, /etc/localtime) is one this build cannot name: a stamp \
+             without an offset is refused"
+        );
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("ch-sync") => once(&args[1..]).await,

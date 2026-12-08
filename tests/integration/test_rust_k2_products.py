@@ -17,9 +17,10 @@ The price is the point: Python decides whether a float fits by its shortest
 text and sends it by its binary value, so 2.675 is stored as 2.67, and the
 worker must do both.
 
-Three batches are expected to differ, and are named: `-0` as an id or a
-category, an integer to Python and a float to serde_json, and a `NaN` in a
-field nothing reads. Python writes each, and the worker refuses it.
+One batch is expected to differ, and is named: a `NaN` in a field nothing
+reads. Python writes it, and the worker refuses it. `-0` as an id or a
+category is read as Python's `json` reads it, the integer 0, since К2 step
+5a (`Landing::ship_text`).
 
 The shadow table and its grants are made here, by the statements the
 revision that brings the shadow to production will run. Until that revision
@@ -165,8 +166,8 @@ BATCHES: List[Tuple[str, str, str]] = [
             {"id": -2 ** 31, "name": "Min", "category_id": 2 ** 31 - 1}]), WRITES),
     ("an empty batch writes nothing, the clocks included", "[]", WRITES),
     *[(f"refused: {label}", text, REFUSES) for label, text in REFUSED],
-    ("gap: -0 for an id", _after_valid('{"id": -0, "name": "Zero"}'), GAP),
-    ("gap: -0 for a category", _after_valid('{"id": 12, "name": "x", "category_id": -0}'), GAP),
+    ("-0 for an id", _after_valid('{"id": -0, "name": "Zero"}'), WRITES),
+    ("-0 for a category", _after_valid('{"id": 12, "name": "x", "category_id": -0}'), WRITES),
     ("gap: NaN where nothing reads it", '[{"id": 13, "name": "x", "extra": NaN}]', GAP),
 ]
 

@@ -200,6 +200,22 @@ def test_python_and_the_worker_agree_on_the_protocol():
     assert _rust_const("SWITCH_PREFIX") == f'"{job_lease.SWITCH_PREFIX}k2:"'
 
 
+def test_the_workers_retries_end_well_inside_pythons_wait_for_a_claimed_batch():
+    """Kills: a worker that keeps writing a batch again after a failure that
+    passes (step 5a) past the moment Python gives up on its answer and fails
+    the tick — the claimed batch then neither written by Python nor answered."""
+    import ast
+
+    tree = ast.parse((ROOT / "core" / "k2_executor.py").read_text())
+    waits = [node.value for node in tree.body if isinstance(node, ast.Assign)
+             and any(getattr(t, "id", None) == "CLAIM_WAIT_S" for t in node.targets)]
+    assert len(waits) == 1
+    assert float(_rust_const("CLAIM_WAIT_S")) == ast.literal_eval(waits[0])
+    budget = re.fullmatch(r"Duration::from_secs\((\d+)\)", _rust_const("RETRY_BUDGET"))
+    assert budget, _rust_const("RETRY_BUDGET")
+    assert int(budget.group(1)) * 2 <= ast.literal_eval(waits[0])
+
+
 def test_the_wait_is_the_workers_freshness():
     """The module's own WAIT_S, read from its source: the fixture patches the
     attribute for speed."""
