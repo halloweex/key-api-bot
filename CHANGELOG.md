@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.402
+
+- docs: what the stock cost is the admin's only on «Обзор»
+- feat(inventory): «Обзор» draws what the answer carries
+- feat(inventory): «Обзор» hands what the stock cost to the admin role alone
+
+
 ## 3.0.401
 
 - docs: «Сняты с закупки» on «Дозаказ» in CLAUDE.md
