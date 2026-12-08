@@ -2591,10 +2591,21 @@ to a Rust worker on its own, and no job runs in two processes at once.
   savepoint inside a savepoint. Its answer is `UpsertResult` and the
   expenses in their state, read back as the writer's own return
   (`pg_orders_write.result_of_live_answer`); its refused orders are under
-  `refused_orders`, never `refused`, the protocol's word. It leaves to Python
-  a batch holding an order Python refuses (the repairs ledger Python's words
-  for it in `app.order_backfill_misses`), a value Postgres refuses (Python
-  writes it order by order) and a capture that fails. Revision 0042's grants
+  `refused_orders`, never `refused`, the protocol's word. Since К2 step 5
+  an order refused costs that order alone: one Python's parse or judgement
+  refuses is answered `[id, why]` and the rest written, in Python's words
+  (`_row_refusal`, `pg_numeric.refusal`, held by `contract/orders.json`)
+  and, where Python's are CPython's exception text, the worker's own behind
+  the same `unparseable: ` — nothing parses them; the repairs ledger them in
+  `app.order_backfill_misses` behind `Postgres refused: `. An order holding
+  a value the port does not read (`discount_data` with two keys that are one
+  without NUL or a whole number of 2^63 or more), which Python writes, is
+  refused alone, `unparseable by this port: …`, and counted unparseable. A
+  capture of the deleted expenses that fails is rolled back alone, stamped
+  on `capture.app.expense_deletions` in sqlx's words, and the write goes on,
+  as Python's. It leaves to Python a batch whose JSON serde_json does not
+  read, an expense listing under an order id past int4, and a batch Python's
+  write raises on. Revision 0042's grants
   cover it; nothing is added. Orders are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
   The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the

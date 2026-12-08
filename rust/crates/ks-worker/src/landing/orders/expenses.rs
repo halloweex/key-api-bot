@@ -69,6 +69,8 @@ use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 
+#[cfg(test)]
+use super::PyType;
 use super::py::{self, Int, Raise};
 use super::{EXPENSE_COLUMNS, Field, Judged, Reason, int4, text};
 use crate::landing::stocks::{self, Key, Money};
@@ -298,10 +300,10 @@ pub fn deduplicated(
 pub fn amount(value: &Value) -> Result<Money, Judged> {
     let refused = |reason| Judged::Refused(Field::Amount, reason);
     let stored = |value: &Value| match stocks::money(Some(value)) {
-        Ok(Some(Money::NaN)) => Err(refused(Reason::NotFinite)),
+        Ok(Some(Money::NaN)) => Err(refused(Reason::NotFinite(None))),
         Ok(Some(money)) => Ok(money),
         Ok(None) => Err(refused(Reason::Null)),
-        Err(stocks::Reason::TooLarge) => Err(refused(Reason::TooLarge)),
+        Err(stocks::Reason::TooLarge) => Err(refused(Reason::TooLarge(None))),
         Err(_) => Err(refused(Reason::NotANumber)),
     };
     match value {
@@ -312,7 +314,7 @@ pub fn amount(value: &Value) -> Result<Money, Judged> {
         Value::String(text) => match shared::decimal_text(text) {
             DecimalText::Number(_) => stored(value),
             DecimalText::Infinity { .. } | DecimalText::NaN { .. } => {
-                Err(refused(Reason::NotFinite))
+                Err(refused(Reason::NotFinite(None)))
             }
             DecimalText::Invalid => Err(refused(Reason::NotANumber)),
         },
@@ -361,7 +363,7 @@ pub fn judge(expense: &Expense) -> Result<ExpenseRow, Judged> {
     let (created_at, sent_created_at) = instants(&expense.created_at)?;
     let cents = match sent {
         Money::Cents(cents) | Money::PastAsyncpg(cents) => cents,
-        Money::NaN => return Err(Judged::Refused(Field::Amount, Reason::NotFinite)),
+        Money::NaN => return Err(Judged::Refused(Field::Amount, Reason::NotFinite(None))),
     };
     Ok(ExpenseRow {
         id,
@@ -511,10 +513,10 @@ mod tests {
         };
         assert_eq!(refused(json!(true)), Reason::NotANumber);
         assert_eq!(refused(json!([1, 2, 3])), Reason::NotANumber);
-        assert_eq!(refused(json!("nan")), Reason::NotFinite);
+        assert_eq!(refused(json!("nan")), Reason::NotFinite(None));
         assert_eq!(refused(json!("abc")), Reason::NotANumber);
-        assert_eq!(refused(json!(1e10)), Reason::TooLarge);
-        assert_eq!(refused(json!("9999999999.995")), Reason::TooLarge);
+        assert_eq!(refused(json!(1e10)), Reason::TooLarge(None));
+        assert_eq!(refused(json!("9999999999.995")), Reason::TooLarge(None));
         // `Decimal()` reads digits outside ASCII as CPython does.
         assert_eq!(cents(json!("١٢")).as_deref(), Ok("12"));
         // Past asyncpg's places: judged and compared by its cents, never
@@ -542,11 +544,11 @@ mod tests {
         // `-0.0` is Python's float.
         assert_eq!(
             refused(expense(json!(-0.0), json!(1))),
-            (Field::Id, Reason::NotInteger)
+            (Field::Id, Reason::NotInteger(PyType::Float))
         );
         assert_eq!(
             refused(expense(json!(1.5), json!(1))),
-            (Field::Id, Reason::NotInteger)
+            (Field::Id, Reason::NotInteger(PyType::Float))
         );
         // A stamp without an offset: compared as UTC, sent in the local
         // zone, which is UTC here.
@@ -556,7 +558,10 @@ mod tests {
         assert_eq!(row.payment_date, at("2026-02-01T10:00:00+00:00"));
         assert_eq!(row.sent.payment_date, row.payment_date);
         naive.status = json!(5);
-        assert_eq!(refused(naive), (Field::Status, Reason::NotText));
+        assert_eq!(
+            refused(naive),
+            (Field::Status, Reason::NotText(PyType::Int))
+        );
     }
 
     #[test]

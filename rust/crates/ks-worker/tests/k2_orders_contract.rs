@@ -503,13 +503,15 @@ fn every_payload_parses_and_is_judged_as_python_does() {
                 assert_eq!(&header_as_python(&header), row, "{label}: the header");
                 let mine: Vec<Value> = lines.iter().map(line_as_python).collect();
                 assert_eq!(Value::Array(mine), python["lines"], "{label}: the lines");
+                // Python's words, which the live write answers a refused
+                // order in.
                 let refused = match orders::judge(&header) {
                     Ok(_) => None,
-                    Err(orders::Judged::Refused(field, _)) => Some(field.name()),
+                    Err(refused @ orders::Judged::Refused(..)) => Some(refused.text()),
                     Err(gap) => panic!("{label}: an unexpected gap {gap:?}"),
                 };
                 assert_eq!(
-                    refused,
+                    refused.as_deref(),
                     python["refused"].as_str(),
                     "{label}: the header refused"
                 );
@@ -519,8 +521,8 @@ fn every_payload_parses_and_is_judged_as_python_does() {
                         .enumerate()
                         .find_map(|(i, line)| match orders::judge_line(line) {
                             Ok(_) => None,
-                            Err(orders::Judged::Refused(field, _)) => {
-                                Some(json!([i, field.name()]))
+                            Err(refused @ orders::Judged::Refused(..)) => {
+                                Some(json!([i, refused.text()]))
                             }
                             Err(gap) => panic!("{label}: an unexpected gap {gap:?}"),
                         });

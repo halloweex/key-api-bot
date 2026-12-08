@@ -34,9 +34,12 @@ status behind and one order without — the deleted expenses kept and their
 stamp, the tables' watermarks, the owner rows, the derivation's signal and the
 writer's whole answer. Every instant a run stamps is named by its rank: a batch
 the worker writes is one transaction, and one Python writes order by order is
-the same transactions on both sides. The worker writes every batch Python
-writes with no order refused; a batch holding one, a value Postgres refuses, a
-gap and a batch Python's write raises on are Python's.
+the same transactions on both sides. Since К2 step 5 the worker writes every
+batch Python writes, an order Python's parse, judgement or Postgres refuses
+answered refused alone, in Python's words where they are not CPython's; an
+order holding a value the port does not read is refused alone and the rest
+compared with Python's write of the rest. A gap not one order's and a batch
+Python's write raises on are Python's.
 
 Chain 4 is compared whole, through the buyers step itself
 (`SyncService.sync_missing_buyers`, KeyCRM's answers the file's), with every
@@ -1100,24 +1103,49 @@ ORDERS_DATA_ERRORS = {
     "an expense instant past year 9999 is written order by order; one under no order is left",
     "reads as Python: an amount past asyncpg's places costs its order alone",
 }
+# Batches holding a value the port does not read, in one order Python writes:
+# since К2 step 5 the worker writes the rest as Python writes it and refuses
+# that order alone, counted unparseable. (label: {order: the worker's words})
+ORDERS_NARROWED = {
+    "gap: discount_data past 2^63": {
+        73: "unparseable by this port: discount_data: an integral number of 2^63 or more"},
+    "gap: discount_data with two keys that are one, beside an order to write": {
+        84: "unparseable by this port: discount_data: two keys that are one without NUL"},
+}
 ORDER_BATCHES = list(sales.BATCHES)
+# Python words a refusal of its parse, or of an order's expense list, in
+# CPython's exception text, and the worker in words of its own behind the
+# same prefix (`landing/orders/live.rs`): nothing reads past the prefix.
+CPYTHON_WORDED = ("unparseable: ", "unparseable expenses: ")
+
+
+def _worded(refused: List[List[Any]]) -> List[List[Any]]:
+    """Each refusal by id and words, CPython's text and the worker's own
+    behind the same prefix taken as one."""
+    return [[oid, next((p for p in CPYTHON_WORDED if why.startswith(p)), why)]
+            for oid, why in refused]
+
+
+def _compared(result: Dict[str, Any], key: str = "refused") -> Dict[str, Any]:
+    if key not in result:
+        return result
+    return {**result, key: _worded(result[key])}
 
 
 def _the_workers(label: str, expected: str, python: Dict[str, Any]) -> bool:
-    """Whether the worker writes the batch: one Python writes with no order
-    its parse or its judgement refuses. One Postgres refuses is refused by
-    the worker as by Python, order by order."""
-    if "error" in python or expected != sales.WRITES:
+    """Whether the worker writes the batch: one Python writes, an order its
+    parse, its judgement or Postgres refuses refused alone (К2 step 5), and
+    one holding a value the port does not read but in one order."""
+    if "error" in python:
         return False
-    refused = [why for _, why in python["refused"]]
-    return python["failed"] == len(refused) and all(
-        why.startswith("Postgres refused: ") for why in refused)
+    return expected == sales.WRITES or label in ORDERS_NARROWED
 
 
 def test_the_orders_batches_named_here_are_the_harnesses():
     """Kills: a renamed batch, whose expectation would then be the default."""
     labels = {label for label, _, _, _ in ORDER_BATCHES}
     assert ORDERS_DATA_ERRORS <= labels
+    assert set(ORDERS_NARROWED) <= labels
 
 
 @pytest.mark.asyncio
@@ -1128,14 +1156,26 @@ async def test_the_worker_writes_the_orders_live_as_python_writes_them(
     pool, _ = live
     path = tmp_path / "payloads.json"
     path.write_text(text, encoding="utf-8")
+    # A batch the worker narrows is compared with Python's write of the rest:
+    # the order it cannot read is the one difference, answered as refused.
+    narrowed = ORDERS_NARROWED.get(label, {})
+    rest = tmp_path / "rest.json"
+    if narrowed:
+        rest.write_text(json.dumps([p for p in json.loads(text) if p["id"] not in narrowed],
+                                   ensure_ascii=False), encoding="utf-8")
 
     await _seed_orders(pool)
     await _switch(pool, "python", ORDERS)
     before = await _signal(pool)
-    python = await _orders(path, flags)
+    python = await _orders(rest if narrowed else path, flags)
     by_python = await _chain3(pool)
     python_marks = (await _signal(pool) or 0) - (before or 0)
     assert await _last_live(pool) is None, f"{label}: not switched, yet handed over"
+    if narrowed:
+        assert not python["refused"], f"{label}: keep the batch to the one refusal"
+        python = {**python, "failed": python["failed"] + len(narrowed),
+                  "unparseable": python["unparseable"] + len(narrowed),
+                  "refused": [[oid, why] for oid, why in narrowed.items()]}
 
     await _seed_orders(pool)
     await _switch(pool, "rust", ORDERS)
@@ -1145,7 +1185,7 @@ async def test_the_worker_writes_the_orders_live_as_python_writes_them(
     rust_marks = (await _signal(pool) or 0) - (before or 0)
     entry = await _last_live(pool)
 
-    assert _answered(handed) == _answered(python), (
+    assert _compared(_answered(handed)) == _compared(_answered(python)), (
         f"{label}: the writer answered otherwise through the worker")
     for part, theirs in by_python.items():
         assert by_rust[part] == theirs, f"{label}: {part} differ"
@@ -1155,14 +1195,16 @@ async def test_the_worker_writes_the_orders_live_as_python_writes_them(
         return
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
     if _the_workers(label, expected, python):
-        assert entry["answer"] == _as_the_worker_answers(python), entry
+        answered = _as_the_worker_answers(python)
+        assert _compared(entry["answer"], "refused_orders") == _compared(
+            answered, "refused_orders"), entry
         if label in ORDERS_DATA_ERRORS:
             assert python["refused"], f"{label}: Postgres refused no order"
         else:
             assert by_rust["instants"] <= 1, "a batch is one transaction"
     else:
-        # Python refuses an order of it, Python's write raises on it, or a
-        # named gap: the worker wrote nothing, Python had it.
+        # Python's write raises on it, or a gap not one order's: the worker
+        # wrote nothing, Python had it.
         assert entry["answer"]["reason"] == "write", entry
 
 
@@ -1256,15 +1298,18 @@ async def test_an_orders_batch_older_than_the_wait_is_never_the_workers(live):
 
 
 @pytest.mark.asyncio
-async def test_a_batch_holding_an_order_python_refuses_is_pythons_in_its_own_words(live):
-    """The step's ledger of refusals, which the repairs write into
-    `app.order_backfill_misses`, holds Python's words on both sides. Kills: a
-    worker that writes round a refused order and words the refusal itself."""
+async def test_an_order_python_refuses_costs_that_order_alone_in_pythons_words(live):
+    """The worker writes the rest of the batch and answers the order Python
+    refuses in Python's words: the step's ledger of refusals, which the
+    repairs write into `app.order_backfill_misses`, is the same whoever
+    wrote. Kills: a worker that leaves the batch to Python, or words a
+    refusal Python words otherwise."""
     pool, _ = live
     from core.store import AnalyticsStore
     from core.sync_service import SyncService
 
-    batch = [sales._order(70), sales._order(71, source_id=None)]
+    batch = [sales._order(70), sales._order(71, source_id=None),
+             sales._order(72, grand_total=1e10)]
     runs = []
     for switch in ("python", "rust"):
         await _seed_orders(pool)
@@ -1275,11 +1320,54 @@ async def test_a_batch_holding_an_order_python_refuses_is_pythons_in_its_own_wor
         runs.append((counted, changed, service._last_refused, service._last_refused_ids,
                      service._last_unparseable, await _chain3(pool)))
     assert runs[1] == runs[0]
-    assert runs[1][3] == ((71, "source_id is NULL"),)
+    assert runs[1][1] == [70]
+    assert runs[1][3] == (
+        (71, "source_id is NULL"),
+        (72, "grand_total=10000000000.0 does not fit NUMERIC(12,2): it must round to under "
+             "10^10"))
     entry = await _last_live(pool)
-    assert entry is not None and entry["answer"]["reason"] == "write", entry
-    assert entry["answer"]["refused"].startswith(
-        "the batch holds 1 order(s) Python refuses (ids 71)"), entry
+    assert entry is not None and "refused" not in entry["answer"], entry
+    assert entry["answer"]["refused_orders"] == [[oid, why] for oid, why in runs[1][3]]
+
+
+@pytest.mark.asyncio
+async def test_a_capture_that_fails_is_stamped_and_the_write_carries_on(live):
+    """Postgres refuses the kept deletions on both sides: the expenses are
+    deleted and every row written, nothing kept, and the capture's row
+    stamped failed, in each side's own words, inside the write's transaction.
+    Kills: a worker that refuses the batch over its capture, or leaves the
+    failure unstamped."""
+    pool, _ = live
+    batch = [sales._order(1, expenses=[sales.STORED_9001]), sales._order(2, expenses=[])]
+
+    async def refusing(pool) -> None:
+        await _refuse(pool, DELETIONS, "P0001")
+
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed_orders(pool)
+        await refusing(pool)
+        try:
+            await _switch(pool, switch, ORDERS)
+            from core.sync_service import land_orders
+
+            result = await land_orders(batch)
+            runs.append((result, await _chain3(pool)))
+        finally:
+            await _forget_refusals(pool)
+    (python, by_python), (handed, by_rust) = runs
+    assert handed == python
+    assert python[0].expenses_deleted == 3
+    assert by_rust["kept"] == by_python["kept"] == []
+    failed = {table: (*state[:3], state[3] is not None, state[4])
+              for table, state in by_rust["states"].items()}
+    assert failed[DELETIONS_ROW][1:] == (None, 1, True, None), by_rust["states"]
+    assert failed == {table: (*state[:3], state[3] is not None, state[4])
+                      for table, state in by_python["states"].items()}
+    for part in ("headers", "lines", "expenses", "stamped", "versions", "owners", "instants"):
+        assert by_rust[part] == by_python[part], part
+    entry = await _last_live(pool)
+    assert entry is not None and "refused" not in entry["answer"], entry
 
 
 @pytest.mark.asyncio
@@ -1481,7 +1569,7 @@ async def _refuse(pool, table: str, sqlstate: str, buyer: Optional[int] = None) 
 
 async def _forget_refusals(pool) -> None:
     async with pool.acquire() as conn:
-        for table in (VERDICTS, customers.LIVE):
+        for table in (VERDICTS, customers.LIVE, DELETIONS):
             await conn.execute(f"DROP TRIGGER IF EXISTS k2_live_test_refuses ON {table}")
         await conn.execute(f"DROP FUNCTION IF EXISTS {REFUSING}()")
 
