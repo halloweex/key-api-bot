@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.399
+
+- feat(inventory): a product's mark carries the product's name
+- feat(inventory): the goods no longer bought — revision 0045 and /api/assortment/stops
+
+
 ## 3.0.398
 
 - fix(inventory): the core's chip without «profit» in its name
