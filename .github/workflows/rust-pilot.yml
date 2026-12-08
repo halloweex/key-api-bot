@@ -443,8 +443,10 @@ jobs:
   # writer handing its batch to `ks-worker k2-live`. test_rust_gender.py holds
   # the gender classifier's Rust copy to core/gender.py over a seeded draw of
   # names (`ks-worker gender`), and runs the read-only `ks-worker
-  # gender-check` against seeded verdicts as the worker's login. A skip fails
-  # the job.
+  # gender-check` against seeded verdicts as the worker's login.
+  # test_rust_k3_utm.py holds К3's UTM parse (`ks-worker utm`) to
+  # core/utm_classify.py over a seeded draw of comments; it needs no
+  # database. A skip fails the job.
   k2:
     name: K2, Python against Rust, the landing tables
     runs-on: ubuntu-latest
@@ -519,6 +521,8 @@ jobs:
             tests/integration/test_rust_k2_shadow.py \
             tests/integration/test_rust_k2_live.py \
             tests/integration/test_rust_gender.py \
+            tests/integration/test_rust_k3_utm.py \
+            tests/unit/test_rust_k3_utm_contract.py \
             tests/unit/test_rust_k2_buyers_contract.py \
             tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py \
             tests/unit/test_rust_k2_categories_contract.py \

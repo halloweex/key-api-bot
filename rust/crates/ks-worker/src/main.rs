@@ -14,8 +14,16 @@
 //! ks-worker k2-replay [--max N]
 //! ks-worker gender --names FILE
 //! ks-worker gender-check
+//! ks-worker utm --comments FILE
 //! ks-worker run
 //! ```
+//!
+//! `utm` parses the order comments in FILE, a JSON list of texts and nulls,
+//! as `core.utm_classify` does (`ks_worker::utm`, К3), and prints a list of
+//! `[pairs, row]` in their order: what `parse_utm_from_comment` returns, as
+//! `[key, value]` pairs in its order, and the row `utm_columns` writes. The
+//! CI comparison with Python's copy runs it. Nothing reaches Postgres. Exit 2
+//! on a file that cannot be read or is not such a list.
 //!
 //! `gender` decides the names in FILE, a JSON list of texts and nulls, as
 //! `core.gender.classify` does (`ks_worker::gender`), and prints a list of
@@ -101,6 +109,7 @@ use ks_worker::gender::{self, Classifier};
 use ks_worker::k2_live;
 use ks_worker::k2_replay;
 use ks_worker::landing::Landing;
+use ks_worker::utm;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -118,6 +127,7 @@ const USAGE: &str = "usage:
   ks-worker k2-live
   ks-worker gender --names FILE
   ks-worker gender-check
+  ks-worker utm --comments FILE
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -428,6 +438,45 @@ fn dump(dir: &std::path::Path, recorder: &Recorder, alerts: &MemorySink) -> std:
     std::fs::write(dir.join("findings.jsonl"), findings)
 }
 
+/// `utm --comments FILE`: each comment in FILE parsed, `[pairs, row]` on
+/// stdout as one JSON list in the comments' order.
+fn utm_comments(args: &[String]) -> ExitCode {
+    let [flag, path] = args else {
+        eprintln!("utm needs --comments FILE\n{USAGE}");
+        return ExitCode::from(2);
+    };
+    if flag != "--comments" {
+        eprintln!("utm needs --comments FILE\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let comments: Vec<Value> = match std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+    {
+        Ok(comments) => comments,
+        Err(error) => {
+            eprintln!("--comments {path}: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(at) = comments
+        .iter()
+        .position(|c| !(c.is_string() || c.is_null()))
+    {
+        eprintln!("--comments {path}: entry {at} is neither a text nor null");
+        return ExitCode::from(2);
+    }
+    let parsed: Vec<Value> = comments
+        .iter()
+        .map(|comment| {
+            let pairs = utm::parse(comment.as_str().unwrap_or(""));
+            json!([pairs, utm::columns(comment.as_str())])
+        })
+        .collect();
+    println!("{}", Value::Array(parsed));
+    ExitCode::SUCCESS
+}
+
 /// `gender --names FILE`: each name in FILE decided, the verdicts on stdout
 /// as one JSON list in the names' order.
 fn gender_names(args: &[String]) -> ExitCode {
@@ -652,6 +701,7 @@ async fn main() -> ExitCode {
         Some("k2-live") => k2_live_alone().await,
         Some("gender") => gender_names(&args[1..]),
         Some("gender-check") => gender_check(&args[1..]).await,
+        Some("utm") => utm_comments(&args[1..]),
         Some("run") => run().await,
         Some(command) => match Landing::from_command(command) {
             Some(landing) => landing_once(landing, &args[1..]).await,
