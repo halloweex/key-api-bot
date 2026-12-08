@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.403
+
+- feat(finance): keep the bank statement KeyCRM holds (revision 0046)
+
+
 ## 3.0.402
 
 - docs: what the stock cost is the admin's only on «Обзор»
