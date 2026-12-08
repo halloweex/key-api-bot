@@ -35,6 +35,13 @@ fails it today. A batch the worker refuses — a payload its port
 does not read — is written by Python too. After a take-back Python stops
 asking for `DOWN_S` and writes switched landings itself.
 
+Since step 5a the worker refuses no batch for a reason that passes: while
+the database is at a revision other than its build's it claims nothing, so
+each batch is taken back here after `WAIT_S`; and a write that fails on the
+connection, the pool, a conflict or a lock is written again by the worker
+for up to `k2_live::RETRY_BUDGET` after its claim, well inside
+`CLAIM_WAIT_S` (`tests/unit/test_k2_executor.py` holds the two together).
+
 Every fallback is said in the log at ERROR and counted on the state row
 `rust_k2.live` (`failures_since_ok`, `last_error`), which a write by the worker
 resets; the nightly check (`core.rust_k2_shadow`) names them from the journal.

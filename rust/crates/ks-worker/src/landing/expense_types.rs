@@ -39,19 +39,18 @@
 //! - a batch that names one id twice keeps the later payload: `executemany`
 //!   runs the upsert row by row, and so does this.
 //!
-//! TWO REFUSALS PYTHON DOES NOT MAKE
+//! `str.title()` is CPython's, text outside ASCII included
+//! ([`crate::py::title`]): it titlecases through Unicode's Cased and
+//! Case_Ignorable properties and its full titlecase and lowercase mappings
+//! (final sigma, digraphs, ligatures), which Rust's standard library does
+//! not carry, so the port reads CPython's own (`contract/py.json`). Until
+//! step 5a such a name was refused.
 //!
-//! Both are loud, neither writes a different row, and the harness pins both.
+//! ONE REFUSAL PYTHON DOES NOT MAKE
 //!
-//! 1. `str.title()` of text that is not ASCII. CPython titlecases through
-//!    Unicode's Cased and Case_Ignorable properties and its full titlecase
-//!    and lowercase mappings (final sigma, digraphs, ligatures), which Rust's
-//!    standard library does not carry. The text it applies to is a system
-//!    type's alias or key, which KeyCRM spells in ASCII. A custom type's name
-//!    is stored as typed, Cyrillic included, and never titlecased.
-//! 2. What Python's `json` accepts and JSON does not: `NaN` and `Infinity`,
-//!    and nesting deeper than serde_json's limit of 128. KeyCRM answers in
-//!    JSON.
+//! What Python's `json` accepts and JSON does not: `NaN` and `Infinity`, and
+//! nesting deeper than serde_json's limit of 128. KeyCRM answers in JSON.
+//! Loud, never a different row, and the harness pins it.
 
 use std::fmt;
 use std::sync::LazyLock;
@@ -109,9 +108,6 @@ pub enum Reason {
     NotInteger,
     /// Outside int4, after `int()`.
     OutOfRange,
-    /// The name needs `str.title()` of text that is not ASCII, which this
-    /// port does not reproduce (the module's docs).
-    TitleNotPorted,
 }
 
 /// A batch this port does not write, and the payload that stopped it.
@@ -139,9 +135,6 @@ impl fmt::Display for Refusal {
             Reason::Null => "is absent or null",
             Reason::NotInteger => "is neither a number nor a boolean",
             Reason::OutOfRange => "is outside int4",
-            Reason::TitleNotPorted => {
-                "needs str.title() of text that is not ASCII, which the Rust port refuses"
-            }
         };
         write!(f, "expense-type payload {}: {field} {reason}", self.index)
     }
@@ -192,7 +185,7 @@ pub fn parse(index: usize, payload: &Value) -> Result<Parsed, Refusal> {
         } else {
             name.replace(LOCALISATION_PREFIX, "").replace('_', " ")
         };
-        title(&text).ok_or(refuse(Field::Name, Reason::TitleNotPorted))?
+        title(&text)
     } else {
         name
     };
@@ -245,30 +238,12 @@ pub fn rows(payloads: &[Value]) -> Result<Vec<ExpenseTypeRow>, Refusal> {
         .collect()
 }
 
-/// `str.title()` of ASCII text, and `None` for any other.
-///
-/// CPython's `do_title`: a character is titlecased when the one before it
-/// was not cased, and lowercased when it was. Over ASCII the cased
-/// characters are the letters, and a letter's titlecase is its capital, so
-/// `o'neil 2nd` becomes `O'Neil 2Nd`, as it does in Python.
-pub fn title(text: &str) -> Option<String> {
-    if !text.is_ascii() {
-        return None;
-    }
-    let mut previous_is_cased = false;
-    Some(
-        text.chars()
-            .map(|c| {
-                let mapped = if previous_is_cased {
-                    c.to_ascii_lowercase()
-                } else {
-                    c.to_ascii_uppercase()
-                };
-                previous_is_cased = c.is_ascii_alphabetic();
-                mapped
-            })
-            .collect(),
-    )
+/// `str.title()`: CPython's `do_title` ([`crate::py::title`]). A character
+/// is titlecased when the one before it was not cased, and lowercased when
+/// it was, so `o'neil 2nd` becomes `O'Neil 2Nd` and `ΣΑΣ σας` `Σας Σας`, as
+/// they do in Python.
+pub fn title(text: &str) -> String {
+    crate::py::title(text)
 }
 
 /// `upsert_expense_types`' statement, for `table`: Python's text, with the
@@ -343,9 +318,7 @@ async fn write_live(
     timeout: Duration,
     rows: &[ExpenseTypeRow],
 ) -> Result<(), Value> {
-    let failed = |error: ks_core::pg::PgError| {
-        crate::k2_live::refusal(crate::k2_live::Reason::Write, error.to_string())
-    };
+    let failed = |error: ks_core::pg::PgError| crate::k2_live::write_failed(&error);
     let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;
     crate::k2_live::owned(&mut tx, timeout, &OWNED).await?;
     for row in rows {

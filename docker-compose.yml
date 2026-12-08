@@ -649,6 +649,10 @@ services:
       # does (revision 0044), by web's switch from the same .env: unset, or
       # anything but off/0/false, is on.
       KS_ANALYTICS_CAPTURES: ${KS_ANALYTICS_CAPTURES:-}
+      # web's zone: asyncpg sends a stamp without an offset in Python's local
+      # zone, and the worker reads one in its own (`ks_worker::py`, К2 step
+      # 5a). tests/unit/test_rust_worker_connections.py holds the two equal.
+      TZ: Europe/Kyiv
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

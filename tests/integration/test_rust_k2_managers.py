@@ -20,11 +20,11 @@ manager neither table holds is seeded from `RETAIL_MANAGER_IDS`. Both tables
 start with such managers, and with one that has no classification at all,
 which any batch that writes gives a baseline.
 
-Three payloads are expected to differ, and are named. `NaN` and a lone
+Two payloads are expected to differ, and are named. `NaN` and a lone
 surrogate are JSON that Python's `json` reads and serde_json does not:
-Python skips the row, and the worker refuses the file. `-0` is an integer to
-Python and a float to serde_json: Python stores id 0, and the worker skips
-the row. Either way the worker writes less, never a different row.
+Python skips the row, and the worker refuses the file. The worker writes
+less, never a different row. `-0` is read as Python reads it, the integer 0,
+since К2 step 5a: both store id 0.
 
 The shadow tables and their grants are made here, by the statements the
 revision that brings them to production will run. Until that revision
@@ -381,22 +381,21 @@ async def test_a_persons_classification_outlives_every_sync(stores, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_minus_zero_is_an_integer_to_python_and_a_float_to_the_worker(stores, tmp_path):
-    """The module's docs name it: Python stores a manager with id 0, and the
-    worker skips that row and writes the rest."""
+async def test_minus_zero_is_the_integer_0_to_python_and_to_the_worker(stores, tmp_path):
+    """Python stores a manager with id 0, and so does the worker: it reads
+    `-0` as Python's `json` reads it (К2 step 5a)."""
     pool = stores
     await _seed(pool)
     path = tmp_path / "payloads.json"
     path.write_text(_after_valid('{"id": -0, "name": "Zero"}'), encoding="utf-8")
     assert await _python(path) == {"written": 2}
     rust, code, stderr = _rust(path)
-    assert (rust, code) == ({ANSWER: 1}, 0), stderr[-2000:]
+    assert (rust, code) == ({ANSWER: 2}, 0), stderr[-2000:]
     live, shadow = await _managers(pool, LIVE), await _managers(pool, SHADOW)
     assert 0 in [row[0] for row in live]
-    assert shadow == [row for row in live if row[0] != 0]
-    live_intervals = await _intervals(pool, LIVE_CLASSIFICATIONS)
-    assert await _intervals(pool, SHADOW_CLASSIFICATIONS) == [
-        row for row in live_intervals if row[0] != 0]
+    assert shadow == live
+    assert await _intervals(pool, SHADOW_CLASSIFICATIONS) == await _intervals(
+        pool, LIVE_CLASSIFICATIONS)
 
 
 @pytest.mark.asyncio

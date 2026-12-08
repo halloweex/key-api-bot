@@ -19,7 +19,7 @@ use std::str::FromStr;
 use ks_worker::landing::offers;
 use ks_worker::landing::stocks::{
     self, LIVE_MOVEMENTS, LIVE_SEQUENCE, LIVE_TABLE, MONEY, MOVEMENT_COLUMNS, MOVEMENT_IN,
-    MOVEMENT_INITIAL, MOVEMENT_OUT, MOVEMENT_RESERVE, MOVEMENT_SOURCE, NOW_SQL, Reason,
+    MOVEMENT_INITIAL, MOVEMENT_OUT, MOVEMENT_RESERVE, MOVEMENT_SOURCE, Money, NOW_SQL, Reason,
     STOCK_COLUMNS,
 };
 use rust_decimal::Decimal;
@@ -53,10 +53,24 @@ fn int4(value: &Value) -> i32 {
     i32::try_from(value.as_i64().expect("an integer in the contract")).expect("an int4")
 }
 
-fn cents(value: &Value) -> Option<Decimal> {
-    value
-        .as_str()
-        .map(|cents| Decimal::from_str(cents).expect("a decimal in the contract"))
+/// What Postgres stores from what asyncpg is handed: the cents, or NaN.
+fn money(value: &Value) -> Option<Money> {
+    let text = value.as_str()?;
+    if text == "NaN" {
+        return Some(Money::NaN);
+    }
+    Some(Money::Cents(
+        Decimal::from_str(text).expect("a decimal in the contract"),
+    ))
+}
+
+/// A column past asyncpg's places, by the cents of its exact number: never
+/// sent, which the contract says of the row (`past_asyncpg`).
+fn unsent(money: Option<Money>) -> Option<Money> {
+    match money {
+        Some(Money::PastAsyncpg(cents)) => Some(Money::Cents(cents)),
+        other => other,
+    }
 }
 
 #[test]
@@ -128,11 +142,11 @@ fn every_payload_is_sent_or_refused_as_python_does() {
         let label = text(&case["label"]);
         let python = &case["python"];
         let judged = stocks::bind(0, &case["payload"]);
-        if case["gap"] == json!(true) {
-            let refusal = judged.expect_err(label);
-            assert_eq!(refusal.reason, Reason::NotPorted, "{label}: {refusal}");
-            continue;
-        }
+        assert_eq!(
+            case["gap"],
+            json!(false),
+            "{label}: no gap is left (К2 step 5a)"
+        );
         match (judged, python["refused"].as_str()) {
             (Ok(row), None) => {
                 let sent = &python["sent"];
@@ -140,19 +154,22 @@ fn every_payload_is_sent_or_refused_as_python_does() {
                 assert_eq!(row.quantity, int4(&sent["quantity"]), "{label}: quantity");
                 assert_eq!(row.reserve, int4(&sent["reserve"]), "{label}: reserve");
                 assert_eq!(row.sku.as_deref(), sent["sku"].as_str(), "{label}: sku");
-                assert_eq!(row.price, cents(&sent["price"]), "{label}: price");
+                assert_eq!(unsent(row.price), money(&sent["price"]), "{label}: price");
                 assert_eq!(
-                    row.purchased_price,
-                    cents(&sent["purchased_price"]),
+                    unsent(row.purchased_price),
+                    money(&sent["purchased_price"]),
                     "{label}: purchased_price"
+                );
+                let past = [row.price, row.purchased_price]
+                    .iter()
+                    .any(|money| matches!(money, Some(Money::PastAsyncpg(_))));
+                assert_eq!(
+                    json!(past),
+                    python["past_asyncpg"],
+                    "{label}: past asyncpg's places"
                 );
             }
             (Err(refusal), Some(column)) => {
-                assert_ne!(
-                    refusal.reason,
-                    Reason::NotPorted,
-                    "{label}: Python judges it"
-                );
                 assert_eq!(
                     refusal.field.name(),
                     column,
@@ -212,7 +229,7 @@ fn every_plan_is_pythons() {
             .map(|row| (int4(&row[0]), row[1].as_i64().map(|_| int4(&row[1]))))
             .collect();
         let batch = case["batch"].as_array().expect("a batch");
-        let (rows, _skipped) = stocks::rows(batch).expect(label);
+        let (rows, _skipped) = stocks::rows(batch);
         let python = &case["python"];
         match (
             stocks::plan(&rows, &current, &products),

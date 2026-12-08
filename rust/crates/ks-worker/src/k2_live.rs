@@ -20,18 +20,37 @@
 //!
 //! The worker writes only what it can write as Python would, and says
 //! [`REFUSED`] — before writing anything, or after rolling back what it began
-//! — with a [`Reason`] otherwise: the switch does not say `rust`, the
-//! database is not at the revision this build was proven against, a payload
-//! is missing, the batch names no landing this build writes live, or the
-//! write failed.
+//! — with a [`Reason`] otherwise: the switch does not say `rust`, a payload
+//! is missing, the batch names no landing this build writes live, the chain's
+//! owner rows do not stand, or the write failed for good.
 //! Python writes those batches itself. A write of several transactions —
 //! chain 4's portions — may have committed some before it refuses, as
 //! Python's own would have; Python's write of the batch writes them again,
 //! the same rows.
+//!
+//! WHAT IS NEVER A REFUSAL (К2 step 5a)
+//!
+//! Step 5b takes Python's write of a refused batch away, so nothing passing
+//! may cost one:
+//!
+//! - **A database at another revision is waited out.** While
+//!   `meta.alembic_version` is not the revision this build was proven
+//!   against, no live batch is claimed ([`revision_matches`]), and the wait
+//!   is said at WARN once a minute at most. Python takes an unclaimed batch
+//!   back after its `WAIT_S`, as it always has.
+//! - **A failure that passes is written again.** A write that fails on the
+//!   connection, the pool, a serialization failure or a deadlock, a lock or
+//!   a statement given up, or a server shutting down ([`transient`]) is
+//!   rolled back and the batch written again from the start, after
+//!   [`BACKOFF`], for as long as [`RETRY_BUDGET`] allows: each retry said at
+//!   WARN. So is a read of the batch after its claim, and the stamp of its
+//!   answer. Every К2 write takes a batch already written as written: a
+//!   retry after a portion committed writes the same rows. Only a failure
+//!   that does not pass, or one that outlasts the budget, is a refusal.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ks_core::pg::within;
+use ks_core::pg::{PgError, within};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
@@ -48,6 +67,35 @@ pub const SWITCH_PREFIX: &str = "executor:k2:";
 /// Python's `core.k2_executor.REFUSED`: the key of an answer Python writes
 /// the batch after.
 pub const REFUSED: &str = "refused";
+/// Python's `core.k2_executor.CLAIM_WAIT_S`: how long Python waits for the
+/// answer to a batch the worker claimed, after its own `WAIT_S`.
+pub const CLAIM_WAIT_S: f64 = 120.0;
+/// How long after its claim a batch is still written again after a failure
+/// that passes: well inside [`CLAIM_WAIT_S`], so the last attempt has the
+/// rest of Python's wait to finish in.
+pub const RETRY_BUDGET: Duration = Duration::from_secs(45);
+/// The wait before each retry, the last one repeated.
+pub const BACKOFF: [Duration; 6] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+/// How often a revision the worker waits out is said.
+pub const REVISION_WARN_EVERY: Duration = Duration::from_secs(60);
+/// The key a write refusal carries while its cause may pass: the live loop
+/// writes the batch again, and takes the key out of any answer it stamps.
+const TRANSIENT: &str = "transient";
+/// SQLSTATEs of a failure another session or the server's state caused, not
+/// the batch: a serialization failure, a deadlock, a lock not available, a
+/// statement cancelled (the login's own timeouts), the server shutting down
+/// or not yet accepting, too many connections. Class 08, the connection, is
+/// matched by its prefix.
+pub const TRANSIENT_SQLSTATES: [&str; 8] = [
+    "40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03", "53300",
+];
 
 const CLAIM_SQL: &str = "UPDATE meta.k2_journal SET claimed_at = now() WHERE id = ( \
      SELECT id FROM meta.k2_journal WHERE live AND replayed_at IS NULL \
@@ -80,13 +128,12 @@ pub fn switch_key(command: &str) -> String {
     format!("{SWITCH_PREFIX}{command}")
 }
 
-/// Why a batch is Python's to write.
+/// Why a batch is Python's to write. A database at another revision is not
+/// one any more: the worker does not claim while it lasts (step 5a).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// The landing's switch does not say `rust`.
     Switch,
-    /// The database is not at the revision this build was proven against.
-    Revision,
     /// A payload the batch names is not in `meta.k2_payloads`.
     Payloads,
     /// The batch names no landing this build writes live: since chain 4's
@@ -96,10 +143,10 @@ pub enum Reason {
     /// write claims them, and writes the chain's marker file, which the
     /// worker cannot reach.
     Owner,
-    /// A payload this port does not read, or a write that failed, its
-    /// transaction rolled back. Chain 4's also names a write that could not
-    /// be done as Python's: no connection in time, its deadline passed, or a
-    /// gender classifier whose tables this build cannot use.
+    /// A batch Python's write raises on too, or a write that failed for good
+    /// or past [`RETRY_BUDGET`], its transaction rolled back. Chain 4's also
+    /// names a write that could not be done as Python's: a gender classifier
+    /// whose tables this build cannot use.
     Write,
 }
 
@@ -107,7 +154,6 @@ impl Reason {
     pub fn key(self) -> &'static str {
         match self {
             Reason::Switch => "switch",
-            Reason::Revision => "revision",
             Reason::Payloads => "payloads",
             Reason::Unported => "unported",
             Reason::Owner => "owner",
@@ -119,6 +165,55 @@ impl Reason {
 /// An answer Python writes the batch after.
 pub fn refusal(reason: Reason, why: impl Into<String>) -> Value {
     json!({ REFUSED: why.into(), "reason": reason.key() })
+}
+
+/// A SQLSTATE of class 22, a value one row carries: Python's writers retry
+/// row by row, or order by order, on it (`asyncpg.DataError`), and so do
+/// theirs here.
+pub fn is_data_error(error: &PgError) -> bool {
+    match error {
+        PgError::Sql(sqlx::Error::Database(database)) => {
+            database.code().is_some_and(|code| code.starts_with("22"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a failure may pass: no answer in time, the connection or the
+/// pool, or a SQLSTATE in [`TRANSIENT_SQLSTATES`] or class 08. Never a value
+/// of the batch, a statement this port sends wrong, or a missing grant.
+pub fn transient(error: &PgError) -> bool {
+    match error {
+        PgError::Timeout(_) => true,
+        PgError::Config(_) => false,
+        PgError::Sql(error) => transient_sql(error),
+    }
+}
+
+/// [`transient`] for an error sqlx raised.
+pub fn transient_sql(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(database) => database.code().is_some_and(|code| {
+            code.starts_with("08") || TRANSIENT_SQLSTATES.contains(&code.as_ref())
+        }),
+        _ => false,
+    }
+}
+
+/// A write that failed, as an answer: a refusal, which the live loop writes
+/// again while its cause may pass ([`transient`]).
+pub fn write_failed(error: &PgError) -> Value {
+    let mut answer = refusal(Reason::Write, error.to_string());
+    if transient(error) {
+        answer[TRANSIENT] = Value::Bool(true);
+    }
+    answer
+}
+
+/// Whether an answer is a refusal the live loop writes again.
+pub fn is_transient(answer: &Value) -> bool {
+    answer.get(TRANSIENT).and_then(Value::as_bool) == Some(true)
 }
 
 const OWNED_SQL: &str = "SELECT count(*) FROM meta.chain_watermarks WHERE key = ANY($1)";
@@ -144,7 +239,7 @@ pub async fn owned(
             .fetch_one(&mut *conn),
     )
     .await
-    .map_err(|error| refusal(Reason::Write, error.to_string()))?;
+    .map_err(|error| write_failed(&error))?;
     if usize::try_from(found).ok() == Some(keys.len()) {
         Ok(())
     } else {
@@ -225,6 +320,62 @@ pub fn required_revision() -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Why no live batch may be claimed now, or None: the database is at the
+/// revision this build was proven against.
+pub async fn revision_differs(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+    let revision: Option<String> = sqlx::query_scalar(REVISION_SQL)
+        .fetch_optional(pool)
+        .await?;
+    let built_for = required_revision();
+    if revision.is_some() && revision == built_for {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "the database is at {}, this worker was built for {}",
+        revision.as_deref().unwrap_or("no revision"),
+        built_for.as_deref().unwrap_or("no revision")
+    )))
+}
+
+/// The wait before retry `attempt` (from 0), or None when it would end past
+/// `deadline`.
+pub fn next_wait(deadline: Instant, attempt: usize) -> Option<Duration> {
+    let wait = BACKOFF[attempt.min(BACKOFF.len() - 1)];
+    (Instant::now() + wait < deadline).then_some(wait)
+}
+
+/// `call` until it succeeds, fails for good, or the next wait would end past
+/// `deadline`; each retry said at WARN.
+async fn retried<T, F, Fut>(
+    deadline: Instant,
+    id: i64,
+    what: &str,
+    mut call: F,
+) -> Result<T, sqlx::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, sqlx::Error>>,
+{
+    let mut attempt = 0;
+    loop {
+        match call().await {
+            Err(error) if transient_sql(&error) => {
+                let Some(wait) = next_wait(deadline, attempt) else {
+                    return Err(error);
+                };
+                tracing::warn!(
+                    "К2 live: batch {id}: {what} failed ({error}); again in {:.2} s (retry {})",
+                    wait.as_secs_f64(),
+                    attempt + 1
+                );
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Claim the oldest fresh live batch, write it and stamp its answer: its id
 /// and answer, or None when no live batch waits.
 pub async fn take_one(
@@ -238,19 +389,69 @@ pub async fn take_one(
     else {
         return Ok(None);
     };
+    let claimed = Instant::now();
     let id: i64 = row.try_get("id")?;
     let command: String = row.try_get("landing")?;
     let force_update: bool = row.try_get("force_update")?;
     let skip_products: bool = row.try_get("skip_products")?;
-    let answer = answer(pool, timeout, id, &command, force_update, skip_products).await?;
-    sqlx::query(STAMP_SQL)
-        .bind(id)
-        .bind(answer.to_string())
-        .execute(pool)
-        .await?;
+    let answer = answer(
+        pool,
+        timeout,
+        id,
+        &command,
+        force_update,
+        skip_products,
+        claimed,
+    )
+    .await;
+    // Python waits its whole `CLAIM_WAIT_S` for this stamp.
+    let patience = claimed + Duration::from_secs_f64(CLAIM_WAIT_S);
+    retried(patience, id, "the stamp of its answer", || {
+        sqlx::query(STAMP_SQL)
+            .bind(id)
+            .bind(answer.to_string())
+            .execute(pool)
+    })
+    .await?;
     Ok(Some((id, answer)))
 }
 
+/// What the batch's row says before the write: its payloads' texts, or the
+/// answer that stands for the write.
+enum Read {
+    Text(String),
+    Answer(Value),
+}
+
+async fn read(pool: &PgPool, id: i64, command: &str) -> Result<Read, sqlx::Error> {
+    let switch: Option<String> = sqlx::query_scalar(SWITCH_SQL)
+        .bind(switch_key(command))
+        .fetch_optional(pool)
+        .await?;
+    if switch.as_deref() != Some("rust") {
+        return Ok(Read::Answer(refusal(
+            Reason::Switch,
+            format!("{} does not say rust", switch_key(command)),
+        )));
+    }
+    let bodies = sqlx::query(BODIES_SQL).bind(id).fetch_one(pool).await?;
+    let listed: i64 = bodies.try_get("listed")?;
+    let found: i64 = bodies.try_get("found")?;
+    if found != listed {
+        return Ok(Read::Answer(refusal(
+            Reason::Payloads,
+            format!(
+                "{} of the batch's {listed} payloads are not in meta.k2_payloads",
+                listed - found
+            ),
+        )));
+    }
+    let text: Option<String> = bodies.try_get("bodies")?;
+    Ok(Read::Text(batch_text(text.as_deref())))
+}
+
+/// The answer to a claimed batch, never an error: a read or a write that
+/// fails for good, or past [`RETRY_BUDGET`], is a refusal.
 async fn answer(
     pool: &PgPool,
     timeout: Duration,
@@ -258,57 +459,74 @@ async fn answer(
     command: &str,
     force_update: bool,
     skip_products: bool,
-) -> Result<Value, sqlx::Error> {
+    claimed: Instant,
+) -> Value {
     let Some(landing) = landing_of(command, force_update, skip_products) else {
-        return Ok(refusal(
-            Reason::Unported,
-            format!("not a К2 landing: {command}"),
-        ));
+        return refusal(Reason::Unported, format!("not a К2 landing: {command}"));
     };
-    let switch: Option<String> = sqlx::query_scalar(SWITCH_SQL)
-        .bind(switch_key(command))
-        .fetch_optional(pool)
-        .await?;
-    if switch.as_deref() != Some("rust") {
-        return Ok(refusal(
-            Reason::Switch,
-            format!("{} does not say rust", switch_key(command)),
-        ));
+    let deadline = claimed + RETRY_BUDGET;
+    let text = match retried(deadline, id, "its read", || read(pool, id, command)).await {
+        Ok(Read::Text(text)) => text,
+        Ok(Read::Answer(answer)) => return answer,
+        Err(error) => {
+            return refusal(
+                Reason::Write,
+                format!("the batch could not be read: {error}"),
+            );
+        }
+    };
+    let mut attempt = 0;
+    loop {
+        let mut answer = landing.ship_live_text(pool, timeout, text.as_bytes()).await;
+        if !is_transient(&answer) {
+            return answer;
+        }
+        let why = answer.get(REFUSED).cloned().unwrap_or(Value::Null);
+        let Some(wait) = next_wait(deadline, attempt) else {
+            if let Some(fields) = answer.as_object_mut() {
+                fields.remove(TRANSIENT);
+                fields.insert(
+                    REFUSED.to_owned(),
+                    json!(format!(
+                        "{} (failing still after {} attempts in {:.0} s)",
+                        why.as_str().unwrap_or_default(),
+                        attempt + 1,
+                        claimed.elapsed().as_secs_f64()
+                    )),
+                );
+            }
+            return answer;
+        };
+        tracing::warn!(
+            "К2 live: batch {id}: the write failed ({why}); written again in {:.2} s (retry {})",
+            wait.as_secs_f64(),
+            attempt + 1
+        );
+        tokio::time::sleep(wait).await;
+        attempt += 1;
     }
-    let revision: Option<String> = sqlx::query_scalar(REVISION_SQL)
-        .fetch_optional(pool)
-        .await?;
-    let built_for = required_revision();
-    if revision.is_none() || revision != built_for {
-        return Ok(refusal(
-            Reason::Revision,
-            format!(
-                "the database is at {}, this worker was built for {}",
-                revision.as_deref().unwrap_or("no revision"),
-                built_for.as_deref().unwrap_or("no revision")
-            ),
-        ));
-    }
-    let bodies = sqlx::query(BODIES_SQL).bind(id).fetch_one(pool).await?;
-    let listed: i64 = bodies.try_get("listed")?;
-    let found: i64 = bodies.try_get("found")?;
-    if found != listed {
-        return Ok(refusal(
-            Reason::Payloads,
-            format!(
-                "{} of the batch's {listed} payloads are not in meta.k2_payloads",
-                listed - found
-            ),
-        ));
-    }
-    let text: Option<String> = bodies.try_get("bodies")?;
-    Ok(landing
-        .ship_live_text(pool, timeout, batch_text(text.as_deref()).as_bytes())
-        .await)
 }
 
-/// Every live batch that waits, oldest first.
-async fn drain(pool: &PgPool, timeout: Duration) {
+/// Every live batch that waits, oldest first; none while the database is at
+/// another revision, which is said once every [`REVISION_WARN_EVERY`].
+async fn drain(pool: &PgPool, timeout: Duration, warned: &mut Option<Instant>) {
+    match revision_differs(pool).await {
+        Ok(None) => *warned = None,
+        Ok(Some(why)) => {
+            if warned.is_none_or(|at| at.elapsed() >= REVISION_WARN_EVERY) {
+                tracing::warn!(
+                    "К2 live: no batch is claimed while {why}; Python takes each back after \
+                     {FRESH_S} s"
+                );
+                *warned = Some(Instant::now());
+            }
+            return;
+        }
+        Err(e) => {
+            tracing::error!("К2 live: the revision could not be read: {e}");
+            return;
+        }
+    }
     loop {
         match take_one(pool, timeout).await {
             Ok(Some((id, answer))) if answer.get(REFUSED).is_some() => {
@@ -339,9 +557,10 @@ async fn drain(pool: &PgPool, timeout: Duration) {
 pub async fn serve(pool: PgPool, timeout: Duration) {
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut warned = None;
     loop {
         poll.tick().await;
-        drain(&pool, timeout).await;
+        drain(&pool, timeout, &mut warned).await;
     }
 }
 
@@ -377,6 +596,58 @@ mod tests {
         assert!(required_revision().is_some_and(|r| r.starts_with("00")));
     }
 
+    #[test]
+    fn a_failure_that_passes_is_retried_and_no_other() {
+        assert!(transient(&PgError::Timeout(Duration::from_secs(1))));
+        assert!(!transient(&PgError::Config("no".into())));
+        let io = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset");
+        assert!(transient(&PgError::Sql(sqlx::Error::Io(io))));
+        assert!(transient(&PgError::Sql(sqlx::Error::PoolTimedOut)));
+        assert!(!transient(&PgError::Sql(sqlx::Error::PoolClosed)));
+        assert!(!transient(&PgError::Sql(sqlx::Error::RowNotFound)));
+        assert!(!transient(&PgError::Sql(sqlx::Error::Protocol("x".into()))));
+        assert!(!is_data_error(&PgError::Sql(sqlx::Error::PoolTimedOut)));
+    }
+
+    #[test]
+    fn only_a_transient_failure_is_marked_and_the_mark_is_never_the_protocols() {
+        let passing = write_failed(&PgError::Sql(sqlx::Error::PoolTimedOut));
+        assert!(is_transient(&passing));
+        assert_eq!(passing["reason"], "write");
+        let lasting = write_failed(&PgError::Config("no".into()));
+        assert!(!is_transient(&lasting));
+        assert_eq!(
+            lasting,
+            json!({ "refused": "no", "reason": "write" }),
+            "a lasting failure answers what it always did"
+        );
+        assert_ne!(TRANSIENT, REFUSED);
+    }
+
+    #[test]
+    fn the_waits_grow_and_stop_at_the_deadline() {
+        let far = Instant::now() + Duration::from_secs(3600);
+        let waits: Vec<Duration> = (0..8).filter_map(|n| next_wait(far, n)).collect();
+        assert_eq!(waits.len(), 8);
+        assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(waits[7], BACKOFF[BACKOFF.len() - 1]);
+        assert_eq!(next_wait(Instant::now(), 0), None);
+    }
+
+    #[test]
+    fn every_sqlstate_named_transient_is_one_postgres_knows() {
+        for code in TRANSIENT_SQLSTATES {
+            assert_eq!(code.len(), 5, "{code}");
+            assert!(
+                !code.starts_with("22"),
+                "a data error is never transient: {code}"
+            );
+        }
+    }
+
     // A batch is looked for well inside Python's wait for its claim.
     const _: () = assert!(POLL.as_secs_f64() * 10.0 <= FRESH_S);
+    // Every retry ends well inside Python's wait for a claimed batch's answer,
+    // leaving the last attempt at least as long again to finish in.
+    const _: () = assert!(RETRY_BUDGET.as_secs() as f64 * 2.0 <= CLAIM_WAIT_S);
 }

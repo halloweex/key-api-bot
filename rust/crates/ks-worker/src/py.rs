@@ -13,13 +13,369 @@
 //! - [`float_repr`]: `repr(float)`, which `str()` of a float is, and
 //!   [`repr_digits`], its digits, which `Decimal(str(f))` reads.
 //! - [`decimal_text`]: what `decimal.Decimal(str)` reads, up to the number.
+//! - [`int_of_text`]: `int(str)`, base 10.
 //! - [`isspace`] and [`strip`]: `str.isspace()` and `str.strip()`.
+//! - `str.title()`: [`title`], by CPython's casing.
 //!
 //! Each builtin reads whitespace and underscores by rules of its own, and
-//! they stay apart here: `float()` takes an underscore only between digits,
-//! `Decimal()` drops every one wherever it stands.
+//! they stay apart here: `float()` and `int()` take an underscore only
+//! between digits, `Decimal()` drops every one wherever it stands. Each
+//! reads a Unicode decimal digit as its ASCII one, by CPython's own table of
+//! them, and `str.title()` cases by CPython's own casing: both are
+//! `contract/py.json`, which `tests/rust_py_contract.py` exports from the
+//! interpreter and this module embeds ([`Unicode`]).
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeDelta, Utc};
+use std::collections::HashMap;
+use std::sync::{LazyLock, OnceLock};
+
+use chrono::{
+    DateTime, Datelike, NaiveDate, NaiveDateTime, Offset, TimeDelta, TimeZone, Timelike, Utc,
+};
+use chrono_tz::Tz;
+use serde_json::Value;
+
+/// The file, as built into this binary.
+pub const PY_JSON: &str = include_str!("../../../contract/py.json");
+
+/// CPython 3.14's Unicode facts the builtins here read
+/// (`tests/rust_py_contract.py`): read once, never a second copy by hand.
+#[derive(Debug)]
+pub struct Unicode {
+    /// `unicodedata.unidata_version` of the Python that wrote the file.
+    pub unicode_version: String,
+    /// The first code point of each run of ten decimal digits, 0 to 9.
+    decimal_runs: Vec<u32>,
+    cased: Vec<(u32, u32)>,
+    case_ignorable: Vec<(u32, u32)>,
+    lower: HashMap<char, String>,
+    title: HashMap<char, String>,
+}
+
+impl Unicode {
+    /// The tables of `text`, the file's JSON, or what in it is not theirs.
+    pub fn read(text: &str) -> Result<Unicode, String> {
+        let json: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let list = |key: &str| {
+            json.get(key)
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("{key} is not a list"))
+        };
+        let strings = |key: &str| -> Result<Vec<&str>, String> {
+            list(key)?
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .ok_or_else(|| format!("{key}: {item} is not text"))
+                })
+                .collect()
+        };
+        let code = |hex: &str| u32::from_str_radix(hex, 16).map_err(|error| error.to_string());
+        let ranges = |key: &str| -> Result<Vec<(u32, u32)>, String> {
+            strings(key)?
+                .into_iter()
+                .map(|range| {
+                    let (first, last) = range
+                        .split_once('-')
+                        .ok_or_else(|| format!("{key}: {range} is not a range"))?;
+                    Ok((code(first)?, code(last)?))
+                })
+                .collect()
+        };
+        let mapping = |key: &str| -> Result<HashMap<char, String>, String> {
+            strings(key)?
+                .into_iter()
+                .map(|entry| {
+                    let (from, to) = entry
+                        .split_once(':')
+                        .ok_or_else(|| format!("{key}: {entry} is not CODE:MAPPING"))?;
+                    let from = char::from_u32(code(from)?)
+                        .ok_or_else(|| format!("{key}: {entry} is not a character"))?;
+                    Ok((from, to.to_owned()))
+                })
+                .collect()
+        };
+        let decimal_runs = list("decimal_runs")?
+            .iter()
+            .map(|start| {
+                start
+                    .as_u64()
+                    .and_then(|start| u32::try_from(start).ok())
+                    .ok_or_else(|| format!("decimal_runs: {start} is not a code point"))
+            })
+            .collect::<Result<Vec<u32>, String>>()?;
+        Ok(Unicode {
+            unicode_version: json
+                .get("unicode_version")
+                .and_then(Value::as_str)
+                .ok_or("unicode_version is not text")?
+                .to_owned(),
+            decimal_runs,
+            cased: ranges("cased")?,
+            case_ignorable: ranges("case_ignorable")?,
+            lower: mapping("lower")?,
+            title: mapping("title")?,
+        })
+    }
+
+    /// The tables built into this binary.
+    pub fn embedded() -> &'static Unicode {
+        &UNICODE
+    }
+}
+
+static UNICODE: LazyLock<Unicode> = LazyLock::new(|| {
+    // Read and held to the interpreter by the contract test: a file that
+    // does not read is a defect of the build, never of a payload.
+    Unicode::read(PY_JSON).expect("contract/py.json is the tables CPython exported")
+});
+
+/// Whether `code` lies in one of `ranges`, sorted and inclusive.
+fn in_ranges(ranges: &[(u32, u32)], code: u32) -> bool {
+    let at = ranges.partition_point(|&(first, _)| first <= code);
+    at > 0 && code <= ranges[at - 1].1
+}
+
+/// `Py_UNICODE_TODECIMAL`: the value of a Unicode decimal digit.
+pub fn decimal_value(c: char) -> Option<u8> {
+    let code = u32::from(c);
+    let runs = &UNICODE.decimal_runs;
+    let at = runs.partition_point(|&start| start <= code);
+    let start = *runs.get(at.checked_sub(1)?)?;
+    u8::try_from(code - start).ok().filter(|value| *value < 10)
+}
+
+/// `_PyUnicode_IsCased`.
+pub fn is_cased(c: char) -> bool {
+    in_ranges(&UNICODE.cased, u32::from(c))
+}
+
+/// `_PyUnicode_IsCaseIgnorable`.
+pub fn is_case_ignorable(c: char) -> bool {
+    in_ranges(&UNICODE.case_ignorable, u32::from(c))
+}
+
+/// `str.title()`: CPython's `do_title`. A character after a cased one is
+/// lowercased (a capital sigma by the final-sigma rule,
+/// `handle_capital_sigma`), any other titlecased, each by its full mapping
+/// (`ß` titlecases to `Ss`, `ﬁ` to `Fi`).
+pub fn title(text: &str) -> String {
+    const CAPITAL_SIGMA: char = '\u{3a3}';
+    let chars: Vec<char> = text.chars().collect();
+    let mut titled = String::with_capacity(text.len());
+    let mut previous_is_cased = false;
+    for (at, &c) in chars.iter().enumerate() {
+        if previous_is_cased && c == CAPITAL_SIGMA {
+            titled.push(final_sigma(&chars, at));
+        } else {
+            let mapping = if previous_is_cased {
+                &UNICODE.lower
+            } else {
+                &UNICODE.title
+            };
+            match mapping.get(&c) {
+                Some(mapped) => titled.push_str(mapped),
+                None => titled.push(c),
+            }
+        }
+        previous_is_cased = is_cased(c);
+    }
+    titled
+}
+
+/// `handle_capital_sigma`: `ς` where the sigma ends a word — a cased
+/// character before it, past the case-ignorable ones, and none after.
+fn final_sigma(chars: &[char], at: usize) -> char {
+    let before = chars[..at].iter().rev().find(|c| !is_case_ignorable(**c));
+    let mut final_ = before.is_some_and(|c| is_cased(*c));
+    if final_ {
+        let after = chars[at + 1..].iter().find(|c| !is_case_ignorable(**c));
+        final_ = after.is_none_or(|c| !is_cased(*c));
+    }
+    if final_ { '\u{3c2}' } else { '\u{3c3}' }
+}
+
+/// `_PyUnicode_TransformDecimalAndSpaceToASCII`, which `float()` and
+/// `int()` read a text through: an ASCII text as it is; in any other, a
+/// character below U+007F kept, whitespace a space, a decimal digit its
+/// ASCII digit, and the first other character the end of it, written `?`,
+/// which no number reads.
+fn decimal_and_space_to_ascii(text: &str) -> Vec<u8> {
+    if text.is_ascii() {
+        return text.as_bytes().to_vec();
+    }
+    let mut ascii = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        if u32::from(c) < 0x7f {
+            ascii.push(u8::try_from(u32::from(c)).unwrap_or(b'?'));
+        } else if isspace(c) {
+            ascii.push(b' ');
+        } else if let Some(digit) = decimal_value(c) {
+            ascii.push(b'0' + digit);
+        } else {
+            ascii.push(b'?');
+            break;
+        }
+    }
+    ascii
+}
+
+/// `sys.get_int_max_str_digits()`'s default: `int()` of a text with more
+/// digits raises.
+pub const INT_MAX_STR_DIGITS: usize = 4300;
+
+/// `int(text)`, base 10: CPython's `PyLong_FromUnicodeObject`, the text
+/// through [`decimal_and_space_to_ascii`] and then `PyLong_FromString`: C's
+/// whitespace, a sign, digits with one underscore at most between two of
+/// them, C's whitespace, the end. Whether it is negative and its digits as
+/// written, or `None` where Python raises `ValueError` — a NUL anywhere, and
+/// more than [`INT_MAX_STR_DIGITS`] digits, included.
+pub fn int_of_text(text: &str) -> Option<(bool, String)> {
+    let ascii = decimal_and_space_to_ascii(text);
+    let space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
+    let at = |i: usize| ascii.get(i).copied().unwrap_or(0);
+    let mut i = 0;
+    while space(at(i)) {
+        i += 1;
+    }
+    let negative = match at(i) {
+        b'-' => {
+            i += 1;
+            true
+        }
+        b'+' => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    if at(i) == b'_' {
+        return None;
+    }
+    let mut digits = String::new();
+    let mut previous = 0u8;
+    while at(i).is_ascii_digit() || at(i) == b'_' {
+        if at(i) == b'_' {
+            if previous == b'_' {
+                return None;
+            }
+        } else {
+            digits.push(char::from(at(i)));
+        }
+        previous = at(i);
+        i += 1;
+    }
+    if previous == b'_' || digits.is_empty() || digits.len() > INT_MAX_STR_DIGITS {
+        return None;
+    }
+    while space(at(i)) {
+        i += 1;
+    }
+    // The C string ends at a NUL; Python then raises unless it was the end.
+    (i == ascii.len()).then_some((negative, digits))
+}
+
+/// The zone a naive datetime means to Python: the web process's local zone
+/// (`TZ=Europe/Kyiv` in production), in which asyncpg's encoder reads one
+/// (`datetime.astimezone`). Set once by the worker's `main` from the
+/// worker's own `TZ` ([`zone_of`]), which docker-compose.yml holds equal to
+/// web's. Unset, as in the tests, it is UTC: the zone CI's Python runs in,
+/// and the contracts are generated in. `None` is a zone this build cannot
+/// name, in which a naive datetime is not read.
+static LOCAL_ZONE: OnceLock<Option<Tz>> = OnceLock::new();
+
+/// Python's local zone from here on; false when it was already set.
+pub fn set_local_zone(zone: Option<Tz>) -> bool {
+    LOCAL_ZONE.set(zone).is_ok()
+}
+
+/// Python's local zone ([`LOCAL_ZONE`]).
+pub fn local_zone() -> Option<Tz> {
+    *LOCAL_ZONE.get().unwrap_or(&Some(Tz::UTC))
+}
+
+/// The zone glibc reads for a process, from its `TZ` and `/etc/localtime`'s
+/// link: `TZ` set and empty is UTC; a name, with POSIX's optional leading
+/// colon, is that zone; unset, the zone `/etc/localtime` links to, and UTC
+/// without one. `None` where neither names a zone this build knows (a POSIX
+/// rule string, a copied file).
+pub fn zone_of(
+    tz: Option<&str>,
+    localtime_link: Option<&str>,
+    localtime_exists: bool,
+) -> Option<Tz> {
+    match tz {
+        Some("") => Some(Tz::UTC),
+        Some(name) => name.strip_prefix(':').unwrap_or(name).parse().ok(),
+        None => match localtime_link {
+            Some(target) => target
+                .rsplit_once("zoneinfo/")
+                .and_then(|(_, name)| name.parse().ok()),
+            None if localtime_exists => None,
+            None => Some(Tz::UTC),
+        },
+    }
+}
+
+/// The zone this process's C library reads ([`zone_of`]), from `TZ` and
+/// `/etc/localtime`: Python's local zone in a process set as web's is. The
+/// worker sets it once at start ([`set_local_zone`]).
+pub fn process_zone() -> Option<Tz> {
+    let tz = std::env::var("TZ").ok();
+    let localtime = std::path::Path::new("/etc/localtime");
+    let link = std::fs::read_link(localtime).ok();
+    zone_of(
+        tz.as_deref(),
+        link.as_deref().and_then(std::path::Path::to_str),
+        localtime.exists(),
+    )
+}
+
+/// `datetime.astimezone(utc)` of a naive datetime in `zone`, as CPython
+/// computes it: `local_timezone_from_local`, whose `local_to_seconds` (fold
+/// 0, as `fromisoformat` makes every datetime) finds the instant whose local
+/// time is the datetime's — in a gap, the later of the two candidates, in a
+/// fold the earlier — then the offset in force at that instant subtracted
+/// from the datetime, its microseconds kept. `local(u)` is what
+/// `localtime()` answers, the zone's offset at `u`.
+pub fn naive_instant(local: NaiveDateTime, zone: Tz) -> Option<NaiveDateTime> {
+    const MAX_FOLD_SECONDS: i64 = 24 * 3600;
+    let offset_at = |u: i64| -> Option<i64> {
+        let instant = DateTime::from_timestamp(u, 0)?.naive_utc();
+        Some(i64::from(
+            zone.offset_from_utc_datetime(&instant)
+                .fix()
+                .local_minus_utc(),
+        ))
+    };
+    let local_of = |u: i64| -> Option<i64> { Some(u + offset_at(u)?) };
+    // The datetime's fields to the second, counted as if they were UTC.
+    let t = local.with_nanosecond(0)?.and_utc().timestamp();
+    let a = local_of(t)? - t;
+    let u1 = t - a;
+    let t1 = local_of(u1)?;
+    let b = if t1 == t {
+        // One answer found; an earlier one, a fold before it, is looked for.
+        let u2 = u1 - MAX_FOLD_SECONDS;
+        let b = local_of(u2)? - u2;
+        if a == b {
+            return local.checked_sub_signed(TimeDelta::seconds(offset_at(u1)?));
+        }
+        b
+    } else {
+        t1 - u1
+    };
+    let u2 = t - b;
+    let t2 = local_of(u2)?;
+    let u = if t2 == t {
+        u2
+    } else if t1 == t {
+        u1
+    } else {
+        // In the gap.
+        u1.max(u2)
+    };
+    local.checked_sub_signed(TimeDelta::seconds(offset_at(u)?))
+}
 
 /// `str.isspace()`: CPython's `Py_UNICODE_ISSPACE`, which 3.14 answers true
 /// for these code points and no other: Unicode's White_Space, and the four
@@ -129,37 +485,14 @@ pub enum FloatText {
     Value(f64),
     /// Python's `ValueError`.
     NotAFloat,
-    /// Text whose only characters outside ASCII are numeric or whitespace,
-    /// one numeric at least: Python's `float()` reads every Unicode decimal
-    /// digit (`float('١٢')` is 12.0), and this port knows which characters
-    /// are numeric but not their digits' values, so it says so instead of
-    /// guessing. Python raises on such text when a character is numeric
-    /// without being a decimal digit (`½`, `Ⅷ`).
-    NotPorted,
 }
 
 /// `float(text)`: CPython's `PyFloat_FromString`, step by step.
 pub fn float_of_text(text: &str) -> FloatText {
-    // `_PyUnicode_TransformDecimalAndSpaceToASCII`: an ASCII string is used
-    // as it is; in any other, whitespace becomes a space, a decimal digit
-    // its ASCII digit, and the first other character ends the string as
-    // `?`, which no float reads.
-    let mut ascii: Vec<u8> = Vec::with_capacity(text.len());
-    if text.is_ascii() {
-        ascii.extend_from_slice(text.as_bytes());
-    } else {
-        let foreign = |c: &char| !c.is_ascii() && !isspace(*c);
-        if text.chars().filter(foreign).any(|c| !c.is_numeric()) {
-            return FloatText::NotAFloat;
-        }
-        if text.chars().any(|c| foreign(&c)) {
-            return FloatText::NotPorted;
-        }
-        ascii.extend(
-            text.chars()
-                .map(|c| if c.is_ascii() { c as u8 } else { b' ' }),
-        );
-    }
+    // `_PyUnicode_TransformDecimalAndSpaceToASCII`: a Unicode decimal digit
+    // is read as its ASCII one (`float('١٢')` is 12.0), and any other
+    // character outside ASCII and whitespace ends the text as `?`.
+    let ascii = decimal_and_space_to_ascii(text);
     // `_Py_string_to_number_with_underscores_or_error`. Its search for an
     // underscore is `strchr`, which stops at a NUL.
     let nul = ascii.iter().position(|&b| b == 0).unwrap_or(ascii.len());
@@ -298,9 +631,6 @@ pub enum DecimalText {
     },
     /// Python raises `InvalidOperation`.
     Invalid,
-    /// Text outside ASCII. Python reads its Unicode digits and whitespace,
-    /// and this port does not: it says so instead.
-    NotPorted,
 }
 
 /// A finite number as `Decimal` reads it from text.
@@ -315,16 +645,25 @@ pub struct DecimalNumber {
     pub exponent: Option<String>,
 }
 
-/// `Decimal(text)` up to the number: [`DecimalText`].
+/// `Decimal(text)` up to the number: [`DecimalText`]. The text is first
+/// `numeric_as_ascii(text, strip_ws=1, ignore_underscores=1)`: whitespace
+/// stripped from both ends, every underscore dropped, a character up to
+/// U+007F kept, whitespace a space, a Unicode decimal digit its ASCII one,
+/// and anything else (a NUL included) the whole text unreadable.
 pub fn decimal_text(text: &str) -> DecimalText {
-    if !text.is_ascii() {
-        return DecimalText::NotPorted;
+    let mut ascii = String::with_capacity(text.len());
+    for c in strip(text).chars().filter(|c| *c != '_') {
+        if ('\u{1}'..='\u{7f}').contains(&c) {
+            ascii.push(c);
+        } else if isspace(c) {
+            ascii.push(' ');
+        } else if let Some(digit) = decimal_value(c) {
+            ascii.push(char::from(b'0' + digit));
+        } else {
+            return DecimalText::Invalid;
+        }
     }
-    let body = strip(text)
-        .chars()
-        .filter(|c| *c != '_')
-        .collect::<String>()
-        .to_ascii_lowercase();
+    let body = ascii.to_ascii_lowercase();
     let negative = body.starts_with('-');
     let unsigned = body.strip_prefix(['+', '-']).unwrap_or(&body);
     let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
@@ -389,22 +728,37 @@ impl PyDateTime {
         )
     }
 
-    /// The instant of an aware datetime: the local time less the offset, as
-    /// `astimezone(utc)` computes it, a year outside 1..9999 included (what
-    /// asyncpg does with one is the caller's, [`PyDateTime::utc`]). `None`
-    /// for a naive datetime.
+    /// The instant `astimezone(utc)` computes, a year outside 1..9999
+    /// included (what asyncpg does with one is the caller's,
+    /// [`PyDateTime::utc`]): an aware datetime's local time less its offset,
+    /// and a naive one's read in Python's local zone ([`local_zone`]) as
+    /// CPython reads it ([`naive_instant`]). `None` only for a naive one
+    /// when that zone is not one this build can name.
     pub fn instant(&self) -> Option<NaiveDateTime> {
-        let offset = self.offset_us?;
-        self.local()?
-            .checked_sub_signed(TimeDelta::microseconds(offset))
+        match self.offset_us {
+            Some(offset) => self
+                .local()?
+                .checked_sub_signed(TimeDelta::microseconds(offset)),
+            None => naive_instant(self.local()?, local_zone()?),
+        }
     }
 
-    /// `self.astimezone(timezone.utc)` for an aware datetime, which is what
-    /// asyncpg's timestamptz encoder sends: `None` when the instant falls
-    /// outside Python's years 1..9999, where Python raises `OverflowError`
-    /// and asyncpg a `DataError`. A naive datetime is `None` here too: its
-    /// meaning is the Python process's local zone, which this port does not
-    /// know (`landing::buyers`' docs).
+    /// `core.pg_orders_write._as_utc`, the instant an order's decision and
+    /// an expense's comparison read: an aware datetime's, and a naive one's
+    /// wall time as though it were UTC, where asyncpg sends it in Python's
+    /// local zone ([`PyDateTime::instant`]).
+    pub fn as_utc(&self) -> Option<NaiveDateTime> {
+        match self.offset_us {
+            Some(_) => self.instant(),
+            None => self.local(),
+        }
+    }
+
+    /// `self.astimezone(timezone.utc)`, which is what asyncpg's
+    /// timestamptz encoder sends: `None` when the instant falls outside
+    /// Python's years 1..9999, where Python raises `OverflowError` and
+    /// asyncpg a `DataError`, and for a naive datetime in a zone this build
+    /// cannot name ([`PyDateTime::instant`]).
     pub fn utc(&self) -> Option<DateTime<Utc>> {
         let instant = self.instant()?;
         (1..=9999)
@@ -831,8 +1185,12 @@ mod tests {
         assert_eq!(early.utc(), None);
         let late = fromisoformat("9999-12-31T23:00:00-02:00").unwrap();
         assert_eq!(late.utc(), None);
+        // A naive one in the local zone, UTC unless the worker set one.
         let naive = fromisoformat("2024-01-05T10:00:00").unwrap();
-        assert_eq!(naive.utc(), None);
+        assert_eq!(
+            naive.utc().map(|at| at.to_rfc3339()).as_deref(),
+            Some("2024-01-05T10:00:00+00:00")
+        );
         let fine = fromisoformat("2024-01-05T10:00:00+02:00").unwrap();
         assert_eq!(
             fine.utc().unwrap().to_rfc3339(),
@@ -855,8 +1213,12 @@ mod tests {
         assert_eq!(value("\u{1c}12"), None);
         assert_eq!(value("1."), Some(1.0));
         assert_eq!(value("."), None);
-        assert_eq!(float_of_text("١٢"), FloatText::NotPorted);
+        // `_PyUnicode_TransformDecimalAndSpaceToASCII`: Unicode digits and
+        // whitespace are ASCII's; any other character outside ASCII refuses.
+        assert_eq!(value("١٢"), Some(12.0));
+        assert_eq!(value("\u{3000}１.５"), Some(1.5));
         assert_eq!(float_of_text("١٫٥"), FloatText::NotAFloat);
+        assert_eq!(float_of_text("½"), FloatText::NotAFloat);
     }
 
     #[test]
@@ -945,8 +1307,13 @@ mod tests {
         ] {
             assert_eq!(decimal_text(invalid), DecimalText::Invalid, "{invalid:?}");
         }
-        assert_eq!(decimal_text("\u{a0}1"), DecimalText::NotPorted);
-        assert_eq!(decimal_text("１２"), DecimalText::NotPorted);
+        // `numeric_as_ascii`: Unicode whitespace stripped, Unicode digits
+        // ASCII's, every underscore dropped.
+        assert_eq!(decimal_text("\u{a0}1"), decimal_text("1"));
+        assert_eq!(decimal_text("１２"), decimal_text("12"));
+        assert_eq!(decimal_text("١_٢"), decimal_text("12"));
+        assert_eq!(decimal_text("1\u{a0}2"), DecimalText::Invalid);
+        assert_eq!(decimal_text("½"), DecimalText::Invalid);
     }
 
     #[test]
@@ -963,7 +1330,16 @@ mod tests {
             Some(0),
             "past year 1, which only `utc` refuses"
         );
-        assert_eq!(at("2026-02-01T10:00:00").instant(), None);
+        assert_eq!(
+            at("2026-02-01T10:00:00").instant().map(|i| i.to_string()),
+            Some("2026-02-01 10:00:00".to_owned()),
+            "a naive one in the local zone, UTC here"
+        );
+        assert_eq!(
+            at("2026-02-01T10:00:00").as_utc(),
+            at("2026-02-01T10:00:00+00:00").instant(),
+            "`_as_utc`: its wall time as though UTC"
+        );
         assert_eq!(
             at("2026-02-01T10:00:00.5-00:00:01.5").isoformat(),
             "2026-02-01T10:00:00.500000-00:00:01.500000"
@@ -1045,8 +1421,12 @@ mod tests {
         let parsed = fromisoformat("2026-09-07T14:31:22+04:00").unwrap();
         assert_eq!(parsed.instant().unwrap().to_string(), "2026-09-07 10:31:22");
         assert_eq!(
-            fromisoformat("2026-09-07T14:31:22").unwrap().instant(),
-            None
+            fromisoformat("2026-09-07T14:31:22")
+                .unwrap()
+                .instant()
+                .map(|i| i.to_string()),
+            Some("2026-09-07 14:31:22".to_owned()),
+            "a naive one in the local zone, UTC here"
         );
     }
 

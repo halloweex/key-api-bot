@@ -29,26 +29,29 @@
 //! - **The write.** Read under lock in the transaction that decides the
 //!   orders ([`changes`]): an expense is written when no row holds its id
 //!   or the row differs in a column, the amount compared in cents and the
-//!   timestamps as instants; the stale rows are deleted; and the state row
-//!   is stamped with the expenses written whenever one was written or
-//!   deleted. After a value Postgres refuses, each order is written again
-//!   with its own expenses and listing, and what belongs to no order of the
-//!   batch together.
+//!   timestamps as `_as_utc`'s instants, a stamp without an offset read as
+//!   though it were UTC; the stale rows are deleted; and the state row is
+//!   stamped with the expenses written whenever one was written or deleted.
+//!   What is sent is asyncpg's ([`Sent`]): a stamp without an offset in
+//!   Python's local zone, and an amount with more than 16 383 places not at
+//!   all — the encoder raises `DataError`. After a value Postgres refuses,
+//!   each order is written again with its own expenses and listing, and
+//!   what belongs to no order of the batch together, so such an amount
+//!   costs its own order and never the rest.
 //!
 //! WHAT IS NOT PORTED
 //!
 //! Each refuses the batch, as the orders' gaps do:
 //!
-//! - `-0` as an expense's id, order or type: an int to Python, a float to
-//!   serde_json.
-//! - An amount written as text outside ASCII, or with more than 16 383
-//!   decimal places, which asyncpg refuses to send.
-//! - A timestamp with no offset, on an expense the judgement lets through.
-//! - A listed id written as text that `int()` reads with an underscore or
-//!   outside ASCII.
+//! - A timestamp with no offset when the worker's own zone is one this
+//!   build cannot name ([`crate::py::local_zone`]).
 //! - A listing under an order id outside int4, which only a payload without
 //!   `ordered_at` can carry: whether Python's write raises on it or writes
 //!   around it depends on the rest of the batch.
+//!
+//! `-0` as an expense's id, order or type is read as Python's `json` reads
+//! the text, the integer 0 (`Landing::ship_text`); a `-0.0` is Python's
+//! float, refused as one.
 //!
 //! An expense id that is a list or an object is no dict key: Python's write
 //! raises `TypeError` before it writes anything, and this port refuses the
@@ -68,17 +71,13 @@ use serde_json::{Map, Value, json};
 
 use super::py::{self, Int, Raise};
 use super::{EXPENSE_COLUMNS, Field, Judged, Reason, int4, text};
-use crate::landing::stocks::{self, Key};
+use crate::landing::stocks::{self, Key, Money};
 use crate::landing::{got, truthy};
 use crate::py::{self as shared, DecimalText, PyDateTime, fromisoformat};
 
 /// Why the batch is refused when an expense's id is a list or an object.
 pub const UNHASHABLE: &str =
     "an expense id that is a list or an object, which no dict can key (TypeError)";
-
-/// Why the batch is refused over an amount this port does not read.
-const AMOUNT_NOT_PORTED: &str =
-    "an amount written as text outside ASCII or with more than 16 383 decimal places";
 
 /// `expense_row`'s answer before it is judged: the values as Python holds
 /// them.
@@ -94,9 +93,10 @@ pub struct Expense {
     pub created_at: Option<PyDateTime>,
 }
 
-/// An expense as the column holds it: one the judgement lets through, as
-/// asyncpg sends it and Postgres stores it, or a stored row read back. The
-/// amount is in cents, the timestamps are UTC instants.
+/// An expense as `expense_changes` compares it ([`ExpenseRow::compared`])
+/// and as asyncpg sends it ([`Sent`]): one the judgement lets through, or a
+/// stored row read back, the same on both counts. The amount is in cents,
+/// `_cents`'s, the timestamps are UTC instants, `_as_utc`'s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpenseRow {
     pub id: i32,
@@ -107,6 +107,87 @@ pub struct ExpenseRow {
     pub status: Option<String>,
     pub payment_date: Option<NaiveDateTime>,
     pub created_at: Option<NaiveDateTime>,
+    pub sent: Sent,
+}
+
+/// What asyncpg sends for an expense where Python's comparison reads the
+/// value another way: the amount, never sent past asyncpg's places
+/// ([`Money::PastAsyncpg`]), and the instants `astimezone(utc)` computes,
+/// a stamp without an offset in Python's local zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub amount: Money,
+    pub payment_date: Option<NaiveDateTime>,
+    pub created_at: Option<NaiveDateTime>,
+}
+
+/// `_expense_values`: the columns `expense_changes` compares.
+type Compared<'a> = (
+    i32,
+    i32,
+    Option<i32>,
+    Decimal,
+    &'a Option<String>,
+    &'a Option<String>,
+    Option<NaiveDateTime>,
+    Option<NaiveDateTime>,
+);
+
+impl ExpenseRow {
+    /// A row read back from the table: what it holds is what was sent.
+    pub fn stored(
+        (id, order_id, expense_type_id, amount, description, status): (
+            i32,
+            i32,
+            Option<i32>,
+            Decimal,
+            Option<String>,
+            Option<String>,
+        ),
+        payment_date: Option<NaiveDateTime>,
+        created_at: Option<NaiveDateTime>,
+    ) -> ExpenseRow {
+        ExpenseRow {
+            id,
+            order_id,
+            expense_type_id,
+            amount,
+            description,
+            status,
+            payment_date,
+            created_at,
+            sent: Sent {
+                amount: Money::Cents(amount),
+                payment_date,
+                created_at,
+            },
+        }
+    }
+
+    /// `_expense_values`: what `expense_changes` compares, the amount in
+    /// cents and the timestamps as `_as_utc` reads them.
+    pub fn compared(&self) -> Compared<'_> {
+        (
+            self.id,
+            self.order_id,
+            self.expense_type_id,
+            self.amount,
+            &self.description,
+            &self.status,
+            self.payment_date,
+            self.created_at,
+        )
+    }
+
+    /// Whether asyncpg's encoder sends the row: an amount within its places
+    /// and instants within years 1..9999.
+    pub fn sendable(&self) -> bool {
+        !matches!(self.sent.amount, Money::PastAsyncpg(_))
+            && [self.sent.payment_date, self.sent.created_at]
+                .into_iter()
+                .flatten()
+                .all(|instant| (1..=9999).contains(&chrono::Datelike::year(&instant)))
+    }
 }
 
 /// `_keycrm_datetime`: for a true value, `fromisoformat` of its `str()`
@@ -209,16 +290,18 @@ pub fn deduplicated(
 /// rounds half away from zero to the cent. So an amount of 2.675 fits and
 /// is stored as 2.67, where an order's total of 2.675 is stored as 2.68.
 /// Both through [`stocks::money`], the column's rule for what asyncpg
-/// sends. A float's binary value never rounds past the column where its
-/// shortest text does not: a cent's edge lies between the two only when it
-/// would itself be the shorter text.
-pub fn amount(value: &Value) -> Result<Decimal, Judged> {
+/// sends: an amount with more than 16 383 places is judged and compared by
+/// its cents and never sent ([`Money::PastAsyncpg`]). A float's binary
+/// value never rounds past the column where its shortest text does not: a
+/// cent's edge lies between the two only when it would itself be the
+/// shorter text.
+pub fn amount(value: &Value) -> Result<Money, Judged> {
     let refused = |reason| Judged::Refused(Field::Amount, reason);
     let stored = |value: &Value| match stocks::money(Some(value)) {
-        Ok(Some(cents)) => Ok(cents),
+        Ok(Some(Money::NaN)) => Err(refused(Reason::NotFinite)),
+        Ok(Some(money)) => Ok(money),
         Ok(None) => Err(refused(Reason::Null)),
         Err(stocks::Reason::TooLarge) => Err(refused(Reason::TooLarge)),
-        Err(stocks::Reason::NotPorted) => Err(Judged::Gap(AMOUNT_NOT_PORTED)),
         Err(_) => Err(refused(Reason::NotANumber)),
     };
     match value {
@@ -232,7 +315,6 @@ pub fn amount(value: &Value) -> Result<Decimal, Judged> {
                 Err(refused(Reason::NotFinite))
             }
             DecimalText::Invalid => Err(refused(Reason::NotANumber)),
-            DecimalText::NotPorted => Err(Judged::Gap(AMOUNT_NOT_PORTED)),
         },
         Value::Number(number) if number.as_i64().is_none() && number.as_u64().is_none() => {
             let shortest = shared::float_repr(number.as_f64().unwrap_or(f64::NAN));
@@ -245,7 +327,8 @@ pub fn amount(value: &Value) -> Result<Decimal, Judged> {
 
 /// `expense_refusal`: the NOT NULL columns, then the integers, the text and
 /// the amount, in `_row_refusal`'s order; then whether this port reads the
-/// timestamps.
+/// timestamps: a stamp without an offset only where the worker's zone is
+/// one this build cannot name.
 pub fn judge(expense: &Expense) -> Result<ExpenseRow, Judged> {
     for (field, value) in [
         (Field::Id, &expense.id),
@@ -262,25 +345,38 @@ pub fn judge(expense: &Expense) -> Result<ExpenseRow, Judged> {
     let expense_type_id = int4(&expense.expense_type_id, Field::ExpenseTypeId)?;
     let description = text(&expense.description, Field::Description)?;
     let status = text(&expense.status, Field::Status)?;
-    let amount = amount(&expense.amount)?;
-    let instant = |stamp: &Option<PyDateTime>| -> Result<Option<NaiveDateTime>, Judged> {
+    let sent = amount(&expense.amount)?;
+    // (compared, sent): `_as_utc`'s instant and asyncpg's.
+    type Instants = (Option<NaiveDateTime>, Option<NaiveDateTime>);
+    let instants = |stamp: &Option<PyDateTime>| -> Result<Instants, Judged> {
         match stamp {
-            None => Ok(None),
-            Some(parsed) => parsed
-                .instant()
-                .map(Some)
-                .ok_or(Judged::Gap("a timestamp with no offset")),
+            None => Ok((None, None)),
+            Some(parsed) => match (parsed.as_utc(), parsed.instant()) {
+                (Some(compared), Some(sent)) => Ok((Some(compared), Some(sent))),
+                _ => Err(Judged::Gap(super::NAIVE_UNKNOWN_ZONE)),
+            },
         }
+    };
+    let (payment_date, sent_payment_date) = instants(&expense.payment_date)?;
+    let (created_at, sent_created_at) = instants(&expense.created_at)?;
+    let cents = match sent {
+        Money::Cents(cents) | Money::PastAsyncpg(cents) => cents,
+        Money::NaN => return Err(Judged::Refused(Field::Amount, Reason::NotFinite)),
     };
     Ok(ExpenseRow {
         id,
         order_id,
         expense_type_id,
-        amount,
+        amount: cents,
         description,
         status,
-        payment_date: instant(&expense.payment_date)?,
-        created_at: instant(&expense.created_at)?,
+        payment_date,
+        created_at,
+        sent: Sent {
+            amount: sent,
+            payment_date: sent_payment_date,
+            created_at: sent_created_at,
+        },
     })
 }
 
@@ -297,7 +393,7 @@ pub fn changes<'a>(
     let write = costs
         .iter()
         .copied()
-        .filter(|cost| held.get(&cost.id).copied() != Some(*cost))
+        .filter(|cost| held.get(&cost.id).map(|row| row.compared()) != Some(cost.compared()))
         .collect();
     let delete = stored
         .iter()
@@ -397,7 +493,12 @@ mod tests {
 
     #[test]
     fn the_amount_is_judged_by_its_text_and_stored_by_its_value() {
-        let cents = |value: Value| amount(&value).map(|d| d.to_string());
+        let cents = |value: Value| {
+            amount(&value).map(|money| match money {
+                Money::Cents(cents) => cents.to_string(),
+                other => format!("{other:?}"),
+            })
+        };
         assert_eq!(cents(json!(2.675)).as_deref(), Ok("2.67"));
         assert_eq!(cents(json!("2.675")).as_deref(), Ok("2.68"));
         assert_eq!(cents(json!(0.125)).as_deref(), Ok("0.13"));
@@ -414,7 +515,17 @@ mod tests {
         assert_eq!(refused(json!("abc")), Reason::NotANumber);
         assert_eq!(refused(json!(1e10)), Reason::TooLarge);
         assert_eq!(refused(json!("9999999999.995")), Reason::TooLarge);
-        assert!(matches!(amount(&json!("١٢")), Err(Judged::Gap(_))));
+        // `Decimal()` reads digits outside ASCII as CPython does.
+        assert_eq!(cents(json!("١٢")).as_deref(), Ok("12"));
+        // Past asyncpg's places: judged and compared by its cents, never
+        // sent.
+        let long = format!("1.{}1", "0".repeat(16_383));
+        assert_eq!(
+            amount(&json!(long)),
+            Ok(Money::PastAsyncpg("1.00".parse().unwrap()))
+        );
+        let edge = format!("1.{}1", "0".repeat(16_381));
+        assert_eq!(cents(json!(edge)).as_deref(), Ok("1.00"));
     }
 
     #[test]
@@ -423,22 +534,27 @@ mod tests {
             Err(Judged::Refused(field, reason)) => (field, reason),
             other => panic!("{other:?}"),
         };
-        // A null amount refuses before a -0 id would be a gap.
+        // A null amount refuses before a float id.
         assert_eq!(
             refused(expense(json!(-0.0), Value::Null)),
             (Field::Amount, Reason::Null)
         );
-        assert!(matches!(
-            judge(&expense(json!(-0.0), json!(1))),
-            Err(Judged::Gap(_))
-        ));
+        // `-0.0` is Python's float.
+        assert_eq!(
+            refused(expense(json!(-0.0), json!(1))),
+            (Field::Id, Reason::NotInteger)
+        );
         assert_eq!(
             refused(expense(json!(1.5), json!(1))),
             (Field::Id, Reason::NotInteger)
         );
+        // A stamp without an offset: compared as UTC, sent in the local
+        // zone, which is UTC here.
         let mut naive = expense(json!(1), json!(1));
         naive.payment_date = fromisoformat("2026-02-01T10:00:00");
-        assert!(matches!(judge(&naive), Err(Judged::Gap(_))));
+        let row = judge(&naive).unwrap();
+        assert_eq!(row.payment_date, at("2026-02-01T10:00:00+00:00"));
+        assert_eq!(row.sent.payment_date, row.payment_date);
         naive.status = json!(5);
         assert_eq!(refused(naive), (Field::Status, Reason::NotText));
     }
@@ -464,15 +580,12 @@ mod tests {
 
     #[test]
     fn what_is_written_and_what_is_deleted() {
-        let expense_row = |id, order_id, amount: &str| ExpenseRow {
-            id,
-            order_id,
-            expense_type_id: Some(1),
-            amount: amount.parse().unwrap(),
-            description: None,
-            status: None,
-            payment_date: at("2026-02-01T10:00:00+04:00"),
-            created_at: None,
+        let expense_row = |id, order_id, amount: &str| {
+            ExpenseRow::stored(
+                (id, order_id, Some(1), amount.parse().unwrap(), None, None),
+                at("2026-02-01T10:00:00+04:00"),
+                None,
+            )
         };
         let stored = [
             expense_row(1, 10, "5.00"),
@@ -483,12 +596,16 @@ mod tests {
         let same = expense_row(1, 10, "5");
         let moved = expense_row(4, 11, "8.00");
         let new = expense_row(5, 11, "9.00");
-        let costs = [&same, &moved, &new];
+        // What is sent past asyncpg's places is compared by its cents.
+        let mut long = expense_row(3, 10, "7.00");
+        long.sent.amount = Money::PastAsyncpg("7.00".parse().unwrap());
+        let costs = [&same, &moved, &new, &long];
         let listed: BTreeSet<i32> = [10, 11].into_iter().collect();
         let all_listed: BTreeSet<i32> = [1, 3, 4, 5].into_iter().collect();
         let (write, delete) = changes(&costs, &listed, &all_listed, &stored);
         let written: Vec<i32> = write.iter().map(|row| row.id).collect();
         assert_eq!(written, [4, 5]);
+        assert!(!long.sendable() && same.sendable());
         assert_eq!(
             delete,
             [2],

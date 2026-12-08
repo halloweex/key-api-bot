@@ -5826,7 +5826,7 @@
     ]
    },
    "with_products": true,
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 1001,
@@ -9290,7 +9290,7 @@
     ]
    },
    "with_products": true,
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 1001,
@@ -12140,7 +12140,7 @@
     ]
    },
    "with_products": true,
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 1001,
@@ -12151,6 +12151,138 @@
      "ordered_at": "2026-01-02T10:00:00",
      "created_at": "2026-01-02T09:58:00+04:00",
      "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": null,
+    "line_refused": null
+   }
+  },
+  {
+   "label": "an updated_at without an offset",
+   "payload": {
+    "id": 1001,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T10:00:00",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T10:00:00",
      "buyer_id": 501,
      "manager_id": 4,
      "manager_comment": "UTM: utm_source=example",
@@ -12258,7 +12390,7 @@
     ]
    },
    "with_products": true,
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 1001,
@@ -12289,6 +12421,238 @@
       "name": "x",
       "quantity": "10",
       "price_sold": "1.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": null,
+    "line_refused": null
+   }
+  },
+  {
+   "label": "a quantity in other digits",
+   "payload": {
+    "id": 1001,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "x",
+      "quantity": "٢",
+      "price_sold": 1
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "x",
+      "quantity": "2",
+      "price_sold": "1.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": null,
+    "line_refused": null
+   }
+  },
+  {
+   "label": "discount data holding -0.0",
+   "payload": {
+    "id": 1001,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "a": -0.0
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"a\": -0.0}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
       "discounts": [
        null,
        null,
@@ -12701,7 +13065,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -12723,7 +13088,8 @@
      "created_at": null
     },
     "refused": null,
-    "cents": "0.00"
+    "cents": "0.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -12750,7 +13116,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "0.00"
+    "cents": "0.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -12778,7 +13145,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -12805,7 +13173,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -12833,7 +13202,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "order_id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -12861,7 +13231,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "order_id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -12889,7 +13260,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -12917,7 +13289,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -12945,7 +13318,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -12973,7 +13347,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "expense_type_id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13001,7 +13376,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13029,7 +13405,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "description",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13057,7 +13434,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "status",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13085,7 +13463,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "120.50"
+    "cents": "120.50",
+    "past_asyncpg": false
    }
   },
   {
@@ -13113,7 +13492,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "1000.50"
+    "cents": "1000.50",
+    "past_asyncpg": false
    }
   },
   {
@@ -13141,7 +13521,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "2.67"
+    "cents": "2.67",
+    "past_asyncpg": false
    }
   },
   {
@@ -13169,7 +13550,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "2.68"
+    "cents": "2.68",
+    "past_asyncpg": false
    }
   },
   {
@@ -13197,7 +13579,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "0.13"
+    "cents": "0.13",
+    "past_asyncpg": false
    }
   },
   {
@@ -13225,7 +13608,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "-0.13"
+    "cents": "-0.13",
+    "past_asyncpg": false
    }
   },
   {
@@ -13253,7 +13637,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "1.00"
+    "cents": "1.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13281,7 +13666,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "9999999999.99"
+    "cents": "9999999999.99",
+    "past_asyncpg": false
    }
   },
   {
@@ -13309,7 +13695,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13337,7 +13724,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13365,7 +13753,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13393,7 +13782,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13429,7 +13819,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13457,7 +13848,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13485,7 +13877,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13513,7 +13906,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13541,7 +13935,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13569,7 +13964,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "0.00"
+    "cents": "0.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13597,7 +13993,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "amount",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13625,7 +14022,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "-0.00"
+    "cents": "-0.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13653,7 +14051,8 @@
      "created_at": null
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13681,7 +14080,8 @@
      "created_at": null
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13713,7 +14113,8 @@
      "created_at": null
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13741,7 +14142,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13769,11 +14171,12 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
-   "label": "-0 as an id",
+   "label": "-0.0 as an id is a float",
    "order_id": 1001,
    "entry": {
     "id": -0.0,
@@ -13784,7 +14187,7 @@
     "payment_date": "2026-01-02T12:00:00+04:00",
     "created_at": "2026-01-02T11:00:00.000000Z"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": -0.0,
@@ -13797,7 +14200,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": "id",
-    "cents": null
+    "cents": null,
+    "past_asyncpg": null
    }
   },
   {
@@ -13812,7 +14216,7 @@
     "payment_date": "2026-01-02T12:00:00",
     "created_at": "2026-01-02T11:00:00.000000Z"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 9001,
@@ -13825,7 +14229,8 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13840,7 +14245,7 @@
     "payment_date": "2026-01-02T12:00:00+04:00",
     "created_at": 20260102
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 9001,
@@ -13853,7 +14258,8 @@
      "created_at": "2026-01-02T00:00:00"
     },
     "refused": null,
-    "cents": "70.00"
+    "cents": "70.00",
+    "past_asyncpg": false
    }
   },
   {
@@ -13868,7 +14274,7 @@
     "payment_date": "2026-01-02T12:00:00+04:00",
     "created_at": "2026-01-02T11:00:00.000000Z"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 9001,
@@ -13881,7 +14287,37 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "12.00"
+    "cents": "12.00",
+    "past_asyncpg": false
+   }
+  },
+  {
+   "label": "an amount in other digits and spaces",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "　１_２.５ ",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "　１_２.５ ",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "12.50",
+    "past_asyncpg": false
    }
   },
   {
@@ -13896,7 +14332,7 @@
     "payment_date": "2026-01-02T12:00:00+04:00",
     "created_at": "2026-01-02T11:00:00.000000Z"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "row": {
      "id": 9001,
@@ -13909,7 +14345,37 @@
      "created_at": "2026-01-02T11:00:00+00:00"
     },
     "refused": null,
-    "cents": "0.00"
+    "cents": "0.00",
+    "past_asyncpg": true
+   }
+  },
+  {
+   "label": "an amount just inside 16 383 places",
+   "order_id": 1001,
+   "entry": {
+    "id": 9001,
+    "amount": "1e-16383",
+    "expense_type_id": 1,
+    "description": "Доставка",
+    "status": "paid",
+    "payment_date": "2026-01-02T12:00:00+04:00",
+    "created_at": "2026-01-02T11:00:00.000000Z"
+   },
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 9001,
+     "order_id": 1001,
+     "expense_type_id": 1,
+     "amount": "1e-16383",
+     "description": "Доставка",
+     "status": "paid",
+     "payment_date": "2026-01-02T12:00:00+04:00",
+     "created_at": "2026-01-02T11:00:00+00:00"
+    },
+    "refused": null,
+    "cents": "0.00",
+    "past_asyncpg": false
    }
   }
  ],
@@ -14126,19 +14592,28 @@
     "3",
     "7"
    ]
+  },
+  {
+   "expenses": [
+    {
+     "id": "1_0"
+    },
+    {
+     "id": "٧"
+    },
+    {
+     "id": "  8"
+    },
+    {
+     "id": "1__0"
+    }
+   ],
+   "python": [
+    "10",
+    "7",
+    "8"
+   ]
   }
- ],
- "listed_gaps": [
-  [
-   {
-    "id": "1_0"
-   }
-  ],
-  [
-   {
-    "id": "٧"
-   }
-  ]
  ],
  "iso_cases": [
   {
@@ -16066,12 +16541,47 @@
   {
    "value": 18446744073709551616,
    "python": "18446744073709551616"
+  },
+  {
+   "value": "1_0",
+   "python": "10"
+  },
+  {
+   "value": "٧",
+   "python": "7"
+  },
+  {
+   "value": " 7",
+   "python": "7"
+  },
+  {
+   "value": "1__0",
+   "python": {
+    "error": "ValueError"
+   }
+  },
+  {
+   "value": "_1",
+   "python": {
+    "error": "ValueError"
+   }
+  },
+  {
+   "value": "1_",
+   "python": {
+    "error": "ValueError"
+   }
+  },
+  {
+   "value": "　-１_２",
+   "python": "-12"
+  },
+  {
+   "value": "½",
+   "python": {
+    "error": "ValueError"
+   }
   }
- ],
- "int_gaps": [
-  "1_0",
-  "٧",
-  " 7"
  ],
  "float_cases": [
   {
@@ -16273,12 +16783,29 @@
    "python": {
     "error": "ValueError"
    }
+  },
+  {
+   "value": "١",
+   "python": "1.0"
+  },
+  {
+   "value": "١٢.5",
+   "python": "12.5"
+  },
+  {
+   "value": " ١",
+   "python": "1.0"
+  },
+  {
+   "value": "１e２",
+   "python": "100.0"
+  },
+  {
+   "value": "١٫٥",
+   "python": {
+    "error": "ValueError"
+   }
   }
- ],
- "float_gaps": [
-  "١",
-  "١٢.5",
-  " ١"
  ],
  "discount_cases": [
   {
@@ -16634,12 +17161,38 @@
     "12,2": null,
     "12,4": null
    }
+  },
+  {
+   "value": "１２",
+   "python": {
+    "12,2": "12.00",
+    "12,4": "12.0000"
+   }
+  },
+  {
+   "value": " 12",
+   "python": {
+    "12,2": "12.00",
+    "12,4": "12.0000"
+   }
+  },
+  {
+   "value": "　١_٢.٥ ",
+   "python": {
+    "12,2": "12.50",
+    "12,4": "12.5000"
+   }
+  },
+  {
+   "value": "1 2",
+   "python": {
+    "12,2": null,
+    "12,4": null
+   }
   }
  ],
  "discount_gaps": [
-  "１２",
-  "1e1000000000",
-  " 12"
+  "1e1000000000"
  ],
  "json_cases": [
   {
@@ -16775,6 +17328,16 @@
     -152485417165623.62
    ],
    "python": "[27595006953357.312, 1767992716437333.2, -152485417165623.62]"
+  },
+  {
+   "value": {
+    "a": -0.0,
+    "b": [
+     0,
+     -0.0
+    ]
+   },
+   "python": "{\"a\": -0.0, \"b\": [0, -0.0]}"
   }
  ],
  "json_gaps": [

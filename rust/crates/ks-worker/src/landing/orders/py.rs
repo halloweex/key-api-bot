@@ -7,17 +7,20 @@
 //! `float(str)`, `repr()` and `Decimal(str)` read is the shared module's,
 //! [`crate::py`], which the buyers and the stock levels read through too.
 //!
+//! Text given to `int()`, `float()` and `Decimal()` is read through the
+//! shared module, Unicode digits, whitespace and each builtin's underscores
+//! as CPython reads them ([`shared::int_of_text`], [`shared::float_of_text`],
+//! [`shared::decimal_text`]).
+//!
 //! WHAT IS NOT PORTED
 //!
-//! Text with an underscore, or with a character outside ASCII, given to
-//! `int()`; text with a numeric character outside ASCII given to `float()`,
-//! and any text outside ASCII given to `Decimal()`. CPython reads Unicode
-//! digits there, and `int()`'s grouping underscores, each builtin by rules
-//! of its own; KeyCRM serves numbers as JSON numbers or plain ASCII text.
-//! And in `discount_data`: `-0`, an integral number of 2^63 or more, and two
-//! keys that become one once NUL is taken out of them. serde_json has read
-//! the first two as floats, where Python may hold an int, and keeps no key
-//! order to say which of the two Python keeps.
+//! In `discount_data`: an integral number of 2^63 or more, and two keys
+//! that become one once NUL is taken out of them. serde_json reads an
+//! integer past u64 as a float, where Python holds an int and writes its
+//! digits, and keeps no key order to say which of the two Python keeps. A
+//! `-0.0` is Python's float: the text is read as Python's `json` reads it,
+//! `-0` the integer 0 (`Landing::ship_text`). And `Decimal()` of text whose
+//! exponent is 10^9 or more, where Python's context limits apply.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -36,20 +39,6 @@ pub enum Raise {
     Caught,
     /// CPython reads the value and this port does not: the batch is refused.
     Gap(&'static str),
-}
-
-/// ASCII whitespace as `int()` strips it (`Py_ISSPACE`).
-const C_SPACE: &[char] = &[' ', '\t', '\n', '\x0b', '\x0c', '\r'];
-/// `sys.get_int_max_str_digits()`'s default.
-pub const INT_MAX_STR_DIGITS: usize = 4300;
-
-/// Text this port reads: ASCII, and no underscore.
-fn readable(text: &str, gap: &'static str) -> Result<(), Raise> {
-    if text.is_ascii() && !text.contains('_') {
-        Ok(())
-    } else {
-        Err(Raise::Gap(gap))
-    }
 }
 
 /// A Python int, by its canonical decimal text: no leading zeros, `-` for
@@ -115,22 +104,10 @@ pub fn int(value: &Value) -> Result<Int, Raise> {
     }
 }
 
-/// `int(text)`: ASCII whitespace round an optional sign and digits.
+/// `int(text)`: the shared `int(str)` ([`shared::int_of_text`]).
 fn int_text(text: &str) -> Result<Int, Raise> {
-    readable(text, "int() of text with an underscore or outside ASCII")?;
-    let body = text.trim_matches(C_SPACE);
-    let (negative, digits) = match body.as_bytes().first() {
-        Some(b'-') => (true, &body[1..]),
-        Some(b'+') => (false, &body[1..]),
-        _ => (false, body),
-    };
-    if digits.is_empty()
-        || !digits.bytes().all(|c| c.is_ascii_digit())
-        || digits.len() > INT_MAX_STR_DIGITS
-    {
-        return Err(Raise::Caught);
-    }
-    Ok(Int::of_digits(negative, digits))
+    let (negative, digits) = shared::int_of_text(text).ok_or(Raise::Caught)?;
+    Ok(Int::of_digits(negative, &digits))
 }
 
 /// `_int_or_none`: `int(value)`, or `None` for what raises `TypeError` or
@@ -152,9 +129,6 @@ pub fn float(value: &Value) -> Result<f64, Raise> {
         Value::String(text) => match shared::float_of_text(text) {
             FloatText::Value(f) => Ok(f),
             FloatText::NotAFloat => Err(Raise::Caught),
-            FloatText::NotPorted => Err(Raise::Gap(
-                "float() of text with a numeric character outside ASCII",
-            )),
         },
         Value::Null | Value::Array(_) | Value::Object(_) => Err(Raise::Caught),
     }
@@ -326,7 +300,6 @@ fn decimal_text(text: &str) -> Result<Option<Dec>, Raise> {
         DecimalText::Infinity { .. } | DecimalText::NaN { .. } | DecimalText::Invalid => {
             return Ok(None);
         }
-        DecimalText::NotPorted => return Err(Raise::Gap("Decimal() of text outside ASCII")),
     };
     // Past a billion either way the exponent is no longer one Python reads
     // exactly: its context's limits apply.
@@ -403,10 +376,8 @@ fn dump(value: &Value, out: &mut String) -> Result<(), Raise> {
             out.push_str(&number.to_string());
         }
         Value::Number(number) => {
+            // `-0.0` is Python's float, and written as one.
             let f = number.as_f64().unwrap_or(0.0);
-            if f == 0.0 && f.is_sign_negative() {
-                return Err(Raise::Gap("discount_data: -0, an int or a float"));
-            }
             if f.fract() == 0.0 && f.abs() >= 9_223_372_036_854_775_808.0 {
                 return Err(Raise::Gap(
                     "discount_data: an integral number of 2^63 or more",
@@ -484,8 +455,12 @@ mod tests {
         assert_eq!(text(json!("\x1c7")), Err(Raise::Caught));
         assert_eq!(text(Value::Null), Err(Raise::Caught));
         assert_eq!(text(json!([7])), Err(Raise::Caught));
-        assert!(matches!(text(json!("1_0")), Err(Raise::Gap(_))));
-        assert!(matches!(text(json!("٧")), Err(Raise::Gap(_))));
+        // The shared `int(str)`: underscores between digits, and Unicode
+        // digits and whitespace, as CPython reads them.
+        assert_eq!(text(json!("1_0")), Ok("10".to_owned()));
+        assert_eq!(text(json!("٧")), Ok("7".to_owned()));
+        assert_eq!(text(json!("\u{a0}7")), Ok("7".to_owned()));
+        assert_eq!(text(json!("1__0")), Err(Raise::Caught));
         assert_eq!(text(json!("1".repeat(4301))), Err(Raise::Caught));
         assert_eq!(text(json!(1e20)), Ok("100000000000000000000".to_owned()));
         assert_eq!(
@@ -512,7 +487,8 @@ mod tests {
         assert_eq!(float(&json!("1_000.5")), Ok(1000.5));
         assert_eq!(float(&json!("1__0")), Err(Raise::Caught));
         assert_eq!(float(&json!("\u{a0}12.5\u{3000}")), Ok(12.5));
-        assert!(matches!(float(&json!("١٢")), Err(Raise::Gap(_))));
+        assert_eq!(float(&json!("١٢")), Ok(12.0));
+        assert_eq!(float(&json!("½")), Err(Raise::Caught));
     }
 
     #[test]
@@ -537,10 +513,8 @@ mod tests {
         assert_eq!(d(json!("1_0"), 12, 2), Some("10.00".to_owned()));
         assert_eq!(d(json!(" _4_0.0_5_ "), 12, 2), Some("40.05".to_owned()));
         assert_eq!(d(json!("N_a_N"), 12, 2), None);
-        assert!(matches!(
-            discount(&json!("１２"), 12, 2),
-            Err(Raise::Gap(_))
-        ));
+        assert_eq!(d(json!("１２"), 12, 2), Some("12.00".to_owned()));
+        assert_eq!(d(json!("\u{a0}12"), 12, 2), Some("12.00".to_owned()));
         // `str(f)` on a tie: …9062, the even digit, as Python writes it.
         assert_eq!(
             optional_decimal(&json!(2_113_587_819_602.906_2)).map(|d| d.map(|d| d.digits)),
@@ -564,8 +538,12 @@ mod tests {
             dumped(json!({"a": 1, "a\u{0}": 2})),
             Err(Raise::Gap(_))
         ));
-        let minus_zero: Value = serde_json::from_str("{\"a\": -0}").unwrap();
-        assert!(matches!(dumped(minus_zero), Err(Raise::Gap(_))));
+        let minus_zero: Value = serde_json::from_str("{\"a\": -0.0}").unwrap();
+        assert_eq!(
+            dumped(minus_zero),
+            Ok(Some("{\"a\": -0.0}".to_owned())),
+            "Python's float"
+        );
         assert_eq!(
             dumped(json!({"a": 2_113_587_819_602.906_2})),
             Ok(Some("{\"a\": 2113587819602.9062}".to_owned())),

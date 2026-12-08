@@ -159,7 +159,7 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
     ("a grand total with underscores", _with(grand_total="1_000"), True, False),
     ("a grand total with spaces outside ASCII", _with(grand_total="\xa01_000.5\u3000"),
      True, False),
-    ("a grand total in other digits", _with(grand_total="١٢"), True, True),
+    ("a grand total in other digits", _with(grand_total="١٢"), True, False),
     # The buyer and the manager.
     ("no buyer", _with(buyer=None), True, False),
     ("an empty buyer", _with(buyer={}), True, False),
@@ -199,7 +199,7 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
     ("discounts with underscores anywhere",
      _with(products_total="_4_085_", total_discount="1__0", discount_amount="N_a_N",
            discount_percent=" 1_0.5_e-1 "), True, False),
-    ("a discount written outside ASCII", _with(products_total="\xa012"), True, True),
+    ("a discount written outside ASCII", _with(products_total="\xa012"), True, False),
     ("discount data with floats on a tie",
      _with(discount_data={"a": 27595006953357.3125, "b": [1767992716437333.25]}), True, False),
     ("discount data that is empty", _with(discount_data=[]), True, False),
@@ -235,9 +235,14 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
     ("line discounts", _with(products=[dict(LINE, price="1.005", loyalty_discount=2.5,
                                             individual_discount="x", total_discount=0.00005)]),
      True, False),
+    # What the port did not read until К2 step 5a.
+    ("an ordered_at without an offset", _with(ordered_at="2026-01-02T10:00:00"), True, False),
+    ("an updated_at without an offset", _with(updated_at="2026-01-02T10:00:00"), True, False),
+    ("a quantity with an underscore", _with(products=[dict(LINE, quantity="1_0")]), True, False),
+    ("a quantity in other digits", _with(products=[dict(LINE, quantity="\u0662")]), True,
+     False),
+    ("discount data holding -0.0", _with(discount_data={"a": -0.0}), True, False),
     # What the port does not read.
-    ("an ordered_at without an offset", _with(ordered_at="2026-01-02T10:00:00"), True, True),
-    ("a quantity with an underscore", _with(products=[dict(LINE, quantity="1_0")]), True, True),
     ("discount data with two keys that are one", _with(discount_data={"a": 1, "a\x00": 2}),
      True, True),
     ("discount data past 2^63", _with(discount_data={"a": 2 ** 64}), True, True),
@@ -395,12 +400,16 @@ EXPENSE_ROW_CASES: List[Tuple[str, Any, Dict[str, Any], bool]] = [
      _expense(payment_date=[1], created_at={"a": 1}), False),
     ("a Z in the middle", 1001, _expense(payment_date="2026-01-02TZ12:00"), False),
     ("a timestamp in a basic form", 1001, _expense(payment_date="20260102T120000+0400"), False),
-    # What the port does not read.
-    ("-0 as an id", 1001, _expense(id=-0.0), True),
-    ("a timestamp with no offset", 1001, _expense(payment_date="2026-01-02T12:00:00"), True),
-    ("a timestamp that is an int is naive", 1001, _expense(created_at=20260102), True),
-    ("an amount in other digits", 1001, _expense(amount="١٢"), True),
-    ("an amount past 16 383 places", 1001, _expense(amount="1e-20000"), True),
+    # What the port did not read until К2 step 5a. An amount past asyncpg's
+    # places is judged and compared, and never sent (`past_asyncpg`).
+    ("-0.0 as an id is a float", 1001, _expense(id=-0.0), False),
+    ("a timestamp with no offset", 1001, _expense(payment_date="2026-01-02T12:00:00"), False),
+    ("a timestamp that is an int is naive", 1001, _expense(created_at=20260102), False),
+    ("an amount in other digits", 1001, _expense(amount="١٢"), False),
+    ("an amount in other digits and spaces", 1001, _expense(amount="\u3000１_２.５\xa0"),
+     False),
+    ("an amount past 16 383 places", 1001, _expense(amount="1e-20000"), False),
+    ("an amount just inside 16 383 places", 1001, _expense(amount="1e-16383"), False),
 ]
 
 # `_keycrm_datetime`'s values: a timestamp is the `str()` of a true value.
@@ -418,8 +427,25 @@ LISTED_CASES: List[Any] = [
     [{"id": 1}, {"id": "2"}, {"id": 3.7}, {"id": True}, {"id": None}, {"id": [1]},
      {"id": "abc"}, "x", 5, {"id": " 7 "}, {"id": 2 ** 40}, {"id": -0.0}, {}, {"id": "-8"},
      {"id": 1e20}, {"id": "1.5"}, {"id": False}],
+    [{"id": "1_0"}, {"id": "٧"}, {"id": "\xa0 8"}, {"id": "1__0"}],
 ]
-LISTED_GAPS: List[Any] = [[{"id": "1_0"}], [{"id": "٧"}]]
+
+
+# asyncpg's binary NUMERIC encoder (`pgproto` `numeric_encode_binary`) refuses
+# a number with more places than this: `DataError` at the execute.
+MAX_DSCALE = 0x3FFF
+
+
+def _past_asyncpg(value: Any) -> bool:
+    from decimal import Decimal, InvalidOperation
+
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        exponent = Decimal(value).as_tuple().exponent
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+    return isinstance(exponent, int) and -exponent > MAX_DSCALE
 
 
 def _expense_case(label: str, order_id: Any, entry: Dict[str, Any], gap: bool) -> Dict[str, Any]:
@@ -438,6 +464,7 @@ def _expense_case(label: str, order_id: Any, entry: Dict[str, Any], gap: bool) -
                     "created_at": _stamp(row.created_at)},
             "refused": _column(why),
             "cents": None if why else str(_cents(row.amount)),
+            "past_asyncpg": None if why else _past_asyncpg(row.amount),
         },
     }
 
@@ -452,7 +479,6 @@ def _expense_answers() -> Dict[str, Any]:
                                   for v in KEYCRM_DATETIME_CASES],
         "listed_cases": [{"expenses": v, "python": sorted(str(i) for i in listed_expense_ids(v))}
                          for v in LISTED_CASES],
-        "listed_gaps": LISTED_GAPS,
     }
 
 
@@ -500,8 +526,10 @@ def _iso(text: str) -> Optional[str]:
 
 INT_CASES: List[Any] = [7, 7.9, -7.9, True, False, 0.0, -0.5, 1e20, 1.5e300, " -007 ", "+0",
                         "7.0", "", "\x1c7", "\t7\n", "abc", "0x10", "--7", "+-7", "7 7", "- 7",
-                        "1" * 4300, "1" * 4301, None, [7], {}, 2 ** 64]
-INT_GAPS: List[Any] = ["1_0", "٧", "\xa07"]
+                        "1" * 4300, "1" * 4301, None, [7], {}, 2 ** 64,
+                        # The shared `int(str)`: underscores between digits,
+                        # digits and whitespace outside ASCII.
+                        "1_0", "٧", "\xa07", "1__0", "_1", "1_", "\u3000-１_２\x85", "½"]
 FLOAT_CASES: List[Any] = ["1.", ".5", " 2.5e1 ", "-Infinity", "nAn", "+inf", "  -nan ", "1e",
                           ".", "0x10", "infinit", "1e400", "1e-400", "\x1c1.5", "1.5\x00", "4.35",
                           "0.1", "123456789012345678901234567890", "1e+5", "1E-5", "+.5e1",
@@ -509,8 +537,9 @@ FLOAT_CASES: List[Any] = ["1.", ".5", " 2.5e1 ", "-Infinity", "nAn", "+inf", "  
                           # The shared `float(str)`: underscores between digits,
                           # whitespace outside ASCII.
                           "1_0", "\xa01", "1__0", "_1", "1_", "1_000.5", "1e1_0", "1_e5",
-                          "\u3000 2.5 \x85", "\u200b1", "\x1c1.5\xa0"]
-FLOAT_GAPS: List[Any] = ["١", "١٢.5", "\xa0١"]
+                          "\u3000 2.5 \x85", "\u200b1", "\x1c1.5\xa0",
+                          # Digits outside ASCII.
+                          "١", "١٢.5", "\xa0١", "１e２", "١٫٥"]
 DISCOUNT_CASES: List[Any] = [409.005, "409.005", 2.675, -0.001, "1e-50", "9999999999.995",
                              "0e20", " 12 ", "\x1c12\x1d", "12.5\x00", "Infinity", "-Inf", "NaN",
                              "sNaN", "abc", True, False, None, [1], {"a": 1}, 10000000000, "-0",
@@ -519,8 +548,10 @@ DISCOUNT_CASES: List[Any] = [409.005, "409.005", 2.675, -0.001, "1e-50", "999999
                              "1e5", "1E-2",
                              # The shared `Decimal(str)`: every underscore dropped.
                              "4_085", "1__0", " _4_0.0_5_ ", "N_a_N", "in_f", "1e1_0", "_",
-                             "\x1c_1\x1f", "-_0.00_5", "1_e_2", "s_NaN", "nan_x"]
-DISCOUNT_GAPS: List[Any] = ["１２", "1e1000000000", "\xa012"]
+                             "\x1c_1\x1f", "-_0.00_5", "1_e_2", "s_NaN", "nan_x",
+                             # Digits and whitespace outside ASCII.
+                             "１２", "\xa012", "\u3000١_٢.٥\u2029", "1\xa02"]
+DISCOUNT_GAPS: List[Any] = ["1e1000000000"]
 JSON_CASES: List[Any] = [
     [], {}, None, "x", 5, True, [0], {"loyalty": {"percent": 5, "amount": 12.5}},
     {"b": [1, 2.0, "щ\n\x01"], "a\x00": None, "c": True}, {"a\x00z": 1, "ab": 2},
@@ -532,6 +563,8 @@ JSON_CASES: List[Any] = [
     # text is one serde_json reads as the double Python's `json` reads; it
     # does not read every 17-digit text so (its best-effort float parse).
     [27595006953357.3125, 1767992716437333.25, -152485417165623.625],
+    # `-0.0` is a float, written as one; `-0` reaches the port as Python's 0.
+    {"a": -0.0, "b": [0, -0.0]},
 ]
 # A float of 2^63 or more is whole, and serde_json reads an integer past u64
 # the same way: the two cannot be told apart, so every such number is a gap.
@@ -556,10 +589,8 @@ def _builtins() -> Dict[str, Any]:
         "iso_cases": [{"text": t, "python": _iso(t)} for t in _iso_texts()],
         "int_cases": [{"value": v, "python": _attempt(lambda v=v: str(int(v)))}
                       for v in INT_CASES],
-        "int_gaps": INT_GAPS,
         "float_cases": [{"value": v, "python": _attempt(lambda v=v: repr(float(v)))}
                         for v in FLOAT_CASES],
-        "float_gaps": FLOAT_GAPS,
         "discount_cases": [{"value": v, "python": discounts(v)} for v in DISCOUNT_CASES],
         "discount_gaps": DISCOUNT_GAPS,
         "json_cases": [{"value": v, "python": discount_data_json(v)} for v in JSON_CASES],

@@ -148,21 +148,22 @@ SKIPPED: List[Tuple[str, str]] = [
     ("a row that is null", _text([VALID, None])),
 ]
 
-# What the worker refuses where Python goes on, and how many rows Python wrote.
+# Rows Python's write refuses alone (asyncpg's encoder, or Postgres, raises
+# `DataError`, and `upsert_stocks` writes the batch row by row): the rest is
+# written, that row is not.
+REFUSED_ALONE: List[Tuple[str, str]] = [
+    ("places past asyncpg's limit", _text([VALID, {"id": 51, "price": "1e-16384"}])),
+    ("a change past int4", _text([VALID, {"id": 901, "quantity": 2 ** 31 - 1}])),
+]
+
+# What the worker refuses where Python goes on, and how many rows Python
+# wrote: JSON Python's `json` reads and serde_json does not, refused whole.
 GAPS: List[Tuple[str, str, int]] = [
     ("NaN for an id, whose row Python skips", _after_valid('{"id": NaN}'), 1),
     ("a quantity past a double, whose row Python skips",
      _after_valid('{"id": 51, "quantity": 1e400}'), 1),
     ("a lone surrogate in a sku, whose row Python skips",
      _after_valid('{"id": 51, "sku": "a\\ud800b"}'), 1),
-    ("NaN as a text price, which Python stores", _text([VALID, {"id": 51, "price": "NaN"}]), 2),
-    ("a list of three for a price, which Python reads as a tuple",
-     _text([VALID, {"id": 51, "price": [0, [1, 2], -2]}]), 2),
-    ("digits outside ASCII, which Python reads", _text([VALID, {"id": 51, "price": "١٢"}]), 2),
-    ("places past asyncpg's limit, which Python writes row by row",
-     _text([VALID, {"id": 51, "price": "1e-16384"}]), 1),
-    ("a change past int4, which Python writes row by row",
-     _text([VALID, {"id": 901, "quantity": 2 ** 31 - 1}]), 1),
 ]
 
 WRITES, SKIPS = "writes", "skips"
@@ -199,7 +200,16 @@ BATCHES: List[Tuple[str, str, Expected]] = [
     ("an empty batch", "[]", WRITES),
     ("every row skipped writes nothing and is no failure",
      _text([{"id": "1"}, {"quantity": 1}]), WRITES),
+    ("NaN as a text price, which Python stores",
+     _text([VALID, {"id": 51, "price": "NaN", "purchased_price": "N_a_N"}]), WRITES),
+    ("a list of three for a price, which Python reads as a tuple",
+     _text([VALID, {"id": 51, "price": [0, [1, 2], -2], "purchased_price": [1, [5], "n"]}]),
+     WRITES),
+    ("digits and spaces outside ASCII, which Python reads",
+     _text([VALID, {"id": 51, "price": "١٢", "purchased_price": "\u00a0１.５\u3000"}]),
+     WRITES),
     *[(f"skips a row: {label}", text, SKIPS) for label, text in SKIPPED],
+    *[(f"refuses a row alone: {label}", text, SKIPS) for label, text in REFUSED_ALONE],
     *[(f"gap: {label}", text, ("gap", n)) for label, text, n in GAPS],
 ]
 
@@ -217,6 +227,9 @@ MOVED = {
     "the edges of int4": 2,
     "an empty batch": 0,
     "every row skipped writes nothing and is no failure": 0,
+    "NaN as a text price, which Python stores": 1,
+    "a list of three for a price, which Python reads as a tuple": 1,
+    "digits and spaces outside ASCII, which Python reads": 1,
 }
 
 
@@ -287,9 +300,12 @@ def _rust(path) -> Tuple[Dict[str, Any], int, str]:
 
 
 async def _levels(pool, table: str) -> List[Tuple[Any, ...]]:
+    """The levels, a NaN as its text: `Decimal('NaN')` equals nothing,
+    itself included."""
     async with pool.acquire() as conn:
-        return [tuple(r) for r in await conn.fetch(
-            f"SELECT {LEVEL_COLUMNS} FROM {table} ORDER BY id")]
+        return [tuple("NaN" if isinstance(v, Decimal) and v.is_nan() else v for v in r)
+                for r in await conn.fetch(
+                    f"SELECT {LEVEL_COLUMNS} FROM {table} ORDER BY id")]
 
 
 async def _moves(pool, table: str) -> List[Tuple[Any, ...]]:

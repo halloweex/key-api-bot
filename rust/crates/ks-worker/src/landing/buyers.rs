@@ -79,21 +79,25 @@
 //! - JSON that Python's `json` reads and serde_json does not: `NaN`,
 //!   `Infinity`, a number past f64's range, a lone surrogate escape, nesting
 //!   deeper than 128. Python reads such a batch; this refuses the file.
-//! - `-0`, an integer to Python and a float to serde_json. As an id, a
-//!   manager or a company, Python stores 0 and this skips the buyer; as a
-//!   phone or an email, Python stores `0` and this skips the buyer.
 //! - An integer past u64 or below i64, a float to serde_json, as a phone or
-//!   an email: Python stores its digits, this skips the buyer.
-//! - A stamp without a zone. Python's asyncpg sends it in the web process's
-//!   local zone, `Europe/Kyiv` in production and UTC in the harness; this
-//!   skips the buyer. Every stamp seen from KeyCRM carries a zone.
-//! - A loyalty figure given as text with a digit outside ASCII
-//!   ([`crate::py::FloatText::NotPorted`]): this refuses the batch.
+//!   an email: Python stores its digits, and a float of the same value is
+//!   written otherwise (`1e+20`), so this skips the buyer. KeyCRM's integers
+//!   are 64-bit.
+//! - A stamp without a zone, when the worker's `TZ` names no zone this
+//!   build knows ([`crate::py::local_zone`]). In the zone it names — web's,
+//!   `Europe/Kyiv` in production, UTC in the harness — a stamp without a
+//!   zone is read as Python's asyncpg sends it.
 //!
 //! A buyer skipped for one of these keeps its place in its portion, so the
 //! portions stay Python's, and its portion's other buyers are written as
-//! Python writes them. Nothing written at all and such a buyer skipped is a
-//! refusal here, where Python writes it.
+//! Python writes them: the one buyer is named, never the batch refused.
+//! Nothing written at all and such a buyer skipped is a refusal here, where
+//! Python writes it.
+//!
+//! What step 5a reads as Python does: `-0` in a file is the integer 0 (the
+//! text is read as Python's `json` reads it, `Landing::ship_text`), and a
+//! `-0.0` the float it is; a loyalty figure in digits outside ASCII
+//! ([`crate::py::float_of_text`]); a stamp without a zone, above.
 //!
 //! THE LIVE WRITE
 //!
@@ -264,23 +268,16 @@ pub enum Reason {
     /// A birthday whose year does not fit C's int.
     YearOverflow,
     // What this port cannot say (the module's docs).
-    /// `-0`, which Python reads as the integer 0.
-    MinusZero,
     /// An integer past u64 or below i64, which serde_json reads as a float.
     IntegerPastU64,
-    /// A stamp without a zone.
+    /// A stamp without a zone, where the worker knows no zone to read it in.
     NaiveStamp,
-    /// A loyalty figure's text with a digit outside ASCII.
-    UnicodeDigits,
 }
 
 impl Reason {
     /// A difference this port names rather than reproduces.
     pub fn is_gap(self) -> bool {
-        matches!(
-            self,
-            Reason::MinusZero | Reason::IntegerPastU64 | Reason::NaiveStamp | Reason::UnicodeDigits
-        )
+        matches!(self, Reason::IntegerPastU64 | Reason::NaiveStamp)
     }
 
     fn says(self) -> &'static str {
@@ -301,16 +298,12 @@ impl Reason {
             Reason::IdsNotComparable => "cannot be sorted: Python's < raises between them",
             Reason::IdNotHashable => "is a list or an object, which Python cannot hash",
             Reason::YearOverflow => "has a year past C's int, which date() raises on",
-            Reason::MinusZero => {
-                "is -0, an integer to Python and a float to this port, which does not port it"
-            }
             Reason::IntegerPastU64 => {
                 "is an integer past u64, a float to this port, which does not port it"
             }
             Reason::NaiveStamp => {
-                "has no zone, which Python sends in its local zone and this port does not"
+                "has no zone, which Python sends in its local zone, one this worker cannot name"
             }
-            Reason::UnicodeDigits => "has a digit outside ASCII, which this port does not read",
         }
     }
 }
@@ -697,17 +690,8 @@ pub fn bind(index: usize, parsed: &Parsed) -> Result<BuyerRow, Refusal> {
     let created_at = instant(parsed.created_at).map_err(|r| refuse(Field::CreatedAt, r))?;
     let updated_at = instant(parsed.updated_at).map_err(|r| refuse(Field::UpdatedAt, r))?;
     // What this port cannot say, in column order.
-    let id = known(id).map_err(|r| refuse(Field::Id, r))?;
     let phone = sent_contact(&parsed.phone).map_err(|r| refuse(Field::Phone, r))?;
     let email = sent_contact(&parsed.email).map_err(|r| refuse(Field::Email, r))?;
-    let manager_id = manager_id
-        .map(known)
-        .transpose()
-        .map_err(|r| refuse(Field::ManagerId, r))?;
-    let company_id = company_id
-        .map(known)
-        .transpose()
-        .map_err(|r| refuse(Field::CompanyId, r))?;
     let created_at = created_at.map_err(|r| refuse(Field::CreatedAt, r))?;
     let updated_at = updated_at.map_err(|r| refuse(Field::UpdatedAt, r))?;
     if let Some(reason) = parsed.contacts_not_ported {
@@ -1123,7 +1107,6 @@ fn figure(value: &Value) -> Result<f64, Reason> {
         Value::String(text) => match py::float_of_text(text) {
             FloatText::Value(value) => Ok(value),
             FloatText::NotAFloat => Err(Reason::NotAFloat),
-            FloatText::NotPorted => Err(Reason::UnicodeDigits),
         },
         _ => Err(Reason::NotAFloat),
     }
@@ -1162,8 +1145,10 @@ fn contact(value: &Value) -> Contact {
 }
 
 /// Python's `str()` of a JSON number, where serde_json's reading says what
-/// it was. A float serde_json made of an integer literal Python keeps exact
-/// (`-0`, or past u64 and below i64) cannot be told from a float literal.
+/// it was: `-0.0` is Python's float, as the text is read (`-0` is the
+/// integer 0 by then). A float serde_json made of an integer literal Python
+/// keeps exact, past u64 and below i64, cannot be told from a float
+/// literal.
 fn number_text(number: &Number) -> Result<String, Reason> {
     if let Some(integer) = number.as_i64() {
         return Ok(integer.to_string());
@@ -1172,9 +1157,6 @@ fn number_text(number: &Number) -> Result<String, Reason> {
         return Ok(integer.to_string());
     }
     let float = number.as_f64().unwrap_or(f64::NAN);
-    if float == 0.0 && float.is_sign_negative() {
-        return Err(Reason::MinusZero);
-    }
     if float >= 18_446_744_073_709_551_616.0 || float <= -9_223_372_036_854_775_808.0 {
         return Err(Reason::IntegerPastU64);
     }
@@ -1190,51 +1172,33 @@ fn sent_contact(contact: &Contact) -> Result<Option<String>, Reason> {
     }
 }
 
-/// An int4 as `_value_refusal` judges it, or `-0`, which Python reads as 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Int4 {
-    Value(i32),
-    MinusZero,
-}
-
-/// The value sent, or the gap `-0` is.
-fn known(value: Int4) -> Result<i32, Reason> {
-    match value {
-        Int4::Value(value) => Ok(value),
-        Int4::MinusZero => Err(Reason::MinusZero),
-    }
-}
-
-/// The id Python writes a buyer under, once `_refusal` let it through: its
-/// int, or 0 for `-0`.
+/// The id Python writes a buyer under, once `_refusal` let it through.
 fn written_id(parsed: &Parsed) -> i32 {
     match int4(&parsed.id, false) {
-        Ok(Some(Int4::Value(id))) => id,
+        Ok(Some(id)) => id,
         _ => 0,
     }
 }
 
 /// `_value_refusal` for an INTEGER column: null where the column takes it,
-/// an int (never a bool) inside int4. serde_json reads `-0` and an integer
-/// past u64 as floats: Python keeps the first as 0, and refuses the second
-/// as out of range, as this does.
-fn int4(value: &Value, nullable: bool) -> Result<Option<Int4>, Reason> {
+/// an int (never a bool) inside int4. serde_json reads an integer past u64
+/// as a float, which Python refuses as out of range, as this does; `-0.0`
+/// is Python's float, refused as one.
+fn int4(value: &Value, nullable: bool) -> Result<Option<i32>, Reason> {
     match value {
         Value::Null if nullable => Ok(None),
         Value::Null => Err(Reason::Null),
         Value::Number(number) => {
             if let Some(integer) = number.as_i64() {
                 return i32::try_from(integer)
-                    .map(|value| Some(Int4::Value(value)))
+                    .map(Some)
                     .map_err(|_| Reason::OutOfRange);
             }
             if number.is_u64() {
                 return Err(Reason::OutOfRange);
             }
             let float = number.as_f64().unwrap_or(f64::NAN);
-            if float == 0.0 && float.is_sign_negative() {
-                Ok(Some(Int4::MinusZero))
-            } else if float.fract() == 0.0 && float.abs() >= 9_223_372_036_854_775_808.0 {
+            if float.fract() == 0.0 && float.abs() >= 9_223_372_036_854_775_808.0 {
                 // An integer literal past i64 or u64 to Python: out of range.
                 Err(Reason::OutOfRange)
             } else {
@@ -1293,14 +1257,16 @@ fn sent(value: f64) -> Decimal {
 /// What asyncpg's timestamptz encoder makes of a stamp.
 type Sent = Result<Option<DateTime<Utc>>, Reason>;
 
-/// asyncpg's timestamptz encoder: an aware datetime as its UTC instant, or
-/// a refusal outside years 1..9999. A naive one is passed on as a gap, to be
-/// refused after every reason Python itself has.
+/// asyncpg's timestamptz encoder: a datetime as its UTC instant, a naive
+/// one read in Python's local zone ([`py::local_zone`]), or a refusal
+/// outside years 1..9999. A naive one where the worker knows no such zone
+/// is passed on as a gap, to be refused after every reason Python itself
+/// has.
 fn instant(stamp: Option<PyDateTime>) -> Result<Sent, Reason> {
     let Some(stamp) = stamp else {
         return Ok(Ok(None));
     };
-    if stamp.offset_us.is_none() {
+    if stamp.offset_us.is_none() && py::local_zone().is_none() {
         return Ok(Err(Reason::NaiveStamp));
     }
     stamp
@@ -1582,16 +1548,13 @@ mod tests {
     }
 
     #[test]
-    fn serde_json_reads_minus_zero_and_a_huge_integer_as_floats() {
-        let minus_zero: Value = serde_json::from_str("-0").unwrap();
-        assert!(minus_zero.is_f64());
+    fn serde_json_reads_a_huge_integer_as_a_float_and_minus_zero_is_pythons_float() {
+        // `-0` reaches here as Python reads it, the integer 0
+        // (`Landing::ship_text`); `-0.0` is Python's float.
+        let minus_zero: Value = serde_json::from_str("-0.0").unwrap();
         assert_eq!(
-            reason(json!({ "id": minus_zero.clone() })),
-            (Field::Id, Reason::MinusZero)
-        );
-        assert_eq!(
-            reason(json!({ "id": 1, "phone": [minus_zero] })),
-            (Field::Phone, Reason::MinusZero)
+            reason(json!({ "id": minus_zero })),
+            (Field::Id, Reason::NotInteger)
         );
         let huge: Value = serde_json::from_str("100000000000000000000").unwrap();
         assert_eq!(
@@ -1608,12 +1571,7 @@ mod tests {
     }
 
     #[test]
-    fn python_refuses_before_this_port_names_a_gap() {
-        let minus_zero: Value = serde_json::from_str("-0").unwrap();
-        assert_eq!(
-            reason(json!({ "id": minus_zero, "note": 5 })),
-            (Field::Note, Reason::NotText)
-        );
+    fn a_stamp_without_an_offset_is_read_in_the_local_zone() {
         assert_eq!(
             reason(json!({
                 "id": 1, "created_at": "2024-01-05T10:00:00",
@@ -1621,9 +1579,11 @@ mod tests {
             })),
             (Field::UpdatedAt, Reason::InstantOutOfRange)
         );
+        // The local zone is UTC unless the worker set one at start.
+        let naive = row(json!({ "id": 1, "created_at": "2024-01-05T10:00:00" })).unwrap();
         assert_eq!(
-            reason(json!({ "id": 1, "created_at": "2024-01-05T10:00:00" })),
-            (Field::CreatedAt, Reason::NaiveStamp)
+            naive.created_at.map(|at| at.to_rfc3339()).as_deref(),
+            Some("2024-01-05T10:00:00+00:00")
         );
     }
 
@@ -1663,7 +1623,12 @@ mod tests {
         };
         assert_eq!(raised(json!({"discount": "abc"})), Reason::NotAFloat);
         assert_eq!(raised(json!({"discount": [1]})), Reason::NotAFloat);
-        assert_eq!(raised(json!({"discount": "١٢"})), Reason::UnicodeDigits);
+        // `float()` reads digits and whitespace outside ASCII as CPython
+        // does.
+        assert_eq!(
+            figures(json!({"discount": "١٢", "amount": "\u{a0}3"})),
+            (12.0, 3.0)
+        );
         let first = from_api(0, &object(json!({ "loyalty": ["x"] }))).unwrap_err();
         assert_eq!(
             (first.field, first.reason),
@@ -1730,21 +1695,22 @@ mod tests {
             [
                 (Some(1), None),
                 (None, Some(Reason::InstantOutOfRange)),
-                (None, Some(Reason::NaiveStamp)),
+                (Some(3), None),
             ]
         );
         assert!(batch.portions[0].iter().any(Carried::fails_the_portion));
         assert_eq!(batch.skipped.len(), 1, "the note, before any portion");
-        // `-0` is Python's 0, and serde_json's -0.0: it sorts at 0, and is
-        // one key with 0.
+        // `-0.0` is Python's float: refused as an id, before any portion,
+        // and one key with 0.
         let zero = super::batch(&[json!({"id": 5}), json!({"id": -0.0})]).unwrap();
         assert_eq!(
             zero.portions[0]
                 .iter()
                 .map(|carried| carried.row().map(|row| row.id))
                 .collect::<Vec<_>>(),
-            [None, Some(5)]
+            [Some(5)]
         );
+        assert_eq!(zero.skipped.len(), 1);
         assert!(!zero.portions[0].iter().any(Carried::fails_the_portion));
         let one_key = super::batch(&[json!({"id": 0, "full_name": "x"}), json!({"id": -0.0})]);
         assert!(matches!(one_key, Err(Refused::EveryBuyer(skipped)) if skipped.len() == 1));

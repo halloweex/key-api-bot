@@ -177,8 +177,10 @@ LANDING_TABLES: Dict[str, Tuple[str, ...]] = {
 }
 # A live batch the worker refused for one of these reasons was Python's to
 # write when it should have been the worker's: named. The others — the switch
-# set back, a revision deployed ahead of the worker, a landing not written
-# live yet — are the protocol working.
+# set back, a landing not written live yet — are the protocol working. A
+# revision deployed ahead of the worker is no refusal since step 5a: the
+# worker claims nothing while it lasts, and Python takes each batch back
+# after its wait, which `taken_back` counts.
 LIVE_REFUSALS_NAMED = ("write", "owner", "payloads")
 
 # The conditions this files, WARN on its own layer.

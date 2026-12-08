@@ -76,6 +76,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 501,
      "sku": "S-501",
@@ -95,6 +96,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 502,
      "sku": null,
@@ -120,6 +122,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 503,
      "sku": null,
@@ -142,6 +145,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 504,
      "sku": null,
@@ -163,6 +167,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 505,
      "sku": null,
@@ -184,6 +189,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 1,
      "sku": null,
@@ -205,6 +211,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 2147483647,
      "sku": null,
@@ -225,6 +232,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 2147483647,
      "sku": null,
@@ -246,6 +254,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 506,
      "sku": null,
@@ -267,6 +276,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 507,
      "sku": null,
@@ -288,6 +298,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 508,
      "sku": null,
@@ -309,6 +320,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 509,
      "sku": null,
@@ -330,6 +342,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 510,
      "sku": null,
@@ -351,6 +364,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 511,
      "sku": null,
@@ -371,6 +385,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 512,
      "sku": null,
@@ -392,6 +407,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 513,
      "sku": null,
@@ -413,6 +429,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 514,
      "sku": null,
@@ -434,6 +451,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 515,
      "sku": null,
@@ -455,6 +473,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 516,
      "sku": null,
@@ -475,6 +494,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 517,
      "sku": null,
@@ -495,6 +515,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 518,
      "sku": null,
@@ -516,6 +537,7 @@
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 519,
      "sku": null,
@@ -900,15 +922,16 @@
    }
   },
   {
-   "label": "gap: NaN as text",
+   "label": "NaN as text",
    "payload": {
     "id": 542,
     "price": "NaN"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 542,
      "sku": null,
@@ -920,15 +943,16 @@
    }
   },
   {
-   "label": "gap: NaN spelled with underscores",
+   "label": "NaN spelled with underscores",
    "payload": {
     "id": 543,
     "purchased_price": "N_a_N"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 543,
      "sku": null,
@@ -940,7 +964,7 @@
    }
   },
   {
-   "label": "gap: a list of three, read as a tuple",
+   "label": "a list of three, read as a tuple",
    "payload": {
     "id": 544,
     "price": [
@@ -952,10 +976,11 @@
      -2
     ]
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 544,
      "sku": null,
@@ -967,15 +992,43 @@
    }
   },
   {
-   "label": "gap: digits outside ASCII",
+   "label": "a NaN tuple",
+   "payload": {
+    "id": 547,
+    "price": [
+     1,
+     [
+      5
+     ],
+     "n"
+    ]
+   },
+   "gap": false,
+   "python": {
+    "refused": null,
+    "why": null,
+    "past_asyncpg": false,
+    "sent": {
+     "id": 547,
+     "sku": null,
+     "price": "NaN",
+     "purchased_price": null,
+     "quantity": 0,
+     "reserve": 0
+    }
+   }
+  },
+  {
+   "label": "digits outside ASCII",
    "payload": {
     "id": 545,
     "price": "١٢"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": false,
     "sent": {
      "id": 545,
      "sku": null,
@@ -987,20 +1040,63 @@
    }
   },
   {
-   "label": "gap: places past asyncpg's limit",
+   "label": "digits and spaces outside ASCII",
+   "payload": {
+    "id": 548,
+    "purchased_price": " １.５　"
+   },
+   "gap": false,
+   "python": {
+    "refused": null,
+    "why": null,
+    "past_asyncpg": false,
+    "sent": {
+     "id": 548,
+     "sku": null,
+     "price": null,
+     "purchased_price": "1.50",
+     "quantity": 0,
+     "reserve": 0
+    }
+   }
+  },
+  {
+   "label": "places past asyncpg's limit",
    "payload": {
     "id": 546,
     "price": "1e-16384"
    },
-   "gap": true,
+   "gap": false,
    "python": {
     "refused": null,
     "why": null,
+    "past_asyncpg": true,
     "sent": {
      "id": 546,
      "sku": null,
      "price": "0.00",
      "purchased_price": null,
+     "quantity": 0,
+     "reserve": 0
+    }
+   }
+  },
+  {
+   "label": "a cost past asyncpg's limit",
+   "payload": {
+    "id": 549,
+    "purchased_price": "0e-20000"
+   },
+   "gap": false,
+   "python": {
+    "refused": null,
+    "why": null,
+    "past_asyncpg": true,
+    "sent": {
+     "id": 549,
+     "sku": null,
+     "price": null,
+     "purchased_price": "0.00",
      "quantity": 0,
      "reserve": 0
     }

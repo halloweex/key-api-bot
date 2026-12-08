@@ -87,6 +87,9 @@ use ks_core::pg::{PgError, within};
 use ks_core::watermark;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
+use sqlx::encode::IsNull;
+use sqlx::error::BoxDynError;
+use sqlx::postgres::{PgArgumentBuffer, PgTypeInfo};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use super::offers;
@@ -188,9 +191,6 @@ pub enum Reason {
     Nul,
     NotANumber,
     TooLarge,
-    /// A price Python stores and this port cannot: NaN written as text, or
-    /// text outside ASCII. The batch is refused, never the row skipped.
-    NotPorted,
 }
 
 /// A row this port does not write, and why.
@@ -361,8 +361,8 @@ pub fn deduplicated(stocks: &[Value]) -> Vec<(usize, Value)> {
 pub struct StockRow {
     pub id: i32,
     pub sku: Option<String>,
-    pub price: Option<Decimal>,
-    pub purchased_price: Option<Decimal>,
+    pub price: Option<Money>,
+    pub purchased_price: Option<Money>,
     pub quantity: i32,
     pub reserve: i32,
     /// `stock.get("id")`, `stock.get("quantity", 0)` and
@@ -424,45 +424,166 @@ pub fn bind(index: usize, stock: &Value) -> Result<StockRow, Refusal> {
     })
 }
 
-/// `_money_refusal` for `NUMERIC(12,2)`, and the value Postgres stores: the
-/// exact number rounded half away from zero to the cent.
-pub fn money(value: Option<&Value>) -> Result<Option<Decimal>, Reason> {
+/// A money column's value as asyncpg sends it and Postgres keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Money {
+    /// The exact number rounded half away from zero to the cent, as
+    /// Postgres rounds what asyncpg sends.
+    Cents(Decimal),
+    /// NaN, which `_money_refusal` lets through and `NUMERIC` stores.
+    NaN,
+    /// A number written with more than [`MAX_DSCALE`] places, which
+    /// `_money_refusal` lets through and asyncpg's encoder refuses: a data
+    /// error at the execute, which costs its row, written alone, and never
+    /// the rest (`upsert_stocks`' retry row by row). Never sent. The cents
+    /// are what `_cents` compares (an order expense's amount).
+    PastAsyncpg(Decimal),
+}
+
+/// `NUMERIC`'s binary NaN: no digits, weight 0, the NaN sign, scale 0.
+const NUMERIC_NAN: [u8; 8] = [0, 0, 0, 0, 0xC0, 0, 0, 0];
+
+impl sqlx::Type<Postgres> for Money {
+    fn type_info() -> PgTypeInfo {
+        <Decimal as sqlx::Type<Postgres>>::type_info()
+    }
+}
+
+impl sqlx::Encode<'_, Postgres> for Money {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        match self {
+            Money::Cents(cents) => {
+                <Decimal as sqlx::Encode<'_, Postgres>>::encode_by_ref(cents, buf)
+            }
+            Money::NaN => {
+                buf.extend_from_slice(&NUMERIC_NAN);
+                Ok(IsNull::No)
+            }
+            Money::PastAsyncpg(_) => Err("a number past asyncpg's places is never sent".into()),
+        }
+    }
+}
+
+/// `_money_refusal` for `NUMERIC(12,2)`, and the value Postgres stores
+/// ([`Money`]).
+pub fn money(value: Option<&Value>) -> Result<Option<Money>, Reason> {
     let limit = Decimal::from(10_i64.pow(MONEY.0 - MONEY.1));
-    let exact = match value {
+    let (exact, past_asyncpg) = match value {
         None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(text)) => python_decimal(text)?,
-        // `Decimal((sign, digits, exponent))`: Python reads a list of three
-        // as that tuple, and this port does not. Any other list it refuses.
-        Some(Value::Array(items)) if items.len() == 3 => return Err(Reason::NotPorted),
+        Some(Value::String(text)) => match python_decimal(text)? {
+            Exact::NaN => return Ok(Some(Money::NaN)),
+            Exact::Number {
+                value,
+                past_asyncpg,
+            } => (value, past_asyncpg),
+        },
+        // `Decimal((sign, digits, exponent))`: a list of three is read as
+        // that tuple. Any other list is refused.
+        Some(Value::Array(items)) if items.len() == 3 => match tuple_decimal(items)? {
+            Exact::NaN => return Ok(Some(Money::NaN)),
+            Exact::Number {
+                value,
+                past_asyncpg,
+            } => (value, past_asyncpg),
+        },
         Some(Value::Array(_) | Value::Object(_)) => return Err(Reason::NotANumber),
         Some(value) => match Num::of(value).ok_or(Reason::NotANumber)? {
             Num::Int(i) if i.unsigned_abs() >= 10_u128.pow(MONEY.0 - MONEY.1) => {
                 return Err(Reason::TooLarge);
             }
-            Num::Int(i) => Decimal::from_i128_with_scale(i, 0),
+            Num::Int(i) => (Decimal::from_i128_with_scale(i, 0), false),
             Num::Float(f) if f.abs() >= 1e10 => return Err(Reason::TooLarge),
             // The float's binary value. Below a hundredth of a cent the two
             // agree on zero.
-            Num::Float(f) => Decimal::from_f64_retain(f).unwrap_or(Decimal::ZERO),
+            Num::Float(f) => (Decimal::from_f64_retain(f).unwrap_or(Decimal::ZERO), false),
         },
     };
     let cents = exact.round_dp_with_strategy(MONEY.1, RoundingStrategy::MidpointAwayFromZero);
     if cents.abs() >= limit {
         return Err(Reason::TooLarge);
     }
-    Ok(Some(cents))
+    Ok(Some(if past_asyncpg {
+        Money::PastAsyncpg(cents)
+    } else {
+        Money::Cents(cents)
+    }))
+}
+
+/// What `Decimal(value)` is before `_money_refusal`'s rounding: NaN, or a
+/// number (its leading digits, [`python_decimal`]) and whether asyncpg's
+/// encoder refuses its places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exact {
+    NaN,
+    Number { value: Decimal, past_asyncpg: bool },
+}
+
+/// `Decimal((sign, digits, exponent))` of a list of three, as CPython's C
+/// `_decimal` reads one (`dectuple_as_str`): a sign of 0 or 1, an exponent
+/// that is an int or `F` (an infinity), `n` or `N` (NaN), and digits 0..9,
+/// a boolean an int throughout; any other shape raises `ValueError`, which
+/// `_money_refusal` refuses. The number is then the text it spells.
+fn tuple_decimal(items: &[Value]) -> Result<Exact, Reason> {
+    let int = |value: &Value| match value {
+        Value::Bool(value) => Some(i128::from(*value)),
+        Value::Number(number) => number
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| number.as_u64().map(i128::from)),
+        _ => None,
+    };
+    let sign = match int(&items[0]) {
+        Some(0) => "+",
+        Some(1) => "-",
+        _ => return Err(Reason::NotANumber),
+    };
+    // `PyLong_AsSsize_t`: past it, OverflowError, refused as well.
+    let exponent = match &items[2] {
+        Value::String(special) if special == "F" => None,
+        Value::String(special) if special == "n" || special == "N" => {
+            // The digits are still read, and refused when they are not digits.
+            digits_of(&items[1], int)?;
+            return Ok(Exact::NaN);
+        }
+        value => Some(
+            int(value)
+                .filter(|exponent| i64::try_from(*exponent).is_ok())
+                .ok_or(Reason::NotANumber)?,
+        ),
+    };
+    let digits = digits_of(&items[1], int)?;
+    let Some(exponent) = exponent else {
+        return Err(Reason::TooLarge);
+    };
+    match python_decimal(&format!("{sign}{digits}E{exponent}"))? {
+        Exact::NaN => Err(Reason::NotANumber),
+        number => Ok(number),
+    }
+}
+
+/// The coefficient of a decimal tuple: a list of the digits 0..9.
+fn digits_of(value: &Value, int: impl Fn(&Value) -> Option<i128>) -> Result<String, Reason> {
+    let Value::Array(digits) = value else {
+        return Err(Reason::NotANumber);
+    };
+    digits
+        .iter()
+        .map(|digit| match int(digit) {
+            Some(digit @ 0..=9) => Ok(char::from(b'0' + u8::try_from(digit).unwrap_or(0))),
+            _ => Err(Reason::NotANumber),
+        })
+        .collect()
 }
 
 /// `Decimal(text)` as Python 3.14's C decimal reads it: the shared parse,
 /// [`py::decimal_text`] (the spaces around stripped, every underscore
-/// dropped wherever it stands, measured on the interpreter). Then
-/// `_money_refusal`'s verdict, then asyncpg's limit on decimal places. NaN,
-/// a value past that limit, and text outside ASCII are not ported.
-fn python_decimal(text: &str) -> Result<Decimal, Reason> {
+/// dropped wherever it stands, a Unicode digit read as its ASCII one,
+/// measured on the interpreter). Then `_money_refusal`'s verdict on its
+/// magnitude, and asyncpg's limit on decimal places.
+fn python_decimal(text: &str) -> Result<Exact, Reason> {
     let number = match py::decimal_text(text) {
         DecimalText::Number(number) => number,
-        // NaN is a price Python stores and rust_decimal cannot hold.
-        DecimalText::NaN { .. } | DecimalText::NotPorted => return Err(Reason::NotPorted),
+        DecimalText::NaN { .. } => return Ok(Exact::NaN),
         DecimalText::Infinity { .. } => return Err(Reason::TooLarge),
         DecimalText::Invalid => return Err(Reason::NotANumber),
     };
@@ -495,12 +616,13 @@ fn python_decimal(text: &str) -> Result<Decimal, Reason> {
     }
     // asyncpg refuses to send it, and Python then writes the batch row by
     // row, each in a transaction of its own.
-    if python_exponent < -MAX_DSCALE {
-        return Err(Reason::NotPorted);
-    }
+    let past_asyncpg = python_exponent < -MAX_DSCALE;
     // Under a ten-thousandth it rounds to no cents, whatever its sign.
     if significant.is_empty() || adjusted < -4 {
-        return Ok(Decimal::ZERO);
+        return Ok(Exact::Number {
+            value: Decimal::ZERO,
+            past_asyncpg,
+        });
     }
     // The leading digits down to 10^-28, at most 28 of them: what is dropped
     // lies far below the half cent that decides the rounding, and dropping
@@ -520,7 +642,10 @@ fn python_decimal(text: &str) -> Result<Decimal, Reason> {
             value = value.checked_mul(Decimal::TEN).ok_or(Reason::TooLarge)?;
         }
     }
-    Ok(if negative { -value } else { value })
+    Ok(Exact::Number {
+        value: if negative { -value } else { value },
+        past_asyncpg,
+    })
 }
 
 /// One movement, as `plan_stock_movements` plans it and asyncpg sends it.
@@ -603,19 +728,18 @@ pub fn plan(
     Ok(movements)
 }
 
-/// The batch as Python handles it: deduplicated, then every row judged; a
-/// row Python stores and this port cannot refuses the batch.
-pub fn rows(stocks: &[Value]) -> Result<(Vec<StockRow>, Vec<Refusal>), Refusal> {
+/// The batch as Python handles it: deduplicated, then every row judged,
+/// the rows `stock_refusal` refuses set aside to be said.
+pub fn rows(stocks: &[Value]) -> (Vec<StockRow>, Vec<Refusal>) {
     let mut kept = Vec::new();
     let mut skipped = Vec::new();
     for (index, stock) in deduplicated(stocks) {
         match bind(index, &stock) {
             Ok(row) => kept.push(row),
-            Err(refusal) if refusal.reason == Reason::NotPorted => return Err(refusal),
             Err(refusal) => skipped.push(refusal),
         }
     }
-    Ok((kept, skipped))
+    (kept, skipped)
 }
 
 /// The upsert, for `table`: `_upsert` with the table named.
@@ -730,43 +854,97 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> 
 /// rows written once the batch is deduplicated. A row Python skips is
 /// skipped and said here. A batch with none kept writes nothing, the owner
 /// rows unchecked, as Python's writer returns before its transaction. A
-/// batch Python refuses or writes row by row, or a write that fails, is
-/// refused whole, nothing written, for Python to write itself.
+/// value asyncpg or Postgres refuses ([`Stop::Data`]) rolls the batch back,
+/// and it is written row by row, each row in a transaction of its own with
+/// its own read of the previous state, the row refused skipped and said, as
+/// Python's retry writes it. A write that fails otherwise is refused whole,
+/// what it began rolled back, for Python to write itself.
 pub async fn ship_live(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Value {
-    let (rows, skipped) = match rows(stocks) {
-        Ok(kept) => kept,
-        Err(refusal) => return k2_live::refusal(k2_live::Reason::Write, refusal.to_string()),
-    };
+    let (rows, skipped) = rows(stocks);
     for refusal in &skipped {
         tracing::error!("inventory: {refusal}; not written");
     }
     if rows.is_empty() {
         return json!({ ANSWER_KEY: 0 });
     }
-    match write_live(pool, timeout, &rows).await {
-        Ok(moved) => {
+    let live =
+        |group: Vec<StockRow>, _whole: bool| async move { live_group(pool, timeout, &group).await };
+    match one_by_one(&rows, live).await {
+        Ok((written, moved)) => {
             tracing::info!(
-                "inventory: {} stock row(s) written live, {moved} movement(s) recorded",
-                rows.len()
+                "inventory: {written} stock row(s) written live, {moved} movement(s) recorded"
             );
-            json!({ ANSWER_KEY: rows.len() })
+            json!({ ANSWER_KEY: written })
         }
-        Err(refused) => refused,
+        Err(Stop::Owner(refused)) => refused,
+        Err(Stop::Failed(error)) => k2_live::write_failed(&error),
+        Err(Stop::Data(why)) => k2_live::refusal(k2_live::Reason::Write, why),
     }
 }
 
-async fn write_live(pool: &PgPool, timeout: Duration, rows: &[StockRow]) -> Result<usize, Value> {
-    let failed = |why: String| k2_live::refusal(k2_live::Reason::Write, why);
-    let mut tx = within(timeout, pool.begin())
+/// Why a group of rows did not commit, its transaction rolled back.
+enum Stop {
+    /// A value one row carries that asyncpg cannot send or Postgres refuses
+    /// (SQLSTATE class 22): `upsert_stocks` writes the batch again row by
+    /// row, and skips the row it stops on.
+    Data(String),
+    /// The chain's owner rows do not all stand: `k2_live::owned`'s answer.
+    Owner(Value),
+    /// Any other failure: the batch stops.
+    Failed(PgError),
+}
+
+impl From<PgError> for Stop {
+    fn from(error: PgError) -> Stop {
+        if k2_live::is_data_error(&error) {
+            Stop::Data(error.to_string())
+        } else {
+            Stop::Failed(error)
+        }
+    }
+}
+
+/// `upsert_stocks`' loop: the batch in one transaction (`write(rows,
+/// true)`); on a data error, each row in one of its own (`write(row,
+/// false)`), a row stopped by a data error skipped and said, any other
+/// failure the end of it. The rows written and the movements recorded.
+async fn one_by_one<F, Fut>(rows: &[StockRow], write: F) -> Result<(usize, usize), Stop>
+where
+    F: Fn(Vec<StockRow>, bool) -> Fut,
+    Fut: Future<Output = Result<usize, Stop>>,
+{
+    match write(rows.to_vec(), true).await {
+        Ok(moved) => return Ok((rows.len(), moved)),
+        Err(Stop::Data(why)) => tracing::warn!(
+            "inventory: a batch of {} stock row(s) was refused ({why}); writing it row by row",
+            rows.len()
+        ),
+        Err(other) => return Err(other),
+    }
+    let (mut written, mut moved) = (0, 0);
+    for row in rows {
+        match write(vec![row.clone()], false).await {
+            Ok(n) => {
+                written += 1;
+                moved += n;
+            }
+            Err(Stop::Data(why)) => {
+                tracing::error!("inventory: stock {} refused by Postgres: {why}", row.id);
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok((written, moved))
+}
+
+/// One transaction of the live write: the owner rows, then `land`.
+async fn live_group(pool: &PgPool, timeout: Duration, rows: &[StockRow]) -> Result<usize, Stop> {
+    let mut tx = within(timeout, pool.begin()).await?;
+    k2_live::owned(&mut tx, timeout, &offers::OWNED)
         .await
-        .map_err(|error| failed(error.to_string()))?;
-    k2_live::owned(&mut tx, timeout, &offers::OWNED).await?;
-    let moved = land(&mut tx, timeout, &Statements::live(), rows)
-        .await
-        .map_err(failed)?;
-    within(timeout, tx.commit())
-        .await
-        .map_err(|error| failed(error.to_string()))?;
+        .map_err(Stop::Owner)?;
+    let moved = land(&mut tx, timeout, &Statements::live(), rows).await?;
+    within(timeout, tx.commit()).await?;
     Ok(moved)
 }
 
@@ -776,52 +954,96 @@ pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
     json!({ ERROR_KEY: error })
 }
 
-/// One transaction: the batch into the shadows (`land`), then the state
-/// row. Rows skipped are logged; a batch with none kept writes the state row
-/// alone.
+/// The batch into the shadows as the live write writes it (`one_by_one`),
+/// and the state row: in the batch's own transaction when it commits whole,
+/// else alone after the rows. Rows skipped are logged; a batch with none
+/// kept writes the state row alone.
 async fn write(pool: &PgPool, timeout: Duration, stocks: &[Value]) -> Result<usize, String> {
-    let fail = |error: PgError| error.to_string();
-    let (rows, skipped) = rows(stocks).map_err(|refusal| refusal.to_string())?;
+    let (rows, skipped) = rows(stocks);
     for refusal in &skipped {
         tracing::error!("inventory: {refusal}; not written to the shadow");
     }
-    let mut tx = within(timeout, pool.begin()).await.map_err(fail)?;
-    if !rows.is_empty() {
-        land(&mut tx, timeout, &Statements::shadow(), &rows).await?;
+    let whole = rows.len();
+    let shadow = |group: Vec<StockRow>, stamp: bool| async move {
+        shadow_group(pool, timeout, &group, stamp.then_some(whole)).await
+    };
+    match one_by_one(&rows, shadow).await {
+        Ok((written, _)) if written == whole => Ok(written),
+        Ok((written, _)) => {
+            stamp_shadow(pool, timeout, written)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(written)
+        }
+        Err(Stop::Owner(answer)) => Err(answer.to_string()),
+        Err(Stop::Failed(error)) => Err(error.to_string()),
+        Err(Stop::Data(why)) => Err(why),
     }
-    let written = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+}
+
+/// One transaction of the shadow write: `land`, and the state row when
+/// `stamp` carries the rows to stamp it with.
+async fn shadow_group(
+    pool: &PgPool,
+    timeout: Duration,
+    rows: &[StockRow],
+    stamp: Option<usize>,
+) -> Result<usize, Stop> {
+    let mut tx = within(timeout, pool.begin()).await?;
+    let moved = if rows.is_empty() {
+        0
+    } else {
+        land(&mut tx, timeout, &Statements::shadow(), rows).await?
+    };
+    if let Some(written) = stamp {
+        within(
+            timeout,
+            sqlx::query(watermark::MARK_OK_SQL)
+                .bind(SHADOW_STATE)
+                .bind(i64::try_from(written).unwrap_or(i64::MAX))
+                .execute(&mut *tx),
+        )
+        .await?;
+    }
+    within(timeout, tx.commit()).await?;
+    Ok(moved)
+}
+
+/// The shadow's state row alone, after a batch written row by row.
+async fn stamp_shadow(pool: &PgPool, timeout: Duration, written: usize) -> Result<(), PgError> {
     within(
         timeout,
         sqlx::query(watermark::MARK_OK_SQL)
             .bind(SHADOW_STATE)
-            .bind(written)
-            .execute(&mut *tx),
+            .bind(i64::try_from(written).unwrap_or(i64::MAX))
+            .execute(pool),
     )
-    .await
-    .map_err(fail)?;
-    within(timeout, tx.commit()).await.map_err(fail)?;
-    Ok(rows.len())
+    .await?;
+    Ok(())
 }
 
 /// `_write_stock_rows` on `tx`, for a batch of one row or more: the
 /// previous levels and the products read, the plan, the batch's one
 /// instant, the levels upserted with it, then, when anything moved, the
 /// allocator put above every id and the movements inserted. The movements
-/// recorded, or why the batch stops, its transaction to be rolled back.
+/// recorded, or why the batch stops, its transaction to be rolled back. A
+/// price asyncpg's encoder refuses stops it where Python's upsert does, and
+/// a movement it cannot send where Python's insert does, the allocator's
+/// floor (a `setval`, which no rollback undoes) put first as Python puts
+/// it; each before any row of its statement is sent, as asyncpg encodes a
+/// batch's rows before it sends them.
 async fn land(
     tx: &mut Transaction<'_, Postgres>,
     timeout: Duration,
     statements: &Statements,
     rows: &[StockRow],
-) -> Result<usize, String> {
-    let fail = |error: PgError| error.to_string();
-    let unread = |error: sqlx::Error| PgError::Sql(error).to_string();
+) -> Result<usize, Stop> {
+    let unread = |error: sqlx::Error| Stop::Failed(PgError::Sql(error));
     // The previous state inside the transaction that overwrites it: the
     // whole correctness of the delta.
     let mut current: HashMap<i32, (i32, i32)> = HashMap::new();
-    let stored_levels = within(timeout, sqlx::query(statements.levels).fetch_all(&mut **tx))
-        .await
-        .map_err(fail)?;
+    let stored_levels =
+        within(timeout, sqlx::query(statements.levels).fetch_all(&mut **tx)).await?;
     for row in &stored_levels {
         let level = (
             row.try_get(1).map_err(unread)?,
@@ -834,21 +1056,28 @@ async fn land(
         timeout,
         sqlx::query(statements.products).fetch_all(&mut **tx),
     )
-    .await
-    .map_err(fail)?;
+    .await?;
     for row in &stored_offers {
         products.insert(
             row.try_get(0).map_err(unread)?,
             row.try_get(1).map_err(unread)?,
         );
     }
-    let movements = plan(rows, &current, &products)
-        .map_err(|reason| format!("a movement asyncpg cannot send: {reason:?}"))?;
+    let movements = plan(rows, &current, &products);
     let now: DateTime<Utc> = within(timeout, sqlx::query(NOW_SQL).fetch_one(&mut **tx))
-        .await
-        .map_err(fail)?
+        .await?
         .try_get(0)
         .map_err(unread)?;
+    if let Some(row) = rows.iter().find(|row| {
+        [row.price, row.purchased_price]
+            .iter()
+            .any(|money| matches!(money, Some(Money::PastAsyncpg(_))))
+    }) {
+        return Err(Stop::Data(format!(
+            "stock {}: a price with more than {MAX_DSCALE} places, which asyncpg does not send",
+            row.id
+        )));
+    }
     for row in rows {
         within(
             timeout,
@@ -862,13 +1091,19 @@ async fn land(
                 .bind(now)
                 .execute(&mut **tx),
         )
-        .await
-        .map_err(fail)?;
+        .await?;
     }
+    let movements = match movements {
+        Ok(movements) => movements,
+        Err(reason) => {
+            within(timeout, sqlx::query(statements.floor).execute(&mut **tx)).await?;
+            return Err(Stop::Data(format!(
+                "a movement asyncpg cannot send as int4 ({reason:?})"
+            )));
+        }
+    };
     if !movements.is_empty() {
-        within(timeout, sqlx::query(statements.floor).execute(&mut **tx))
-            .await
-            .map_err(fail)?;
+        within(timeout, sqlx::query(statements.floor).execute(&mut **tx)).await?;
         for movement in &movements {
             within(
                 timeout,
@@ -885,8 +1120,7 @@ async fn land(
                     .bind(MOVEMENT_SOURCE)
                     .execute(&mut **tx),
             )
-            .await
-            .map_err(fail)?;
+            .await?;
         }
     }
     Ok(movements.len())
@@ -978,7 +1212,8 @@ mod tests {
 
     #[test]
     fn money_is_decimal_of_the_value_rounded_to_the_cent() {
-        let d = |text: &str| Some(Decimal::from_str(text).unwrap());
+        let d = |text: &str| Some(Money::Cents(Decimal::from_str(text).unwrap()));
+        let past = |text: &str| Some(Money::PastAsyncpg(Decimal::from_str(text).unwrap()));
         assert_eq!(money(Some(&json!(2.675))), Ok(d("2.67")));
         assert_eq!(money(Some(&json!("2.675"))), Ok(d("2.68")));
         assert_eq!(money(Some(&json!(" 1_000.5 "))), Ok(d("1000.50")));
@@ -995,30 +1230,38 @@ mod tests {
         // Python 3.14 drops every underscore, wherever it stands (measured).
         assert_eq!(money(Some(&json!("1__0"))), Ok(d("10.00")));
         assert_eq!(money(Some(&json!("_1_"))), Ok(d("1.00")));
-        assert_eq!(money(Some(&json!("N_a_N"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("N_a_N"))), Ok(Some(Money::NaN)));
         assert_eq!(money(Some(&json!("in_f"))), Err(Reason::TooLarge));
         assert_eq!(money(Some(&json!("5."))), Ok(d("5.00")));
         assert_eq!(money(Some(&json!("."))), Err(Reason::NotANumber));
         assert_eq!(money(Some(&json!("1e"))), Err(Reason::NotANumber));
         assert_eq!(money(Some(&json!("+-1"))), Err(Reason::NotANumber));
         assert_eq!(money(Some(&json!("Infinity"))), Err(Reason::TooLarge));
-        assert_eq!(money(Some(&json!("NaN"))), Err(Reason::NotPorted));
-        assert_eq!(money(Some(&json!("nan12"))), Err(Reason::NotPorted));
+        // NaN, which `_money_refusal` lets through and NUMERIC stores; its
+        // payload is not sent.
+        assert_eq!(money(Some(&json!("NaN"))), Ok(Some(Money::NaN)));
+        assert_eq!(money(Some(&json!("nan12"))), Ok(Some(Money::NaN)));
         assert_eq!(money(Some(&json!("nanx"))), Err(Reason::NotANumber));
         // A zero's `adjusted()` is its exponent.
         assert_eq!(money(Some(&json!("0e9"))), Ok(d("0.00")));
         assert_eq!(money(Some(&json!("0e10"))), Err(Reason::TooLarge));
-        // asyncpg's limit on decimal places.
+        // asyncpg's limit on decimal places: past it, never sent.
         assert_eq!(money(Some(&json!("1e-16383"))), Ok(d("0.00")));
-        assert_eq!(money(Some(&json!("1e-16384"))), Err(Reason::NotPorted));
-        assert_eq!(money(Some(&json!("0e-20000"))), Err(Reason::NotPorted));
-        assert_eq!(money(Some(&json!("١٢"))), Err(Reason::NotPorted));
+        assert_eq!(money(Some(&json!("1e-16384"))), Ok(past("0.00")));
+        assert_eq!(money(Some(&json!("0e-20000"))), Ok(past("0.00")));
+        // Digits outside ASCII, as `Decimal()` reads them.
+        assert_eq!(money(Some(&json!("١٢"))), Ok(d("12.00")));
+        assert_eq!(money(Some(&json!("\u{a0}12\u{3000}"))), Ok(d("12.00")));
         assert_eq!(money(Some(&json!("9999999999.995"))), Err(Reason::TooLarge));
         assert_eq!(
             money(Some(&json!(10_000_000_000_i64))),
             Err(Reason::TooLarge)
         );
         assert_eq!(money(Some(&json!([1]))), Err(Reason::NotANumber));
-        assert_eq!(money(Some(&json!([0, [1, 2], -2]))), Err(Reason::NotPorted));
+        // A list of three is `Decimal((sign, digits, exponent))`.
+        assert_eq!(money(Some(&json!([0, [1, 2], -2]))), Ok(d("0.12")));
+        assert_eq!(money(Some(&json!([1, [5], 0]))), Ok(d("-5.00")));
+        assert_eq!(money(Some(&json!([0, [], "n"]))), Ok(Some(Money::NaN)));
+        assert_eq!(money(Some(&json!([2, [1], 0]))), Err(Reason::NotANumber));
     }
 }

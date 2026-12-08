@@ -18,7 +18,8 @@
 //!    compared with. A batch with nothing to write or delete answers from
 //!    that read: no transaction, and no owner row looked at, as Python's
 //!    takes no latch.
-//! 4. One transaction: the statement timeout; the chain's four owner rows,
+//! 4. One transaction (one per order after a value Postgres refuses, as
+//!    below): the statement timeout; the chain's four owner rows,
 //!    checked where Python claims them ([`k2_live::owned`]); the decider's
 //!    read under lock; the expenses' read under lock, the stale ones
 //!    deleted, what was deleted kept in `app.expense_deletions` under a
@@ -34,6 +35,17 @@
 //!    was dropped is recorded on the signal's state row (Python records it
 //!    at once, on a second connection, which the worker's login has none
 //!    to spare for); the deleted expenses are said at INFO.
+//!
+//! A value Postgres refuses (`DataError`) rolls the transaction back, and
+//! the batch is written again as Python writes it (`_one_by_one`): each
+//! order with its own expenses and listing in a transaction of its own,
+//! then the expenses and listings of no order in the batch, together. An
+//! order that fails alone is refused, `Postgres refused: DataError`, in
+//! [`REFUSED_ORDERS_KEY`] and counted in [`FAILED_KEY`]; the others are
+//! written. Every row this port writes has passed Python's judgement, so
+//! the two values asyncpg's encoder refuses (a timestamp outside years
+//! 1..9999, an expense amount past 16 383 places) are found before they
+//! are sent, where Python's encoder raises.
 //!
 //! The answer is `UpsertResult` with the expenses in their state, under keys
 //! Python reads back as its writer's own return
@@ -52,9 +64,11 @@
 //!   repairs ledger those words in `app.order_backfill_misses`, and this port
 //!   does not word them as Python does. A refused expense is skipped and
 //!   said, as Python skips it: it changes no answer;
-//! - a value Postgres refuses, which Python writes order by order, and any
-//!   statement that fails, the capture of the deletions included: Python's
-//!   own capture then runs, and stamps a failure of its own in its own words;
+//! - any statement that fails other than with a data error, the capture of
+//!   the deletions included: Python's own capture then runs, and stamps a
+//!   failure of its own in its own words. A failure that passes (a lost
+//!   connection, a lock or a deadlock) is written again by the live loop
+//!   first (`k2_live::RETRY_BUDGET`);
 //! - a chain whose owner rows do not all stand: Python claims them, and
 //!   writes the chain's marker, which the worker cannot reach.
 //!
@@ -62,7 +76,7 @@
 //! and the transaction take the same one, and it is back in the pool before
 //! a dropped mark is recorded.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -75,10 +89,10 @@ use sqlx::{Acquire, PgConnection, PgPool, Postgres, Transaction};
 use super::expenses::{self, ExpenseRow};
 use super::py::Int;
 use super::{
-    ANSWER_KEY, Deleted, LIVE_EXPENSES_DELETE, LIVE_EXPENSES_STORED, LIVE_EXPENSES_STORED_IDLE,
-    LIVE_EXPENSES_UPSERT, LIVE_LINES_DELETE, LIVE_LINES_INSERT, LIVE_STORED, LIVE_STORED_IDLE,
-    LIVE_UPSERT, LineRow, Mode, OrderRow, Plan, StoredExpense, decide, expense_in_range, in_range,
-    plan_into, stored_expense, utc,
+    ANSWER_KEY, Deleted, Group, LIVE_EXPENSES_DELETE, LIVE_EXPENSES_STORED,
+    LIVE_EXPENSES_STORED_IDLE, LIVE_EXPENSES_UPSERT, LIVE_LINES_DELETE, LIVE_LINES_INSERT,
+    LIVE_STORED, LIVE_STORED_IDLE, LIVE_UPSERT, LineRow, Mode, OrderRow, POSTGRES_REFUSED, Plan,
+    StoredExpense, decide, in_range, plan_into, stored_expense, unsendable, utc,
 };
 use crate::catalogue_versions::captures_on;
 use crate::k2_live::{self, Reason};
@@ -153,6 +167,45 @@ struct Written {
     deleted: Vec<Deleted>,
     /// Versions archived, for the log.
     versions: usize,
+    /// The orders Postgres refused alone, in the batch's order:
+    /// `Postgres refused: DataError` each.
+    refused: Vec<i32>,
+}
+
+impl Written {
+    /// One committed transaction's, added to the batch's.
+    fn absorb(&mut self, one: Written) {
+        self.written.extend(one.written);
+        self.skipped += one.skipped;
+        self.deferred += one.deferred;
+        self.expenses += one.expenses;
+        self.deleted.extend(one.deleted);
+        self.versions += one.versions;
+    }
+}
+
+/// Why a transaction stopped: a value Postgres refuses, which Python meets
+/// by writing the batch order by order, or a refusal for Python to write
+/// the batch itself (`k2_live::refusal`).
+enum Stop {
+    Data(String),
+    Refused(Value),
+}
+
+impl From<Value> for Stop {
+    fn from(refusal: Value) -> Stop {
+        Stop::Refused(refusal)
+    }
+}
+
+/// A statement's failure: a data error stops the transaction for the
+/// batch to be written order by order, any other is the batch refused.
+fn stopped(error: PgError) -> Stop {
+    if k2_live::is_data_error(&error) {
+        Stop::Data(error.to_string())
+    } else {
+        Stop::Refused(k2_live::write_failed(&error))
+    }
 }
 
 /// К2 step 4: the batch into the live tables as Python's writer writes it,
@@ -180,12 +233,14 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value], mod
             }
             tracing::info!(
                 "Upserted {}/{} orders to Postgres live (written={}, skipped_unchanged={}, \
-                 deferred_to_full_sync={}, versions={}, expenses={}, expenses_deleted={})",
+                 deferred_to_full_sync={}, refused={}, versions={}, expenses={}, \
+                 expenses_deleted={})",
                 written.written.len() + written.skipped,
                 plan.orders.len(),
                 written.written.len(),
                 written.skipped,
                 written.deferred,
+                written.refused.len(),
                 written.versions,
                 written.expenses,
                 written.deleted.len()
@@ -216,17 +271,24 @@ fn refused_orders(plan: &Plan) -> Option<String> {
 }
 
 /// `UpsertResult` and the expenses in their state, as the worker answers
-/// them. A batch with a refused order never gets here ([`refused_orders`]):
-/// its refusals, and Python's words for them, are Python's own answer.
+/// them. A batch with an order the parse or the judgement refuses never
+/// gets here ([`refused_orders`]): its refusals, and Python's words for
+/// them, are Python's own answer. Those Postgres refused alone are said in
+/// Python's words, `Postgres refused: DataError`.
 fn answer(plan: &Plan, written: &Written) -> Value {
     debug_assert!(plan.refusals.is_empty() && plan.unidentified == 0);
+    let refused: Vec<Value> = written
+        .refused
+        .iter()
+        .map(|id| json!([id, POSTGRES_REFUSED]))
+        .collect();
     json!({
         ANSWER_KEY: written.written.len() + written.skipped,
         CHANGED_KEY: written.written,
         SKIPPED_KEY: written.skipped,
-        FAILED_KEY: plan.refusals.len() + plan.unidentified,
+        FAILED_KEY: plan.refusals.len() + plan.unidentified + written.refused.len(),
         DEFERRED_KEY: written.deferred,
-        REFUSED_ORDERS_KEY: Vec::<Value>::new(),
+        REFUSED_ORDERS_KEY: refused,
         UNPARSEABLE_KEY: plan.unparsed.len() + plan.unidentified,
         DELETED_KEY: written.deleted.len(),
         EXPENSES_KEY: written.expenses,
@@ -234,11 +296,13 @@ fn answer(plan: &Plan, written: &Written) -> Value {
 }
 
 fn failed(error: PgError) -> Value {
-    k2_live::refusal(Reason::Write, error.to_string())
+    k2_live::write_failed(&error)
 }
 
-/// The read before the latch and, unless it answers, the transaction, on
-/// one connection; then a dropped mark recorded, the connection given back.
+/// The read before the latch and, unless it answers, the transactions, on
+/// one connection: the whole batch, or after a value Postgres refuses one
+/// per order and one for the rest (`_one_by_one`); then each dropped mark
+/// recorded, the connection given back.
 async fn write_live(
     pool: &PgPool,
     timeout: Duration,
@@ -249,16 +313,66 @@ async fn write_live(
     if let Some(idle) = idle(&mut conn, timeout, plan, mode).await.map_err(failed)? {
         return Ok(idle);
     }
-    let mut tx = within(timeout, (&mut *conn).begin())
-        .await
-        .map_err(failed)?;
-    let (written, marked) = write_in(&mut tx, timeout, plan, mode).await?;
-    within(timeout, tx.commit()).await.map_err(failed)?;
+    let mut done = Written::default();
+    let mut dropped: Vec<String> = Vec::new();
+    let mut groups: VecDeque<Group> = VecDeque::from([Group::all(plan)]);
+    let mut one_by_one = false;
+    while let Some(group) = groups.pop_front() {
+        let mut tx = within(timeout, (&mut *conn).begin())
+            .await
+            .map_err(failed)?;
+        let stop = match write_in(&mut tx, timeout, plan, &group, mode).await {
+            Ok((written, marked)) => match within(timeout, tx.commit()).await {
+                Ok(()) => {
+                    done.absorb(written);
+                    if let Err(why) = marked {
+                        dropped.push(why);
+                    }
+                    continue;
+                }
+                Err(error) => stopped(error),
+            },
+            Err(stop) => {
+                // Rolled back, as Python's `async with conn.transaction()`
+                // is; a rollback that fails leaves the connection to the
+                // next `begin`, which says so.
+                let _ = within(timeout, tx.rollback()).await;
+                stop
+            }
+        };
+        let why = match stop {
+            Stop::Refused(refusal) => return Err(refusal),
+            Stop::Data(why) => why,
+        };
+        if !one_by_one {
+            one_by_one = true;
+            groups = Group::one_by_one(plan);
+            tracing::warn!(
+                "orders: a batch of {} order(s) was refused (DataError: {why}); writing it \
+                 order by order",
+                plan.orders.len()
+            );
+            continue;
+        }
+        if group.orders.is_empty() {
+            let ids: Vec<i32> = group
+                .expenses
+                .iter()
+                .map(|&i| plan.expenses[i].id)
+                .collect();
+            tracing::error!("orders: expense(s) {ids:?} refused by Postgres: DataError ({why})");
+        }
+        for &i in &group.orders {
+            let id = plan.orders[i].0.id;
+            tracing::error!("orders: order {id} refused by Postgres: DataError ({why})");
+            done.refused.push(id);
+        }
+    }
     drop(conn);
-    if let Err(why) = marked {
+    for why in dropped {
         k2_live::mark_dropped(pool, timeout, &why).await;
     }
-    Ok(written)
+    Ok(done)
 }
 
 /// `_stored_stamps`: `{id: updated_at}` of the ids Postgres holds, read by
@@ -349,67 +463,57 @@ async fn idle(
     Ok(Some(written))
 }
 
-/// The writer's transaction, statement for statement; what it did, and
-/// whether the derivation's mark held.
+/// The writer's transaction for one group of the batch, statement for
+/// statement; what it did, and whether the derivation's mark held.
 async fn write_in(
     tx: &mut Transaction<'_, Postgres>,
     timeout: Duration,
     plan: &Plan,
+    group: &Group,
     mode: Mode,
-) -> Result<(Written, Result<(), String>), Value> {
+) -> Result<(Written, Result<(), String>), Stop> {
     within(
         timeout,
         sqlx::query(STATEMENT_TIMEOUT_SQL).execute(&mut **tx),
     )
     .await
-    .map_err(failed)?;
+    .map_err(stopped)?;
     // Where Python claims the owner rows: a claim of rows that stand writes
     // nothing, and the worker may write none.
     k2_live::owned(tx, timeout, &OWNED).await?;
     // The decider's read is the write decision, under lock.
-    let rows: Vec<&OrderRow> = plan.orders.iter().map(|(row, _)| row).collect();
+    let rows: Vec<&OrderRow> = group.orders.iter().map(|&i| &plan.orders[i].0).collect();
     let stored = stamps(tx, timeout, LIVE_STORED.as_str(), &rows)
         .await
-        .map_err(failed)?;
+        .map_err(stopped)?;
     let (write, skipped, deferred) = decide(&rows, &stored, mode);
     // And the expenses' read, under lock too: what is new or moved is
     // written, what KeyCRM no longer lists deleted.
-    let costs: Vec<&ExpenseRow> = plan.expenses.iter().collect();
-    let (changed, stale) = if costs.is_empty() && plan.listed.is_empty() {
+    let costs: Vec<&ExpenseRow> = group.expenses.iter().map(|&i| &plan.expenses[i]).collect();
+    let (changed, stale) = if costs.is_empty() && group.listed.is_empty() {
         (Vec::new(), Vec::new())
     } else {
         let held = stored_expenses(
             tx,
             timeout,
             LIVE_EXPENSES_STORED.as_str(),
-            &plan.listed,
+            &group.listed,
             &costs,
         )
         .await
-        .map_err(failed)?;
-        expenses::changes(&costs, &plan.listed, &plan.all_listed, &held)
+        .map_err(stopped)?;
+        expenses::changes(&costs, &group.listed, &plan.all_listed, &held)
     };
-    // What asyncpg refuses to send, before anything is written: Python
-    // writes such a batch order by order.
+    // What asyncpg's encoder refuses to send, before anything is written:
+    // Python's raises `DataError` on it.
     if let Some(&bad) = write.iter().find(|&&i| !in_range(rows[i])) {
-        return Err(k2_live::refusal(
-            Reason::Write,
-            format!(
-                "order {}: a timestamp whose instant is outside years 1..9999, which Postgres \
-                 refuses from Python: Python writes the batch order by order",
-                rows[bad].id
-            ),
-        ));
+        return Err(Stop::Data(format!(
+            "order {}: a timestamp whose instant is outside years 1..9999",
+            rows[bad].id
+        )));
     }
-    if let Some(bad) = changed.iter().find(|cost| !expense_in_range(cost)) {
-        return Err(k2_live::refusal(
-            Reason::Write,
-            format!(
-                "expense {}: a timestamp whose instant is outside years 1..9999, which Postgres \
-                 refuses from Python: Python writes the batch order by order",
-                bad.id
-            ),
-        ));
+    if let Some(bad) = changed.iter().find(|cost| !cost.sendable()) {
+        return Err(Stop::Data(unsendable(bad)));
     }
     let mut deleted: Vec<Deleted> = Vec::new();
     if !stale.is_empty() {
@@ -420,7 +524,7 @@ async fn write_in(
                 .fetch_all(&mut **tx),
         )
         .await
-        .map_err(failed)?;
+        .map_err(stopped)?;
     }
     if !deleted.is_empty() && captures_on() {
         keep_deletions(tx, &deleted).await.map_err(|error| {
@@ -438,15 +542,15 @@ async fn write_in(
                     .bind(cost.id)
                     .bind(cost.order_id)
                     .bind(cost.expense_type_id)
-                    .bind(cost.amount)
+                    .bind(cost.sent.amount)
                     .bind(&cost.description)
                     .bind(&cost.status)
-                    .bind(utc(cost.payment_date))
-                    .bind(utc(cost.created_at))
+                    .bind(utc(cost.sent.payment_date))
+                    .bind(utc(cost.sent.created_at))
                     .execute(&mut **tx),
             )
             .await
-            .map_err(failed)?;
+            .map_err(stopped)?;
         }
         stamp(tx, timeout, super::LIVE_EXPENSES, changed.len()).await?;
     }
@@ -454,7 +558,10 @@ async fn write_in(
     let mut versions = 0;
     let mut marked = Ok(());
     if !write.is_empty() {
-        let lines: Vec<&LineRow> = write.iter().flat_map(|&i| &plan.orders[i].1).collect();
+        let lines: Vec<&LineRow> = write
+            .iter()
+            .flat_map(|&i| &plan.orders[group.orders[i]].1)
+            .collect();
         (versions, marked) =
             write_orders(tx, timeout, &write, &rows, &written, &lines, mode).await?;
     }
@@ -466,6 +573,7 @@ async fn write_in(
             expenses: costs.len(),
             deleted,
             versions,
+            refused: Vec::new(),
         },
         marked,
     ))
@@ -482,7 +590,7 @@ async fn write_orders(
     written: &[i32],
     lines: &[&LineRow],
     mode: Mode,
-) -> Result<(usize, Result<(), String>), Value> {
+) -> Result<(usize, Result<(), String>), Stop> {
     for &i in write {
         let row = rows[i];
         within(
@@ -508,7 +616,7 @@ async fn write_orders(
                 .execute(&mut **tx),
         )
         .await
-        .map_err(failed)?;
+        .map_err(stopped)?;
     }
     // A version of every header that moved, read as written: in the
     // transaction that wrote it, after the upsert's COALESCE.
@@ -520,7 +628,7 @@ async fn write_orders(
             .fetch_all(&mut **tx),
     )
     .await
-    .map_err(failed)?
+    .map_err(stopped)?
     .len();
     if versions > 0 {
         tracing::info!(
@@ -536,7 +644,7 @@ async fn write_orders(
                 .execute(&mut **tx),
         )
         .await
-        .map_err(failed)?;
+        .map_err(stopped)?;
         // One row per line id, the later one's, where the first stood.
         let mut kept: Vec<&LineRow> = Vec::new();
         let mut at: HashMap<i64, usize> = HashMap::new();
@@ -568,7 +676,7 @@ async fn write_orders(
                     .execute(&mut **tx),
             )
             .await
-            .map_err(failed)?;
+            .map_err(stopped)?;
         }
     }
     stamp(tx, timeout, super::LIVE_TABLE, written.len()).await?;
@@ -579,9 +687,11 @@ async fn write_orders(
     }
     // Last, in a savepoint of its own around `mark`'s: no mark without the
     // rows, and a mark that fails costs nothing else.
-    let mut outer = within(timeout, (&mut **tx).begin()).await.map_err(failed)?;
+    let mut outer = within(timeout, (&mut **tx).begin())
+        .await
+        .map_err(stopped)?;
     let marked = k2_live::mark(&mut outer).await;
-    within(timeout, outer.commit()).await.map_err(failed)?;
+    within(timeout, outer.commit()).await.map_err(stopped)?;
     Ok((versions, marked))
 }
 
@@ -591,7 +701,7 @@ async fn stamp(
     timeout: Duration,
     table: &str,
     rows: usize,
-) -> Result<(), Value> {
+) -> Result<(), Stop> {
     within(
         timeout,
         sqlx::query(watermark::MARK_OK_SQL)
@@ -601,7 +711,7 @@ async fn stamp(
     )
     .await
     .map(|_| ())
-    .map_err(failed)
+    .map_err(stopped)
 }
 
 /// `analytics_captures.capture_in_transaction` for the deleted expenses:
@@ -690,13 +800,15 @@ mod tests {
             expenses: 4,
             deleted: vec![(9, 1, None, Decimal::ONE)],
             versions: 1,
+            refused: vec![7],
         };
         let answered = answer(&batch, &written);
         assert_eq!(
             answered,
             json!({
-                "orders": 3, "changed_ids": [1], "skipped_unchanged": 2, "failed": 0,
-                "deferred_to_full_sync": 3, "refused_orders": [], "unparseable": 0,
+                "orders": 3, "changed_ids": [1], "skipped_unchanged": 2, "failed": 1,
+                "deferred_to_full_sync": 3,
+                "refused_orders": [[7, "Postgres refused: DataError"]], "unparseable": 0,
                 "expenses_deleted": 1, "expenses": 4,
             })
         );

@@ -22,10 +22,12 @@ row and contacts.
 
 The differences the module names (`landing/buyers.rs`) are pinned apart:
 files Python reads and the worker refuses (`NaN`, `Infinity`, a number past
-f64, a lone surrogate, nesting past 128, a loyalty figure in other digits),
-and buyers Python writes and the worker skips (`-0`, an integer past u64, a
-stamp without a zone). Either way the worker writes less, never a different
-row.
+f64, a lone surrogate, nesting past 128), and a buyer Python writes and the
+worker skips (an integer past u64 for a contact). Either way the worker
+writes less, never a different row. What К2 step 5a closed is written as
+Python writes it (`READ_AS_PYTHON`): `-0`, a stamp without a zone (in the
+process's zone, which the worker reads as Python does), a figure in other
+digits.
 
 The shadow tables and their grants are made here, by the statements the
 revision that brings them to production will run. Until that revision
@@ -172,6 +174,22 @@ def _skipped() -> List[Tuple[str, str]]:
 
 
 SHAPES = _shapes()
+# What the worker refused or skipped until К2 step 5a, written as Python
+# writes it: `VALID` and the other. (label, text)
+READ_AS_PYTHON: List[Tuple[str, str]] = [
+    ("-0 for an id", _after_valid('{"id": -0, "full_name": "Zero"}')),
+    ("-0 for a phone", _after_valid('{"id": 51, "phone": [-0]}')),
+    # A bare `-0` is false and no email at all, on both sides; in the list
+    # it is Python's "0".
+    ("-0 for a second email", _after_valid('{"id": 51, "email": ["x@example.com", -0]}')),
+    ("-0 for a manager", _after_valid('{"id": 51, "manager": {"id": -0}}')),
+    ("-0 for a company", _after_valid('{"id": 51, "company": {"id": -0}}')),
+    ("-0.0 for a phone", _after_valid('{"id": 51, "phone": ["p", -0.0]}')),
+    ("a stamp without a zone", _text([VALID, {"id": 51, "created_at": "2024-01-05T10:00:00"}])),
+    ("a date for a stamp", _text([VALID, {"id": 51, "updated_at": "2024-01-05"}])),
+    ("a discount in Arabic-Indic digits",
+     _text([VALID, {"id": 51, "loyalty": [{"discount": "١٢", "amount": "\u3000１_０\xa0"}]}])),
+]
 WRITES = [
     # 48 buyers out of order, one of them seeded: its contacts are replaced.
     ("the production shape, out of order",
@@ -201,6 +219,7 @@ WRITES = [
      _text([buyer_payload(i) for i in range(5)]
            + [{"id": 1700, "created_at": "0001-01-01T00:00:00+04:00"}]), 5),
     *[(f"skips a buyer: {label}", text, 1) for label, text in _skipped()],
+    *[(f"reads as Python: {label}", text, 2) for label, text in READ_AS_PYTHON],
 ]
 # Batches Python refuses whole, writing nothing.
 REFUSES = "refuses"
@@ -223,9 +242,9 @@ STOPPED: List[Tuple[str, str]] = [
 BATCHES: List[Tuple[str, str, Union[int, str]]] = [
     *WRITES, *[(f"refused: {label}", text, REFUSES) for label, text in STOPPED]]
 
-# Files Python reads and serde_json does not, or a figure this port does not
-# read: Python writes `VALID` and skips or writes the other, and the worker
-# refuses the batch. (label, text, what Python writes)
+# Files Python reads and serde_json does not: Python writes `VALID` and
+# skips or writes the other, and the worker refuses the batch. (label, text,
+# what Python writes)
 REFUSED_BY_THE_WORKER: List[Tuple[str, str, int]] = [
     ("NaN for an id", _after_valid('{"id": NaN}'), 1),
     ("NaN for a discount", _after_valid('{"id": 51, "loyalty": [{"discount": NaN}]}'), 1),
@@ -235,23 +254,12 @@ REFUSED_BY_THE_WORKER: List[Tuple[str, str, int]] = [
     ("a lone surrogate in a phone", _after_valid('{"id": 51, "phone": ["a\\ud800b"]}'), 1),
     ("nesting past 128",
      _after_valid('{"id": 51, "note": ' + "[" * 130 + "]" * 130 + "}"), 1),
-    ("a discount in Arabic-Indic digits",
-     _text([VALID, {"id": 51, "loyalty": [{"discount": "١٢"}]}]), 2),
 ]
 # Buyers Python writes and the worker skips, writing the rest:
 # (label, text, the buyer's id).
 SKIPPED_BY_THE_WORKER: List[Tuple[str, str, int]] = [
-    ("-0 for an id", _after_valid('{"id": -0, "full_name": "Zero"}'), 0),
-    ("-0 for a phone", _after_valid('{"id": 51, "phone": [-0]}'), 51),
-    # A bare `-0` is false and no email at all, on both sides; in the list
-    # it is Python's "0".
-    ("-0 for a second email", _after_valid('{"id": 51, "email": ["x@example.com", -0]}'), 51),
-    ("-0 for a manager", _after_valid('{"id": 51, "manager": {"id": -0}}'), 51),
-    ("-0 for a company", _after_valid('{"id": 51, "company": {"id": -0}}'), 51),
     ("an integer past u64 for a phone",
      _after_valid('{"id": 51, "phone": ["p", 100000000000000000000]}'), 51),
-    ("a stamp without a zone", _text([VALID, {"id": 51, "created_at": "2024-01-05T10:00:00"}]), 51),
-    ("a date for a stamp", _text([VALID, {"id": 51, "updated_at": "2024-01-05"}]), 51),
 ]
 
 

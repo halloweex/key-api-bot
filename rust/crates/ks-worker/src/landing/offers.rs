@@ -40,12 +40,16 @@
 //! instead (`k2_live::owned`): the worker may write no row of
 //! `meta.chain_watermarks`. Nothing else: no statement timeout, no lock, no
 //! state row, no derivation signal. And Python retries a batch row by row
-//! when Postgres refuses a value with a data error. Every value
+//! when Postgres refuses a value with a data error, and so does this (К2
+//! step 5a): each row in a transaction of its own, the owner rows checked
+//! in each, and a row that fails alone is said and not counted. Every value
 //! `offer_refusal` lets through fits the columns, so that retry is
-//! unreachable from what this port writes. Here a data error, like any
-//! failed statement, rolls the batch back and refuses it whole, and Python
-//! writes it, its retry included.
+//! unreachable from what this port writes; it is here so that no data error
+//! refuses a batch Python would write. Any other failed statement rolls the
+//! batch back and refuses it whole, for Python to write; one that passes (a
+//! lost connection, a lock) is written again by the live loop first.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -309,12 +313,13 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -
 /// `pg_inventory_write.upsert_offers` writes it — one transaction: the owner
 /// rows, every kept row upserted in the order served with a null
 /// `synced_at`, then the stamp over their ids; no state row — and the
-/// step's answer, `{"offers": n}`, `n` the rows kept, an id served twice
-/// counted twice, as Python counts them. A row Python skips is skipped and
-/// said here. A batch with none kept writes nothing, the owner rows
-/// unchecked, as Python's writer returns before its transaction. A batch
-/// Python refuses, or a write that fails, is refused whole, nothing
-/// written, for Python to write (or refuse) itself.
+/// step's answer, `{"offers": n}`, `n` the rows written, an id served
+/// twice counted twice, as Python counts them. A row Python skips is
+/// skipped and said here. A batch with none kept writes nothing, the owner
+/// rows unchecked, as Python's writer returns before its transaction. A
+/// value Postgres refuses is written row by row, as Python writes it. A
+/// batch Python refuses, or a write that fails otherwise, is refused whole,
+/// nothing written, for Python to write (or refuse) itself.
 pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
     let batch = match batch(payloads) {
         Ok(batch) => batch,
@@ -327,14 +332,64 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> 
         return json!({ ANSWER_KEY: 0 });
     }
     match write_live(pool, timeout, &batch.rows).await {
-        Ok(()) => json!({ ANSWER_KEY: batch.rows.len() }),
+        Ok(written) => json!({ ANSWER_KEY: written }),
         Err(refused) => refused,
     }
 }
 
-async fn write_live(pool: &PgPool, timeout: Duration, rows: &[OfferRow]) -> Result<(), Value> {
-    let failed = |error: PgError| k2_live::refusal(k2_live::Reason::Write, error.to_string());
-    let mut tx = within(timeout, pool.begin()).await.map_err(failed)?;
+/// Why a transaction stopped: a value Postgres refuses, which Python meets
+/// row by row, or a refusal for Python to write the batch itself.
+enum Stop {
+    Data(String),
+    Refused(Value),
+}
+
+impl From<Value> for Stop {
+    fn from(refusal: Value) -> Stop {
+        Stop::Refused(refusal)
+    }
+}
+
+fn stopped(error: PgError) -> Stop {
+    if k2_live::is_data_error(&error) {
+        Stop::Data(error.to_string())
+    } else {
+        Stop::Refused(k2_live::write_failed(&error))
+    }
+}
+
+/// `upsert_offers`' loop: the batch in one transaction, or after a value
+/// Postgres refuses, each row in one of its own; the rows written.
+async fn write_live(pool: &PgPool, timeout: Duration, rows: &[OfferRow]) -> Result<usize, Value> {
+    let mut groups: VecDeque<Vec<&OfferRow>> = VecDeque::from([rows.iter().collect()]);
+    let mut one_by_one = false;
+    let mut written = 0;
+    while let Some(group) = groups.pop_front() {
+        match write_group(pool, timeout, &group).await {
+            Ok(()) => written += group.len(),
+            Err(Stop::Refused(refusal)) => return Err(refusal),
+            Err(Stop::Data(why)) if !one_by_one => {
+                one_by_one = true;
+                groups = rows.iter().map(|row| vec![row]).collect();
+                tracing::warn!(
+                    "inventory: a batch of {} offer(s) was refused (DataError: {why}); writing \
+                     it row by row",
+                    rows.len()
+                );
+            }
+            Err(Stop::Data(why)) => tracing::error!(
+                "inventory: offer {} refused by Postgres: DataError ({why})",
+                group[0].id
+            ),
+        }
+    }
+    Ok(written)
+}
+
+/// One transaction of `upsert_offers`: the owner rows checked, every row
+/// upserted in the order served, then the stamp over their ids.
+async fn write_group(pool: &PgPool, timeout: Duration, rows: &[&OfferRow]) -> Result<(), Stop> {
+    let mut tx = within(timeout, pool.begin()).await.map_err(stopped)?;
     k2_live::owned(&mut tx, timeout, &OWNED).await?;
     for row in rows {
         within(
@@ -347,7 +402,7 @@ async fn write_live(pool: &PgPool, timeout: Duration, rows: &[OfferRow]) -> Resu
                 .execute(&mut *tx),
         )
         .await
-        .map_err(failed)?;
+        .map_err(stopped)?;
     }
     let ids: Vec<i32> = rows.iter().map(|row| row.id).collect();
     within(
@@ -357,8 +412,8 @@ async fn write_live(pool: &PgPool, timeout: Duration, rows: &[OfferRow]) -> Resu
             .execute(&mut *tx),
     )
     .await
-    .map_err(failed)?;
-    within(timeout, tx.commit()).await.map_err(failed)?;
+    .map_err(stopped)?;
+    within(timeout, tx.commit()).await.map_err(stopped)?;
     Ok(())
 }
 

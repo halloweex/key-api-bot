@@ -466,13 +466,10 @@ async def live(monkeypatch):
 BATCHES = [(case, label, text, expected)
            for case in CASES for label, text, expected in case.harness.BATCHES]
 
-# The harnesses' named gaps the journal closes. It hands the worker what
-# Python parsed, written again (`k2_journal.encode`): Python reads `-0` as the
-# integer 0 and the journal writes `0`, so the worker reads an integer and
-# writes the batch as Python does. NaN, a lone surrogate and a title the port
-# does not case arrive as they were, and are refused.
-JOURNAL_CLOSES = {("categories", "gap: -0 for an id"), ("categories", "gap: -0 for a parent"),
-                  ("products", "gap: -0 for an id"), ("products", "gap: -0 for a category")}
+# The harnesses' named gaps the journal closes: none since К2 step 5a, when
+# the port read `-0` as Python does. NaN and a lone surrogate arrive as they
+# were, and are refused.
+JOURNAL_CLOSES: Set[Tuple[str, str]] = set()
 
 
 def test_the_gaps_the_journal_closes_are_the_harnesses():
@@ -569,6 +566,81 @@ async def test_a_worker_that_is_down_costs_the_wait_and_python_writes(live, monk
     await asyncio.sleep(6)
     after = await _last_live(pool)
     assert after["answer"] == entry["answer"] and not after["claimed"]
+
+
+@pytest.mark.asyncio
+async def test_a_database_at_another_revision_is_waited_out_never_refused(live, monkeypatch):
+    """Step 5a: while `meta.alembic_version` is not the worker's build's, the
+    worker claims nothing, and Python takes the batch back after its wait;
+    with the revision back, the worker writes the next one. Kills: a worker
+    that answers `revision` (a refusal), or claims a batch it then cannot
+    answer as its build was proven to."""
+    pool, _ = live
+    from core import k2_executor
+    from core.store import AnalyticsStore
+
+    monkeypatch.setattr(k2_executor, "WAIT_S", 2.0)
+    await _seed(pool)
+    await _switch(pool, "rust")
+    async with pool.acquire() as conn:
+        revision = await conn.fetchval("SELECT version_num FROM meta.alembic_version")
+        await conn.execute("UPDATE meta.alembic_version SET version_num = $1",
+                           "0000_not_this_build")
+    try:
+        assert await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Нова"}]) == 1
+        entry = await _last_live(pool)
+        assert entry is not None and not entry["claimed"], entry
+        assert entry["answer"].get("fallback") == "python", entry
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE meta.alembic_version SET version_num = $1", revision)
+    monkeypatch.setattr(k2_executor, "_down_until", 0.0)
+    monkeypatch.setattr(k2_executor, "WAIT_S", 30.0)
+    assert await AnalyticsStore().upsert_expense_types([{"id": 2, "name": "Друга"}]) == 1
+    entry = await _last_live(pool)
+    assert entry is not None and entry["claimed"], entry
+    assert "refused" not in entry["answer"], entry
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(f"SELECT name FROM {LIVE} WHERE id = 2") == "Друга"
+
+
+@pytest.mark.asyncio
+async def test_a_failure_that_passes_is_written_again_by_the_worker_never_refused(live):
+    """Step 5a: Postgres answers the worker's write with a deadlock twice;
+    the worker writes the batch again, the third time through, and answers
+    as the writer would. Kills: a worker that refuses a batch on a failure
+    that passes, retries without end, or stamps its own retry mark."""
+    pool, _ = live
+    from core.store import AnalyticsStore
+
+    await _seed(pool)
+    await _switch(pool, "rust")
+    async with pool.acquire() as conn:
+        await conn.execute("CREATE SEQUENCE IF NOT EXISTS app.k2_live_test_tries")
+        await conn.execute("SELECT setval('app.k2_live_test_tries', 1, false)")
+        # As its owner: the worker's login may not draw from the sequence.
+        await conn.execute(
+            "CREATE OR REPLACE FUNCTION app.k2_live_test_deadlocks() RETURNS trigger "
+            "LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN "
+            "IF nextval('app.k2_live_test_tries') <= 2 THEN "
+            "RAISE EXCEPTION 'a deadlock the test made' USING ERRCODE = '40P01'; END IF; "
+            "RETURN NEW; END $$")
+        await conn.execute(
+            f"CREATE TRIGGER k2_live_test_deadlocks BEFORE INSERT ON {LIVE} FOR EACH ROW "
+            "EXECUTE FUNCTION app.k2_live_test_deadlocks()")
+    try:
+        assert await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Нова"}]) == 1
+        entry = await _last_live(pool)
+        assert entry is not None and entry["claimed"], entry
+        assert entry["answer"] == {"expense_types": 1}, entry
+        async with pool.acquire() as conn:
+            assert await conn.fetchval(f"SELECT name FROM {LIVE} WHERE id = 1") == "Нова"
+            assert await conn.fetchval("SELECT last_value FROM app.k2_live_test_tries") >= 3
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute(f"DROP TRIGGER IF EXISTS k2_live_test_deadlocks ON {LIVE}")
+            await conn.execute("DROP FUNCTION IF EXISTS app.k2_live_test_deadlocks()")
+            await conn.execute("DROP SEQUENCE IF EXISTS app.k2_live_test_tries")
 
 
 @pytest.mark.asyncio
@@ -1020,32 +1092,32 @@ def _as_the_worker_answers(python: Dict[str, Any]) -> Dict[str, Any]:
             "expenses_deleted": python["expenses_deleted"], "expenses": python["expenses"]}
 
 
-# The orders' named gaps the journal closes: it hands the worker what Python
-# parsed, written again, and Python reads `-0` as the integer 0.
-ORDERS_JOURNAL_CLOSES = {"gap: -0 as an id", "gap: -0 as an expense id"}
-# Batches Postgres refuses a value of, which Python writes order by order:
-# the worker leaves them to it before it writes anything.
+# Batches Postgres refuses a value of, which Python writes order by order,
+# and so does the worker since К2 step 5a: the orders that fail alone are
+# refused, `Postgres refused: DataError`, and the rest written.
 ORDERS_DATA_ERRORS = {
     "an instant past year 9999 is written order by order",
     "an expense instant past year 9999 is written order by order; one under no order is left",
+    "reads as Python: an amount past asyncpg's places costs its order alone",
 }
 ORDER_BATCHES = list(sales.BATCHES)
 
 
 def _the_workers(label: str, expected: str, python: Dict[str, Any]) -> bool:
     """Whether the worker writes the batch: one Python writes with no order
-    refused, but for a value Postgres refuses; a gap the journal closes."""
-    if "error" in python or label in ORDERS_DATA_ERRORS:
+    its parse or its judgement refuses. One Postgres refuses is refused by
+    the worker as by Python, order by order."""
+    if "error" in python or expected != sales.WRITES:
         return False
-    if expected != sales.WRITES and label not in ORDERS_JOURNAL_CLOSES:
-        return False
-    return python["failed"] == 0
+    refused = [why for _, why in python["refused"]]
+    return python["failed"] == len(refused) and all(
+        why.startswith("Postgres refused: ") for why in refused)
 
 
 def test_the_orders_batches_named_here_are_the_harnesses():
     """Kills: a renamed batch, whose expectation would then be the default."""
     labels = {label for label, _, _, _ in ORDER_BATCHES}
-    assert ORDERS_JOURNAL_CLOSES | ORDERS_DATA_ERRORS <= labels
+    assert ORDERS_DATA_ERRORS <= labels
 
 
 @pytest.mark.asyncio
@@ -1084,10 +1156,13 @@ async def test_the_worker_writes_the_orders_live_as_python_writes_them(
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
     if _the_workers(label, expected, python):
         assert entry["answer"] == _as_the_worker_answers(python), entry
-        assert by_rust["instants"] <= 1, "a batch is one transaction"
+        if label in ORDERS_DATA_ERRORS:
+            assert python["refused"], f"{label}: Postgres refused no order"
+        else:
+            assert by_rust["instants"] <= 1, "a batch is one transaction"
     else:
-        # Python refuses an order of it, Postgres a value, Python's write
-        # raises on it, or a named gap: the worker wrote nothing, Python had it.
+        # Python refuses an order of it, Python's write raises on it, or a
+        # named gap: the worker wrote nothing, Python had it.
         assert entry["answer"]["reason"] == "write", entry
 
 
@@ -1439,24 +1514,25 @@ BUYER_BATCHES = [
       for label, text, _ in customers.SKIPPED_BY_THE_WORKER],
 ]
 # The buyers' batches the worker leaves to Python: one Python's write raises
-# on, and the ones holding what the port cannot say. The journal hands over
-# Python's reading written again (`k2_journal.encode`), which closes `-0`:
-# Python reads it as 0 and writes `0`. A `-0.0` is Python's float, NaN and a
-# lone surrogate arrive as they were, and the rest are the port's own gaps.
+# on. NaN and a lone surrogate arrive as they were, in a journal row the
+# worker does not read, and Python writes it.
 BUYERS_LEFT_TO_PYTHON = {
-    "skips a buyer: -0.0 for an id",
     "refused: a birthday past C's int",
     *(f"the shadow refuses: {label}" for label, _, _ in customers.REFUSED_BY_THE_WORKER),
-    "the shadow skips: an integer past u64 for a phone",
-    "the shadow skips: a stamp without a zone",
-    "the shadow skips: a date for a stamp",
 }
+# The port's one named gap left (К2 step 5a): a buyer the worker cannot say
+# is left out and named in `skipped`, and the rest written as Python writes
+# it. (label: the buyer)
+BUYERS_SKIPPED_BY_THE_WORKER = {
+    f"the shadow skips: {label}": buyer for label, _, buyer in customers.SKIPPED_BY_THE_WORKER}
 
 
 def test_the_buyers_batches_named_here_are_the_harnesses():
     """Kills: a renamed batch, whose expectation would then be the worker's."""
-    assert BUYERS_LEFT_TO_PYTHON <= {label for label, _ in BUYER_BATCHES}
-    assert len({label for label, _ in BUYER_BATCHES}) == len(BUYER_BATCHES)
+    labels = {label for label, _ in BUYER_BATCHES}
+    assert BUYERS_LEFT_TO_PYTHON <= labels
+    assert set(BUYERS_SKIPPED_BY_THE_WORKER) <= labels
+    assert len(labels) == len(BUYER_BATCHES)
 
 
 @pytest.mark.asyncio
@@ -1467,6 +1543,14 @@ async def test_the_worker_writes_the_buyers_live_as_python_writes_them(live, lab
     (python, by_python, python_marks), (handed, by_rust, rust_marks), entry = (
         await _both_buyers(pool, payloads))
 
+    if label in BUYERS_SKIPPED_BY_THE_WORKER:
+        buyer = BUYERS_SKIPPED_BY_THE_WORKER[label]
+        assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
+        assert "reason" not in entry["answer"], f"{label}: the batch refused: {entry}"
+        assert buyer in entry["answer"]["skipped"], f"{label}: not named: {entry}"
+        ids = [row[0] for row in by_rust["buyers"]]
+        assert ids == [row[0] for row in by_python["buyers"] if row[0] != buyer], label
+        return
     assert handed == python, f"{label}: the step answered otherwise through the worker"
     for part, theirs in by_python.items():
         assert by_rust[part] == theirs, f"{label}: {part} differ"
