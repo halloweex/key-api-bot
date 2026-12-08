@@ -32,6 +32,14 @@ after the discount on the receipt: each order's costed share of its paid
 total. A receipt partly paid by a gift certificate reads as a deep discount,
 because the certificate's money arrived when it was sold.
 
+**It looks like the sales report** (owner, 2026-12-07: the first one did
+not). The same order — the card, three sentences, the numbers beside last
+week's, why revenue moved, the days, the products, how to read it — the same
+tags and the same pictures: the card, the days chart and the waterfall are
+the sales report's own renderers handed the store's week (`weekly_view`), in
+the store's words ("receipts", not "orders"). What is the store's alone is
+the basket sentence, the blocks of the day and the two product lists.
+
 Everything is pure except `build_report`, which reads Postgres through the
 weekly report's reader: a failure raises, and the daily tick defers rather
 than send a week of zeros (`core/pg_weekly_read.py`).
@@ -39,19 +47,36 @@ than send a week of zeros (`core/pg_weekly_read.py`).
 from __future__ import annotations
 
 import html
+import statistics
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.i18n import DEFAULT_LANGUAGE, fmt_int, fmt_window, normalize, t
 from core.weekly_report import (
+    ANOMALY_Z,
+    BASELINE_WEEKS,
+    FIGURE_CARD,
+    FIGURE_DAYS,
+    FIGURE_WHY,
+    MIN_BASELINE_WEEKS,
+    DayTotals,
+    WeeklyReport,
+    WeekTotals,
+    _compact,
     _delta,
+    _figure,
     _money,
     _name,
+    _sales_type_label,
+    _signed_money,
     _td_right,
     _weekly_run,
+    decompose,
+    fetch_weekly_series,
     last_complete_week,
     pct_change,
+    share_of,
 )
 
 # The store's sales type, as Silver materialises it.
@@ -219,6 +244,16 @@ class StoreReport:
     blocks: List[BlockRow] = field(default_factory=list)
     products: List[ProductRow] = field(default_factory=list)
     singles: List[ProductRow] = field(default_factory=list)
+    previous_days: List[DayRow] = field(default_factory=list)
+    previous_blocks: List[BlockRow] = field(default_factory=list)
+    # Weekly revenue of the complete weeks before this one, the store's own
+    # (`fetch_weekly_series`, which drops weeks from before it opened): the
+    # sales report's baseline, so the verdict arrives once there are six.
+    baseline: List[float] = field(default_factory=list)
+
+    @property
+    def has_previous(self) -> bool:
+        return bool(self.previous.receipts or self.previous.revenue)
 
 
 # ─── Arithmetic ─────────────────────────────────────────────────────────────
@@ -344,7 +379,8 @@ def single_items(lines: Iterable[StoreLine], single_ids: set,
 
 
 def assemble(orders: Sequence[StoreOrder], lines: Sequence[StoreLine],
-             start: date, end: date) -> StoreReport:
+             start: date, end: date,
+             baseline: Sequence[float] = ()) -> StoreReport:
     """The report from both weeks' orders and this week's lines."""
     prev_start, prev_end = start - timedelta(days=7), start - timedelta(days=1)
     this_week = [o for o in orders if start <= o.day <= end]
@@ -358,6 +394,36 @@ def assemble(orders: Sequence[StoreOrder], lines: Sequence[StoreLine],
         blocks=by_block(this_week),
         products=top_products(lines, receipts),
         singles=single_items(lines, singles),
+        previous_days=by_day(last_week, prev_start, prev_end),
+        previous_blocks=by_block(last_week),
+        baseline=list(baseline),
+    )
+
+
+def weekly_view(report: StoreReport) -> WeeklyReport:
+    """The store's week in the sales report's shape, receipts for orders.
+
+    What lets the sales report's own pieces — the card's header and chip,
+    the days chart, the waterfall, the verdict — draw the store without a
+    copy of any of them. No year ago and no product moves: the store has
+    neither yet, and the pieces that read them draw nothing without them.
+    """
+    cur, prev = report.current, report.previous
+    has_prev = report.has_previous
+    series = report.baseline
+    return WeeklyReport(
+        start=report.start, end=report.end, sales_type=STORE_SALES_TYPE,
+        current=WeekTotals(revenue=cur.revenue, orders=cur.receipts),
+        previous=WeekTotals(revenue=prev.revenue, orders=prev.receipts) if has_prev else None,
+        year_ago=None,
+        baseline_mean=statistics.fmean(series) if series else None,
+        # Sample, not population, as the sales report takes it.
+        baseline_sd=statistics.stdev(series) if len(series) > 1 else None,
+        baseline_weeks=len(series),
+        movers=[], product_move_total=0.0,
+        days=[DayTotals(d.day, d.revenue, d.receipts) for d in report.days],
+        previous_days=([DayTotals(d.day, d.revenue, d.receipts) for d in report.previous_days]
+                       if has_prev else []),
     )
 
 
@@ -430,13 +496,27 @@ async def build_report(store, today: date,
     orders = await _weekly_run(store, ORDERS_SQL, [
         sales_type, prev_start, end, sales_type, sales_type, prev_start, end])
     lines = await _weekly_run(store, LINES_SQL, [sales_type, start, end])
+    baseline = await fetch_weekly_series(store, start, sales_type, BASELINE_WEEKS)
     # `mode="all"` answers a list; the reader's signature also admits the
     # one-row mode's None, which this call never gets.
     return assemble([_order(r) for r in orders or ()],
-                    [_line(r) for r in lines or ()], start, end)
+                    [_line(r) for r in lines or ()], start, end, baseline)
 
 
 # ─── Rendering ──────────────────────────────────────────────────────────────
+#
+# The sales report's order and tags (`core/weekly_report.format_report_rich`):
+# h1 and the window, the card, a blockquote of three sentences, the numbers
+# beside last week's, why revenue moved, the days, then what is the store's
+# own, then how to read it and the dashboard button. Headings in upper case
+# and no emoji on them: one emoji per screen, and it is the verdict's.
+
+# The hours chart is the store's own; the other three roles are the sales
+# report's, so the transport and the tests read one vocabulary.
+FIGURE_HOURS = "hours"
+
+_NOTE_Z = "note-z"
+_LEVER = "\x00lever\x00"
 
 
 def _num(value: Optional[float], digits: int, lang: str) -> str:
@@ -444,6 +524,17 @@ def _num(value: Optional[float], digits: int, lang: str) -> str:
         return "—"
     text = f"{value:.{digits}f}"
     return text if normalize(lang) == "en" else text.replace(".", ",")
+
+
+def items_text(value: Optional[float], lang: str) -> str:
+    """Items per receipt as the report and the card write it: '1,70'."""
+    return _num(value, 2, lang)
+
+
+def block_label(label: str, lang: str) -> str:
+    """A block of the day in words: 'до 12:00', '12–16', 'після 19:00'."""
+    index = [b[0] for b in HOUR_BLOCKS].index(label)
+    return t(f"store.block.{index}", lang)
 
 
 def _pct(value: Optional[float], lang: str) -> str:
@@ -481,8 +572,8 @@ def _rows(report: StoreReport, lang: str) -> List[Tuple[str, str, str, str]]:
         (t("store.row.avg_receipt", lang), _maybe_money(cur.avg_receipt, lang),
          _maybe_money(prev.avg_receipt, lang),
          _change(cur.avg_receipt, prev.avg_receipt, lang)),
-        (t("store.row.items", lang), _num(cur.items_per_receipt, 2, lang),
-         _num(prev.items_per_receipt, 2, lang),
+        (t("store.row.items", lang), items_text(cur.items_per_receipt, lang),
+         items_text(prev.items_per_receipt, lang),
          _change(cur.items_per_receipt, prev.items_per_receipt, lang)),
         (t("store.row.single", lang), _pct(cur.single_pct, lang),
          _pct(prev.single_pct, lang), _pp(cur.single_pct, prev.single_pct, lang)),
@@ -500,23 +591,6 @@ def _rows(report: StoreReport, lang: str) -> List[Tuple[str, str, str, str]]:
     ]
 
 
-def _summary(report: StoreReport, lang: str) -> List[str]:
-    cur, prev = report.current, report.previous
-    lines = [t("store.summary", lang,
-               revenue=_money(cur.revenue, lang),
-               receipts=fmt_int(cur.receipts, lang),
-               delta=_change(cur.revenue, prev.revenue, lang))]
-    if cur.receipts:
-        lines.append(t("store.summary_basket", lang,
-                       receipt=_maybe_money(cur.avg_receipt, lang),
-                       items=_num(cur.items_per_receipt, 2, lang),
-                       was=_num(prev.items_per_receipt, 2, lang)))
-        lines.append(t("store.summary_till", lang,
-                       single=_num(cur.single_pct, 0, lang),
-                       phone=_num(cur.phone_pct, 0, lang)))
-    return lines
-
-
 def _free_line(report: StoreReport, lang: str) -> Optional[str]:
     cur = report.current
     if not cur.free_orders:
@@ -525,103 +599,356 @@ def _free_line(report: StoreReport, lang: str) -> Optional[str]:
              value=_money(cur.free_value, lang))
 
 
-def _weekday(day: date, lang: str) -> str:
-    return f"{t(f'weekday.{day.weekday()}', lang)} {day.strftime('%d.%m')}"
-
-
-def format_report_rich(report: StoreReport, lang: str = DEFAULT_LANGUAGE) -> str:
-    """The store's week as rich HTML, in `lang`."""
-    lang = normalize(lang)
+def _lever_sentence(view: WeeklyReport, lang: str) -> Optional[str]:
+    """The sales report's "why" sentence in the store's words: which of the
+    two — receipts or the average receipt — carried at least 60% of the
+    move, in bold; both when neither did."""
     esc = html.escape
-    out: List[str] = [
-        f"<h1>{esc(t('store.title', lang).upper())}</h1>",
-        f"<p>{fmt_window(report.start, report.end, lang)}</p>",
-        "<blockquote>" + "<br/>".join(esc(s) for s in _summary(report, lang))
-        + "</blockquote>",
-        f"<h3>{esc(t('store.numbers', lang).upper())}</h3>",
-        "<table bordered striped compact>",
+    cur, prev = view.current, view.previous
+    if prev is None:
+        return None
+    delta = cur.revenue - prev.revenue
+    receipts_effect, receipt_effect = decompose(cur, prev)
+    receipts_share = share_of(receipts_effect, delta)
+    receipt_share = share_of(receipt_effect, delta)
+    if receipts_share is not None and receipts_share >= 60:
+        clause = t("store.lever_receipts_down" if receipts_effect < 0
+                   else "store.lever_receipts_up", lang)
+        key = "store.why_lever_receipts"
+    elif receipt_share is not None and receipt_share >= 60:
+        clause = t("store.lever_receipt_down" if receipt_effect < 0
+                   else "store.lever_receipt_up", lang)
+        key = "store.why_lever_receipt"
+    else:
+        return esc(t("store.why_both", lang))
+    # Escaped whole, then the bold clause dropped in: the sales report's
+    # way, so the markup never passes through the escaper.
+    return esc(t(key, lang, lever=_LEVER)).replace(_LEVER, f"<b>{esc(clause)}</b>")
+
+
+def _basket_sentence(report: StoreReport, lang: str) -> Optional[str]:
+    """The store's own third sentence: what is in a receipt, and whether the
+    till took a phone. The numbers it carries are the store's levers."""
+    cur, prev = report.current, report.previous
+    if not cur.receipts:
+        return None
+    if report.has_previous and prev.receipts:
+        return t("store.summary_basket", lang,
+                 items=items_text(cur.items_per_receipt, lang),
+                 was=items_text(prev.items_per_receipt, lang),
+                 single=_num(cur.single_pct, 0, lang),
+                 phone=_num(cur.phone_pct, 0, lang))
+    return t("store.summary_basket_first", lang,
+             items=items_text(cur.items_per_receipt, lang),
+             single=_num(cur.single_pct, 0, lang),
+             phone=_num(cur.phone_pct, 0, lang))
+
+
+def _rich_summary(report: StoreReport, view: WeeklyReport, lang: str) -> List[str]:
+    """Three sentences a reader can stop after: the verdict and the revenue,
+    why it moved, and what was in a receipt."""
+    esc = html.escape
+    cur, prev = view.current, view.previous
+
+    z = view.z
+    verdict = ""
+    if z is not None:
+        if abs(z) < ANOMALY_Z:
+            mark, key = "✅", "report.summary_normal"
+        elif z > 0:
+            mark, key = "🚀", "report.summary_high"
+        else:
+            mark, key = "⚠️", "report.summary_low"
+        verdict = f'{mark} <a href="#{_NOTE_Z}"><b>{esc(t(key, lang))}</b></a> '
+
+    clauses: List[str] = []
+    if prev:
+        clauses.append(t("report.clause_vs_prev", lang,
+                         delta=_delta(pct_change(cur.revenue, prev.revenue), lang)))
+    if view.baseline_mean is not None and view.baseline_weeks >= MIN_BASELINE_WEEKS:
+        clauses.append(t("report.clause_vs_avg", lang, weeks=view.baseline_weeks,
+                         delta=_delta(pct_change(cur.revenue, view.baseline_mean), lang)))
+    revenue = (
+        esc(t("report.summary_revenue", lang, revenue=_money(cur.revenue, lang),
+              clauses=", ".join(clauses)))
+        if clauses else f"{esc(t('report.revenue', lang))} {_money(cur.revenue, lang)}."
+    )
+    parts = [verdict + revenue]
+    why = _lever_sentence(view, lang)
+    if why:
+        parts.append(why)
+    basket = _basket_sentence(report, lang)
+    if basket:
+        parts.append(esc(basket))
+    return ["<blockquote>" + "<br/>".join(parts) + "</blockquote>"]
+
+
+def _rich_numbers(report: StoreReport, lang: str) -> List[str]:
+    """Every number beside last week's, then the change — the sales report's
+    table, this week in bold. A first week has nothing beside it."""
+    esc = html.escape
+    has_prev = report.has_previous
+    out = [
+        "<table bordered compact>",
         f"<tr><th></th><th>{esc(t('report.col_this_week', lang))}</th>"
         f"<th>{esc(t('report.col_last_week', lang))}</th>"
         f"<th>{esc(t('report.col_change', lang))}</th></tr>",
     ]
     for label, now, before, change in _rows(report, lang):
-        out.append(f"<tr><td>{esc(label)}</td>{_td_right(esc(now))}"
-                   f"{_td_right(esc(before))}{_td_right(esc(change))}</tr>")
+        out.append(
+            f"<tr><td>{esc(label)}</td>{_td_right(f'<b>{esc(now)}</b>')}"
+            f"{_td_right(esc(before) if has_prev else '')}"
+            f"{_td_right(esc(change) if has_prev else '')}</tr>")
     out.append("</table>")
     free = _free_line(report, lang)
     if free:
-        out.append(f"<p>{esc(free)}</p>")
+        out.append(f"<p><i>{esc(free)}</i></p>")
+    return out
 
+
+def _rich_why(view: WeeklyReport, lang: str, figure: Optional[str]) -> List[str]:
+    """The move in hryvnia, split into receipts and the average receipt.
+    With the waterfall the two-row table is not drawn."""
+    cur, prev = view.current, view.previous
+    if prev is None:
+        return []
+    esc = html.escape
+    delta = cur.revenue - prev.revenue
+    receipts_effect, receipt_effect = decompose(cur, prev)
+    out = [f"<h3>{esc(t('report.why_title', lang).upper())}</h3>"]
+    if figure:
+        out.append(_figure(figure, esc(t("report.fig_why", lang,
+                                          delta=_signed_money(delta, lang)))))
+        return out
+
+    def row(effect: float, down_key: str, up_key: str) -> str:
+        share = share_of(effect, delta)
+        return (f"<tr><td>{esc(t(down_key if effect < 0 else up_key, lang))}</td>"
+                f"{_td_right(_signed_money(effect, lang))}"
+                f"{_td_right(f'{share:.0f}%' if share is not None else '')}</tr>")
+
+    return out + [
+        f"<p>{esc(t('report.why_delta', lang, delta=_signed_money(delta, lang)))}</p>",
+        "<table compact>",
+        row(receipts_effect, "store.effect_receipts_down", "store.effect_receipts_up"),
+        row(receipt_effect, "store.effect_receipt_down", "store.effect_receipt_up"),
+        "</table>",
+    ]
+
+
+def _rich_days(report: StoreReport, lang: str, figure: Optional[str]) -> List[str]:
+    """Seven rows, each against the same weekday the week before, the best
+    day in bold; with the chart the table folds under it."""
+    if not report.days:
+        return []
+    esc = html.escape
+    prev = {d.day.weekday(): d for d in report.previous_days} if report.has_previous else {}
+    best = max(report.days, key=lambda d: d.revenue)
+    out = [f"<h3>{esc(t('report.by_day', lang).upper())}</h3>"]
+    if figure:
+        out.append(_figure(figure, esc(t("store.fig_days", lang))))
+        out.append(f"<details><summary>{esc(t('report.table_days', lang))}</summary>")
     out += [
-        f"<h3>{esc(t('store.by_day', lang).upper())}</h3>",
         "<table bordered striped compact>",
         f"<tr><th></th><th>{esc(t('report.col_revenue', lang))}</th>"
         f"<th>{esc(t('store.col_receipts', lang))}</th>"
-        f"<th>{esc(t('store.col_avg', lang))}</th></tr>",
+        f"<th>{esc(t('report.col_week_ago', lang))}</th></tr>",
     ]
     for d in report.days:
-        avg = _money(d.revenue / d.receipts, lang) if d.receipts else "—"
-        out.append(f"<tr><td>{esc(_weekday(d.day, lang))}</td>"
-                   f"{_td_right(_money(d.revenue, lang))}"
-                   f"{_td_right(fmt_int(d.receipts, lang))}{_td_right(avg)}</tr>")
+        before = prev.get(d.day.weekday())
+        label = esc(t(f"weekday.{d.day.weekday()}", lang))
+        revenue = _money(d.revenue, lang)
+        if d is best and d.revenue:
+            label, revenue = f"<b>{label}</b>", f"<b>{revenue}</b>"
+        out.append(
+            f"<tr><td>{label}</td>{_td_right(revenue)}"
+            f"{_td_right(fmt_int(d.receipts, lang))}"
+            f"{_td_right(_money(before.revenue, lang) if before else '')}</tr>")
     out.append("</table>")
+    if figure:
+        out.append("</details>")
+    return out
 
+
+def _rich_hours(report: StoreReport, lang: str, figure: Optional[str]) -> List[str]:
+    """The four blocks of the day, as the days are drawn: revenue against
+    last week, receipts under each; the table folds under the chart."""
+    if not report.blocks or not any(b.receipts for b in report.blocks):
+        return []
+    esc = html.escape
     total = report.current.revenue
+    before = ({b.label: b for b in report.previous_blocks}
+              if report.has_previous else {})
+    best = max(report.blocks, key=lambda b: b.revenue)
+    out = [f"<h3>{esc(t('store.by_hour', lang).upper())}</h3>"]
+    if figure:
+        out.append(_figure(figure, esc(t("store.fig_hours", lang))))
+        out.append(f"<details><summary>{esc(t('store.table_hours', lang))}</summary>")
     out += [
-        f"<h3>{esc(t('store.by_hour', lang).upper())}</h3>",
         "<table bordered striped compact>",
-        f"<tr><th></th><th>{esc(t('store.col_receipts', lang))}</th>"
-        f"<th>{esc(t('report.col_share', lang))}</th></tr>",
+        f"<tr><th></th><th>{esc(t('report.col_revenue', lang))}</th>"
+        f"<th>{esc(t('store.col_receipts', lang))}</th>"
+        f"<th>{esc(t('report.col_share', lang))}</th>"
+        f"<th>{esc(t('report.col_week_ago', lang))}</th></tr>",
     ]
     for b in report.blocks:
-        share = f"{b.revenue / total * 100:.0f}%" if total else "—"
-        out.append(f"<tr><td>{esc(b.label)}</td>{_td_right(fmt_int(b.receipts, lang))}"
-                   f"{_td_right(share)}</tr>")
+        label = esc(block_label(b.label, lang))
+        revenue = _money(b.revenue, lang)
+        if b is best and b.revenue:
+            label, revenue = f"<b>{label}</b>", f"<b>{revenue}</b>"
+        share = f"{b.revenue / total * 100:.0f}%" if total else ""
+        was = before.get(b.label)
+        out.append(
+            f"<tr><td>{label}</td>{_td_right(revenue)}"
+            f"{_td_right(fmt_int(b.receipts, lang))}{_td_right(share)}"
+            f"{_td_right(_money(was.revenue, lang) if was else '')}</tr>")
     out.append("</table>")
+    if figure:
+        out.append("</details>")
+    return out
 
+
+def _rich_products(report: StoreReport, lang: str) -> List[str]:
+    """What was bought alone, open — the list a seller acts on — and the
+    best sellers folded, as the sales report folds its detail."""
+    esc = html.escape
+    out: List[str] = []
     if report.singles:
         out += [f"<details open><summary>{esc(t('store.singles', lang))}</summary>",
                 "<table compact>"]
         for p in report.singles:
-            out.append(f"<tr>{_td_right(fmt_int(p.units, lang))}"
-                       f"<td>{_name(p.name)}</td></tr>")
-        out.append("</table></details>")
+            out.append(f"<tr>{_td_right(fmt_int(p.units, lang))}<td>{_name(p.name)}</td></tr>")
+        out += ["</table>",
+                f"<p><i>{esc(t('store.singles_note', lang))}</i></p>",
+                "</details>"]
     if report.products:
         out += [f"<details><summary>{esc(t('store.top', lang))}</summary>",
                 "<table compact>"]
         for p in report.products:
             units = f"{fmt_int(p.units, lang)} {esc(t('store.pcs', lang))}"
             out.append(f"<tr>{_td_right(units)}<td>{_name(p.name)}</td></tr>")
-        out.append("</table></details>")
-    out.append(f"<p><i>{esc(t('store.margin_note', lang))}</i></p>")
+        out += ["</table>", "</details>"]
+    return out
+
+
+def _rich_footnotes(view: WeeklyReport, lang: str) -> List[str]:
+    """The verdict's footnote, then the collapsed reading guide: the sales
+    report's formula in the store's words, and the store's definitions —
+    a free order, the margin, a returning customer."""
+    esc = html.escape
+    out: List[str] = []
+    z = view.z
+    if z is not None and view.baseline_sd is not None:
+        out.append(
+            f'<tg-reference name="{_NOTE_Z}">'
+            f"{esc(t('report.note_z', lang, weeks=view.baseline_weeks, z=f'{z:+.1f}', sigma=_compact(view.baseline_sd, lang)))}"
+            "</tg-reference>")
+
+    def word(key: str) -> str:
+        return r"\text{" + t(key, lang) + "}"
+
+    formula = (f"{word('store.row.revenue')} = {word('store.row.receipts')} "
+               rf"\times {word('store.row.avg_receipt')}")
+    items = [t("store.howto_split", lang), t("report.howto_days", lang),
+             t("store.howto_free", lang), t("store.howto_margin", lang),
+             t("store.howto_people", lang)]
+    out.append(
+        f"<details><summary>{esc(t('report.howto', lang))}</summary>"
+        f"<tg-math-block>{esc(formula)}</tg-math-block>"
+        "<ul>" + "".join(f"<li>{esc(i)}</li>" for i in items) + "</ul></details>")
+    return out
+
+
+def format_report_rich(
+    report: StoreReport,
+    dashboard_url: Optional[str] = None,
+    lang: str = DEFAULT_LANGUAGE,
+    figures: Optional[Mapping[str, str]] = None,
+) -> str:
+    """The store's week as rich HTML, in `lang`, in the sales report's form.
+
+    `figures` maps a role (`FIGURE_CARD`, `FIGURE_WHY`, `FIGURE_DAYS`,
+    `FIGURE_HOURS`) to the media id the transport uploads that picture
+    under; a chart that is present folds the table it stands for.
+    """
+    lang = normalize(lang)
+    esc = html.escape
+    figs = dict(figures or {})
+    view = weekly_view(report)
+
+    out: List[str] = [
+        f"<h1>{esc(t('store.title', lang).upper())}</h1>",
+        f"<p>{fmt_window(report.start, report.end, lang)} · "
+        f"{esc(_sales_type_label(STORE_SALES_TYPE, lang))}</p>",
+    ]
+    if FIGURE_CARD in figs:
+        out.append(_figure(figs[FIGURE_CARD]))
+    out += _rich_summary(report, view, lang)
+    out += _rich_numbers(report, lang)
+    out += _rich_why(view, lang, figs.get(FIGURE_WHY))
+    out += _rich_days(report, lang, figs.get(FIGURE_DAYS))
+    out += _rich_hours(report, lang, figs.get(FIGURE_HOURS))
+    out += _rich_products(report, lang)
+    out += _rich_footnotes(view, lang)
+    if dashboard_url:
+        out.append(
+            '<tg-button-row><tg-button type="url" style="primary" '
+            f'url="{esc(dashboard_url, quote=True)}">'
+            f"{esc(t('report.open_dashboard', lang))}</tg-button></tg-button-row>")
     return "\n".join(out)
 
 
-def format_report(report: StoreReport, lang: str = DEFAULT_LANGUAGE) -> str:
-    """The same week as plain Telegram HTML — the fallback rung."""
+def format_report(
+    report: StoreReport,
+    dashboard_url: Optional[str] = None,
+    lang: str = DEFAULT_LANGUAGE,
+) -> str:
+    """The same week as plain Telegram HTML: the card's caption, then the
+    last rung. Short, like the sales report's — a caption has 1 024
+    characters, and the detail lives in the rich form."""
     lang = normalize(lang)
     esc = html.escape
+    cur, prev = report.current, report.previous
+    has_prev = report.has_previous
+    view = weekly_view(report)
+
+    def change(now: Optional[float], before: Optional[float]) -> str:
+        return _change(now, before, lang) if has_prev else ""
+
+    labels = [t(k, lang) for k in ("store.row.revenue", "store.row.receipts",
+                                   "store.row.avg_receipt", "store.row.items")]
+    pad = max(len(label) for label in labels)
     lines: List[str] = [
-        f"🏬 <b>{esc(t('store.title', lang))}</b>",
-        fmt_window(report.start, report.end, lang),
+        f"📊 <b>{esc(t('store.title', lang))}</b>",
+        f"{fmt_window(report.start, report.end, lang)} · "
+        f"{esc(_sales_type_label(STORE_SALES_TYPE, lang))}",
+        "",
+        f"{labels[0]:<{pad}}   <b>{_money(cur.revenue, lang)}</b>   "
+        f"{change(cur.revenue, prev.revenue)}",
+        f"{labels[1]:<{pad}}   <b>{fmt_int(cur.receipts, lang)}</b>   "
+        f"{change(cur.receipts, prev.receipts)}",
+        f"{labels[2]:<{pad}}   <b>{_maybe_money(cur.avg_receipt, lang)}</b>   "
+        f"{change(cur.avg_receipt, prev.avg_receipt)}",
+        f"{labels[3]:<{pad}}   <b>{items_text(cur.items_per_receipt, lang)}</b>   "
+        f"{change(cur.items_per_receipt, prev.items_per_receipt)}",
         "",
     ]
-    lines += [esc(s) for s in _summary(report, lang)]
-    lines += ["", f"<b>{esc(t('store.numbers', lang))}</b>"]
-    for label, now, before, change in _rows(report, lang):
-        lines.append(f"• {esc(label)}: {esc(now)} ({esc(before)}) {esc(change)}")
+    z = view.z
+    if z is not None:
+        mark, key = (("✅", "report.normal_range") if abs(z) < ANOMALY_Z
+                     else ("🚀", "report.unusually_high") if z > 0
+                     else ("⚠️", "report.unusually_low"))
+        lines.append(f"{mark} {esc(t(key, lang))}")
+    why = _lever_sentence(view, lang)
+    if why:
+        lines.append(why)
+    basket = _basket_sentence(report, lang)
+    if basket:
+        lines.append(esc(basket))
     free = _free_line(report, lang)
     if free:
-        lines += ["", esc(free)]
-    lines += ["", f"<b>{esc(t('store.by_day', lang))}</b>"]
-    for d in report.days:
-        lines.append(f"• {esc(_weekday(d.day, lang))}: {_money(d.revenue, lang)}"
-                     f" ({fmt_int(d.receipts, lang)})")
-    lines += ["", f"<b>{esc(t('store.by_hour', lang))}</b>"]
-    for b in report.blocks:
-        lines.append(f"• {esc(b.label)}: {fmt_int(b.receipts, lang)}")
-    if report.singles:
-        lines += ["", f"<b>{esc(t('store.singles', lang))}</b>"]
-        for p in report.singles:
-            lines.append(f"• {_name(p.name)} ({fmt_int(p.units, lang)})")
+        lines += ["", f"<i>{esc(free)}</i>"]
+    if dashboard_url:
+        lines += ["", f'🔗 <a href="{esc(dashboard_url, quote=True)}">'
+                      f"{esc(t('report.open_dashboard', lang))}</a>"]
     return "\n".join(lines)

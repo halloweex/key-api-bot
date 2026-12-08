@@ -4112,10 +4112,25 @@ class BackgroundScheduler:
                 return {"sent": False, "week": week, "reason": "no_orders"}
 
             from core.bot_prefs import default_language_for, group_by_language
-            from core.config import ADMIN_USER_IDS
-            from core.store_report import audience, format_report, format_report_rich
+            from core.config import ADMIN_USER_IDS, DASHBOARD_URL
+            from core.store_report import (
+                FIGURE_CARD,
+                FIGURE_DAYS,
+                FIGURE_HOURS,
+                FIGURE_WHY,
+                audience,
+                format_report,
+                format_report_rich,
+            )
+            from core.store_report_image import (
+                render_hours_chart,
+                render_store_card,
+                render_store_days,
+                render_store_waterfall,
+            )
             from core.telegram_alerts import (
                 send_admin_message_http,
+                send_admin_photo_http,
                 send_rich_message_http,
             )
 
@@ -4123,21 +4138,51 @@ class BackgroundScheduler:
             defaults = {uid: default_language_for(uid, ADMIN_USER_IDS)
                         for uid in readers}
 
+            # The sales report's ladder, and its rollback switch: the rich
+            # form, then the card with the plain report as its caption, then
+            # plain text. Each rung costs the shape, never the report.
             delivered = 0
             with_rich = 0
+            with_card = 0
+            rich_enabled = weekly_report_rich_enabled()
             for lang, recipients in group_by_language(readers, defaults).items():
-                sent_here = await send_rich_message_http(
-                    format_report_rich(report, lang), media={}, chat_ids=recipients,
-                )
-                if sent_here:
-                    with_rich += sent_here
-                else:
-                    logger.warning(
-                        "Store report: the rich form reached nobody in %s, "
-                        "falling back to text", lang,
+                message = format_report(report, DASHBOARD_URL or None, lang)
+                # Drawn once per language, not per reader.
+                pictures = {
+                    FIGURE_CARD: render_store_card(report, lang),
+                    FIGURE_WHY: render_store_waterfall(report, lang),
+                    FIGURE_DAYS: render_store_days(report, lang),
+                    FIGURE_HOURS: render_hours_chart(report, lang),
+                }
+                pictures = {k: v for k, v in pictures.items() if v}
+                card = pictures.get(FIGURE_CARD)
+
+                sent_here = 0
+                if rich_enabled:
+                    sent_here = await send_rich_message_http(
+                        format_report_rich(
+                            report, DASHBOARD_URL or None, lang,
+                            figures={role: role for role in pictures},
+                        ),
+                        media=pictures, chat_ids=recipients,
                     )
+                    if sent_here:
+                        with_rich += sent_here
+                        with_card += sent_here if card else 0
+                    else:
+                        logger.warning(
+                            "Store report: the rich form reached nobody in %s, "
+                            "falling back to the card", lang,
+                        )
+                if not sent_here and card is not None:
+                    sent_here = await send_admin_photo_http(
+                        card, caption=message, chat_ids=recipients,
+                        filename=f"store-{week}-{lang}.png",
+                    )
+                    with_card += sent_here
+                if not sent_here:
                     sent_here = await send_admin_message_http(
-                        format_report(report, lang), chat_ids=recipients,
+                        message, chat_ids=recipients,
                     )
                 delivered += sent_here
 
@@ -4159,6 +4204,7 @@ class BackgroundScheduler:
                 "delivered": delivered,
                 "recipients": len(readers),
                 "rich": bool(with_rich),
+                "card": bool(with_card),
             }
             logger.info("Store report sent", extra=result)
             return result

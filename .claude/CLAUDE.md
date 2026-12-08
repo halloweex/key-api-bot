@@ -2904,9 +2904,34 @@ nothing else counts them. A gift certificate's own line is left out of the
 two product lists — it is money, sold alone by nature — and its receipt
 counts everywhere else.
 
+**It looks like the sales report, because the owner said the first one did
+not** (2026-12-07). Same order, same tags, same pictures:
+- the card;
+- three sentences in a blockquote: the verdict and revenue, then why it
+  moved, with the lever in bold;
+- the numbers beside last week's;
+- why revenue moved;
+- by day;
+- then the store's own: by time of day and the two product lists;
+- how to read it, and the dashboard button.
+
+The card is the sales report's card (`_draw_header`, `_draw_headline`,
+`_stat_cell`, `_draw_marks`), with receipts, the average receipt and items
+per receipt in its three cells. The waterfall and the days chart are the
+sales report's renderers, handed the store's week through
+`core.store_report.weekly_view` (receipts for orders); the waterfall takes
+`words` so it says "receipts". The hours chart is the days chart's
+`render_grouped_bars`. All of it lives in `core/store_report_image.py`, and
+none of it draws on its own.
+
+The verdict (z against the store's own weeks, `fetch_weekly_series`) appears
+once there are six of them, as in the sales report.
+
 The job is the sales report's: the last complete Monday–Sunday week, a daily
-tick, the readiness gate on Gold, a refused read deferring to tomorrow, the
-rich form with plain text under it. **Its ledger is the sales report's**,
+tick, the readiness gate on Gold, a refused read deferring to tomorrow, and
+the same ladder — the rich form, then the card with the plain report as its
+caption, then plain text. It obeys the same rollback switch,
+`KS_WEEKLY_REPORT_RICH=0`. **Its ledger is the sales report's**,
 `weekly_report_sends` under sales type `offline` — the table is keyed by
 sales type and the store is one, so no revision and no shared row with
 `retail`. A week with no receipts is neither sent nor recorded.

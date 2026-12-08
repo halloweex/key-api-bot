@@ -21,7 +21,7 @@ import io
 import logging
 import os
 from dataclasses import dataclass
-from typing import Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 from core import brand
 from core.i18n import DEFAULT_LANGUAGE, fmt_int, fmt_money, fmt_window, normalize, t
@@ -282,6 +282,28 @@ def _draw_headline(d, report: WeeklyReport, fonts: _Fonts, lang: str) -> None:
     _text(d, (x + 22, y + 14), text, font=fonts.chip, fill=CHIP_TEXT)
 
 
+def _stat_cell(d, fonts: _Fonts, lang: str, x: float, label: str, value: str,
+               deltas: Sequence[Optional[float]]) -> None:
+    """One of the card's three cells: a label, a number, its change(s).
+
+    Module-level so the store report's card draws the same cell
+    (`core/store_report_image.py`) rather than a copy that drifts."""
+    _text(d, (x, STATS_TOP), label, font=fonts.label, fill=CARD_LABEL)
+    _text(d, (x, STATS_TOP + 38), value, font=fonts.stat, fill=CARD_TEXT)
+    # Two numbers in a cell need two deltas beside them; one would leave
+    # the reader guessing which of them it belongs to.
+    cursor = x
+    for i, delta in enumerate(deltas):
+        if i:
+            _text(d, (cursor, STATS_TOP + 104), " / ", font=fonts.label, fill=CARD_LINE)
+            cursor += _len(d, " / ", font=fonts.label)
+        text, colour = _delta(delta, lang)
+        if colour == MUTED:
+            colour = CARD_LABEL
+        _text(d, (cursor, STATS_TOP + 104), text, font=fonts.label, fill=colour)
+        cursor += _len(d, text, font=fonts.label)
+
+
 def _draw_stats(d, report: WeeklyReport, fonts: _Fonts, lang: str) -> None:
     """Orders, basket, and the split that says which of them moved."""
     cur, prev = report.current, report.previous
@@ -289,20 +311,7 @@ def _draw_stats(d, report: WeeklyReport, fonts: _Fonts, lang: str) -> None:
 
     def cell(x: float, label: str, value: str,
              deltas: Sequence[Optional[float]]) -> None:
-        _text(d, (x, STATS_TOP), label, font=fonts.label, fill=CARD_LABEL)
-        _text(d, (x, STATS_TOP + 38), value, font=fonts.stat, fill=CARD_TEXT)
-        # Two numbers in a cell need two deltas beside them; one would leave
-        # the reader guessing which of them it belongs to.
-        cursor = x
-        for i, delta in enumerate(deltas):
-            if i:
-                _text(d, (cursor, STATS_TOP + 104), " / ", font=fonts.label, fill=CARD_LINE)
-                cursor += _len(d, " / ", font=fonts.label)
-            text, colour = _delta(delta, lang)
-            if colour == MUTED:
-                colour = CARD_LABEL
-            _text(d, (cursor, STATS_TOP + 104), text, font=fonts.label, fill=colour)
-            cursor += _len(d, text, font=fonts.label)
+        _stat_cell(d, fonts, lang, x, label, value, deltas)
 
     width = (W - 2 * PAD) / 3
     cell(PAD, t("card.orders", lang), fmt_int(cur.orders, lang),
@@ -433,10 +442,38 @@ def render_days_chart(report: WeeklyReport, lang: str = DEFAULT_LANGUAGE) -> Opt
     caption in the message says which week is which; the legend repeats it
     for a reader who saved the picture alone.
     """
+    if not report.days:
+        return None
+    lang = normalize(lang)
+    prev = {x.day.weekday(): x for x in report.previous_days}
+    return render_grouped_bars(
+        [t(f"weekday.{x.day.weekday()}", lang) for x in report.days],
+        [x.revenue for x in report.days],
+        [prev[x.day.weekday()].revenue if x.day.weekday() in prev else 0.0
+         for x in report.days],
+        [x.orders for x in report.days],
+        lang, what="Days chart",
+    )
+
+
+def render_grouped_bars(
+    labels: Sequence[str], values: Sequence[float], before: Sequence[float],
+    counts: Sequence[int], lang: str = DEFAULT_LANGUAGE, what: str = "Chart",
+    min_slots: int = 0,
+) -> Optional[bytes]:
+    """Grouped bars: each label's value in ink, the same label last week pale,
+    the count under the label. The days chart, and the store report's hours.
+
+    `min_slots` sizes the bars as if there were that many groups, so four
+    blocks of the day keep the days chart's bar width (`min_slots=7`)
+    rather than turning into slabs; 0 sizes them by the groups drawn.
+
+    Never raises: any failure is logged under `what` and returns None.
+    """
     try:
         from PIL import Image, ImageDraw
 
-        if not report.days:
+        if not labels:
             return None
         fonts = _load_chart_fonts()
         if fonts is None:
@@ -447,11 +484,7 @@ def render_days_chart(report: WeeklyReport, lang: str = DEFAULT_LANGUAGE) -> Opt
         img = Image.new("RGB", (w, h), BG)
         d = ImageDraw.Draw(img)
 
-        prev = {x.day.weekday(): x for x in report.previous_days}
-        values = [x.revenue for x in report.days]
-        before = [prev[x.day.weekday()].revenue if x.day.weekday() in prev else 0.0
-                  for x in report.days]
-        top = max(values + before) or 1.0
+        top = max(list(values) + list(before)) or 1.0
 
         # Legend, top right.
         lx, ly = w - PAD - 20, PAD - 10
@@ -466,10 +499,10 @@ def render_days_chart(report: WeeklyReport, lang: str = DEFAULT_LANGUAGE) -> Opt
         plot_left, plot_right = PAD, w - PAD
         d.line((plot_left, plot_bottom, plot_right, plot_bottom), fill=LINE, width=2)
 
-        n = len(report.days)
+        n = len(labels)
         group = (plot_right - plot_left) / n
-        bar = group * 0.30
-        for i, day in enumerate(report.days):
+        bar = (plot_right - plot_left) / max(n, min_slots) * 0.30
+        for i, name in enumerate(labels):
             cx = plot_left + group * (i + 0.5)
             for offset, value, colour in ((-bar / 2 - 3, before[i], PALE), (bar / 2 + 3, values[i], INK)):
                 height = (plot_bottom - plot_top) * value / top
@@ -488,24 +521,27 @@ def render_days_chart(report: WeeklyReport, lang: str = DEFAULT_LANGUAGE) -> Opt
             d.rounded_rectangle((lx - lw / 2 - 8, ly - 4, lx + lw / 2 + 8, ly + 28),
                                 radius=8, fill=BG)
             _centered(d, lx, ly, label, fonts.value, TEXT)
-            _centered(d, cx, plot_bottom + 14, t(f"weekday.{day.day.weekday()}", lang),
-                      fonts.label, TEXT)
-            _centered(d, cx, plot_bottom + 48, fmt_int(day.orders, lang), fonts.small, MUTED)
+            _centered(d, cx, plot_bottom + 14, name, fonts.label, TEXT)
+            _centered(d, cx, plot_bottom + 48, fmt_int(counts[i], lang), fonts.small, MUTED)
 
         buf = io.BytesIO()
         img.save(buf, format="PNG", optimize=True)
         return buf.getvalue()
     except Exception as exc:
-        logger.warning("Days chart failed to render: %s", exc, exc_info=True)
+        logger.warning("%s failed to render: %s", what, exc, exc_info=True)
         return None
 
 
-def render_waterfall(report: WeeklyReport, lang: str = DEFAULT_LANGUAGE) -> Optional[bytes]:
+def render_waterfall(report: WeeklyReport, lang: str = DEFAULT_LANGUAGE,
+                     words: Optional[Mapping[str, str]] = None) -> Optional[bytes]:
     """Last week → the order effect → the basket effect → this week.
 
     The decomposition is exact, so the four bars close: the two floating
     steps land precisely on this week's total, and a reader sees which of
     the two carried the move without reading a percentage.
+
+    `words` maps an effect's key to the key to say instead — the store
+    report's "fewer receipts" for "fewer orders" — and is empty here.
     """
     try:
         from PIL import Image, ImageDraw
@@ -519,11 +555,16 @@ def render_waterfall(report: WeeklyReport, lang: str = DEFAULT_LANGUAGE) -> Opti
         lang = normalize(lang)
 
         orders_effect, check_effect = decompose(cur, prev)
+        say = dict(words or {})
+
+        def word(key: str) -> str:
+            return t(say.get(key, key), lang)
+
         steps = [
             (t("report.col_last_week", lang), 0.0, prev.revenue, PALE),
-            (t("report.effect_orders_down" if orders_effect < 0 else "report.effect_orders_up", lang),
+            (word("report.effect_orders_down" if orders_effect < 0 else "report.effect_orders_up"),
              prev.revenue, prev.revenue + orders_effect, STEP),
-            (t("report.effect_check_down" if check_effect < 0 else "report.effect_check_up", lang),
+            (word("report.effect_check_down" if check_effect < 0 else "report.effect_check_up"),
              prev.revenue + orders_effect, cur.revenue, STEP),
             (t("report.col_this_week", lang), 0.0, cur.revenue, INK),
         ]
