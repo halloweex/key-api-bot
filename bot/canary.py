@@ -1305,7 +1305,8 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
      "/api/health's finance_journal names the error class; grep 'Finance journal import' in web's log. "
      "CabinetAuthError: the robot's KeyCRM user or its password in .env (KEYCRM_ROBOT_*); "
      "JournalRefused names the entry and field KeyCRM changed; JournalIncomplete names the kind "
-     "that did not add up. Then POST /api/jobs/finance_journal_sync/trigger"),
+     "that did not add up; JournalShrank, a night that would delete too much: the robot's "
+     "rights in KeyCRM narrowed? Then POST /api/jobs/finance_journal_sync/trigger"),
     # Last: when an engine is down its own key names the cause, and a refusal
     # is what that cause cost the pages.
     ("read_refused",

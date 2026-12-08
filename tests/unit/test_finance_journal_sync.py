@@ -113,10 +113,13 @@ class _Table:
                 self.rows[p.id] = p
             return len({p.id for p in payments})
 
-        async def prune(_pool, kind, ids):
+        async def prune(_pool, kind, ids, *, limit=None):
             keep = set(ids)
-            self.pruned.append((kind, sorted(keep)))
             gone = [i for i, p in self.rows.items() if p.kind == kind and i not in keep]
+            if limit is not None and len(gone) > limit:
+                raise fj.JournalShrank(f"{kind}: {len(gone)} entries no longer listed, "
+                                       f"more than the {limit} a night may delete")
+            self.pruned.append((kind, sorted(keep)))
             for i in gone:
                 del self.rows[i]
             return len(gone)
@@ -260,6 +263,28 @@ class TestTheRun:
         fake.total_bias["global"] = 1
         result = _run(fake)
         assert stale["id"] in table.rows and result["error"].startswith("JournalIncomplete: global")
+
+    def test_a_night_that_would_delete_too_much_deletes_nothing_and_fails(self, monkeypatch):
+        """The robot's rights narrowed in KeyCRM list fewer entries that add
+        up just as well. Kills: a prune with no ceiling, or one kind's
+        refusal stopping the others."""
+        table = _Table().install(monkeypatch)
+        rows = journal()
+        fake = FakeCabinet(rows)
+        _run(fake)
+        del rows["global"][:30]
+        rows["source"].pop()
+        result = _run(fake)
+        assert sum(p.kind == "global" for p in table.rows.values()) == 120
+        assert sum(p.kind == "source" for p in table.rows.values()) == 1
+        assert result["error"] == ("JournalShrank: global: 30 entries no longer listed, "
+                                   "more than the 20 a night may delete")
+        assert table.stamps[-1][0] == result["error"]
+
+    @pytest.mark.parametrize("listed, limit", [
+        (0, 20), (90, 20), (400, 20), (401, 20), (420, 21), (5400, 270)])
+    def test_the_prune_ceiling_is_a_share_with_a_floor(self, listed, limit):
+        assert fj.prune_limit(listed) == limit
 
     def test_a_run_cut_short_deletes_nothing_and_names_every_kind_it_missed(self, monkeypatch):
         """Kills: a kind the budget never reached read as an empty one."""

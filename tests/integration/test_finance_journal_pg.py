@@ -117,6 +117,14 @@ class TestTheWriter:
         assert await fj.held_counts(pool) == {"global": 1, "source": 1}
 
     @pytest.mark.asyncio
+    async def test_a_prune_past_its_ceiling_deletes_nothing(self, pool):
+        """Kills: the check made after the commit, or outside the transaction."""
+        await fj.write_page(pool, _parsed(entry(1), entry(2), entry(3)))
+        with pytest.raises(fj.JournalShrank, match="global: 2 entries"):
+            await fj.prune(pool, "global", [1], limit=1)
+        assert await fj.held_counts(pool) == {"global": 3}
+
+    @pytest.mark.asyncio
     async def test_an_empty_listing_deletes_nothing(self, pool):
         await fj.write_page(pool, _parsed(entry(1), entry(2)))
         assert await fj.prune(pool, "global", []) == 0

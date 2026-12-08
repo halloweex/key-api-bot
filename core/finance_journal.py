@@ -20,7 +20,10 @@ It logs in as the robot and reads each kind whole, `PAGE_SIZE` entries a page
 (the cabinet's ceiling), newest payment first as the cabinet's own page asks,
 upserting every page as it comes. A kind read to its last page, whose
 distinct ids add up to the total KeyCRM named on its first page and again on
-its last, also loses the rows KeyCRM no longer lists (`prune`). A kind KeyCRM
+its last, also loses the rows KeyCRM no longer lists (`prune`), at most
+`PRUNE_SHARE` of the kind in a night: the robot's rights narrowed in KeyCRM
+would list fewer entries that add up just as well, so a night that would
+delete more deletes nothing and fails the run (`JournalShrank`). A kind KeyCRM
 answers empty deletes nothing. A kind that does not add up, or that the run's
 `MAX_PAGES` cut short, deletes nothing and fails the run (`JournalIncomplete`):
 the pages it read are kept, and the next night reads it again.
@@ -45,7 +48,8 @@ never an exception. An entry that cannot be kept fails the run naming its id
 and field (`JournalRefused`): a change of KeyCRM's undocumented contract is
 for a person to read, not for the import to step round. A refused login is
 `CabinetAuthError`: the robot's password changed, or its user was blocked or
-given two-factor login. `/api/health` publishes the stamp as
+given two-factor login. `JournalShrank` is a night that would delete too much
+(above). `/api/health` publishes the stamp as
 `finance_journal`, ages and the error's class, never its text, and the canary
 warns as `finance_journal_sync_failing` (`bot/canary.py`).
 
@@ -93,6 +97,11 @@ EMBEDDED = ("user", "destination", "bill", "gateway", "related")
 MAX_AMOUNT = Decimal("1e12")
 #: Ids kept: within `INTEGER`.
 MAX_ID = 2**31 - 1
+#: The most of a kind one night may delete: this share of what KeyCRM listed,
+#: and never less than `PRUNE_FLOOR` entries. KeyCRM deletes an entry rarely;
+#: many at once is the robot's rights narrowed or KeyCRM answering wrong.
+PRUNE_SHARE = 0.05
+PRUNE_FLOOR = 20
 
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
 _ERROR_CLASS = re.compile(r"([A-Za-z_][A-Za-z0-9_]*):")
@@ -111,6 +120,17 @@ class JournalRefused(ValueError):
 class JournalIncomplete(RuntimeError):
     """A kind read without adding up, or cut short: what was read is kept,
     nothing is deleted, and the run is a failure."""
+
+
+class JournalShrank(RuntimeError):
+    """A prune that would delete more of a kind than a night may: it is
+    rolled back, and the run is a failure."""
+
+
+def prune_limit(listed: int) -> int:
+    """The most entries a night may delete from a kind KeyCRM listed
+    `listed` of."""
+    return max(PRUNE_FLOOR, int(listed * PRUNE_SHARE))
 
 
 # ─── What the cabinet serves ─────────────────────────────────────────────────
@@ -349,10 +369,11 @@ async def write_page(pool: Any, payments: Sequence[Payment]) -> int:
     return len(rows)
 
 
-async def prune(pool: Any, kind: str, ids: Sequence[int]) -> int:
+async def prune(pool: Any, kind: str, ids: Sequence[int], *, limit: Optional[int] = None) -> int:
     """Delete the entries of `kind` not in `ids`, every id KeyCRM listed when
-    asked for the whole kind. An empty listing deletes nothing. Returns the
-    rows deleted."""
+    asked for the whole kind. An empty listing deletes nothing. More than
+    `limit` rows to delete is `JournalShrank`, and the transaction rolls back
+    with nothing deleted. Returns the rows deleted."""
     if kind not in KINDS:
         raise ValueError(f"not a journal kind kept here: {kind!r}")
     if not ids:
@@ -361,7 +382,11 @@ async def prune(pool: Any, kind: str, ids: Sequence[int]) -> int:
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
             status = await conn.execute(_PRUNE_SQL, kind, sorted(set(ids)))
-    return int(str(status).split()[-1])
+            deleted = int(str(status).split()[-1])
+            if limit is not None and deleted > limit:
+                raise JournalShrank(f"{kind}: {deleted} entries no longer listed, "
+                                    f"more than the {limit} a night may delete")
+    return deleted
 
 
 async def held_counts(pool: Any) -> Dict[str, int]:
@@ -480,6 +505,7 @@ async def run_sync(*, session: Any = None, max_pages: int = MAX_PAGES) -> Dict[s
         async with context as cab:
             left = max_pages
             short: List[str] = []
+            shrank: List[str] = []
             for kind in KINDS:
                 if left <= 0:
                     short.append(f"{kind} not read, the run's {max_pages} requests spent")
@@ -488,7 +514,12 @@ async def run_sync(*, session: Any = None, max_pages: int = MAX_PAGES) -> Dict[s
                 read = await read_kind(pool, cab, kind, max_pages=left)
                 left -= read.requests
                 if read.whole:
-                    read.pruned = await prune(pool, kind, read.ids or [])
+                    listed = sorted(set(read.ids or ()))
+                    try:
+                        read.pruned = await prune(pool, kind, listed,
+                                                  limit=prune_limit(len(listed)))
+                    except JournalShrank as exc:
+                        shrank.append(str(exc))
                 elif not read.empty:
                     short.append(f"{kind} read {len(set(read.ids or ()))} of "
                                  f"{read.last_total} (first page said {read.first_total}"
@@ -497,6 +528,8 @@ async def run_sync(*, session: Any = None, max_pages: int = MAX_PAGES) -> Dict[s
                                          "whole": read.whole, "pruned": read.pruned}
                 result["rows"] += read.rows
             result["requests"] = cab.requests
+            if shrank:
+                raise JournalShrank("; ".join(shrank + short))
             if short:
                 raise JournalIncomplete("; ".join(short))
     except asyncio.CancelledError:
@@ -505,7 +538,7 @@ async def run_sync(*, session: Any = None, max_pages: int = MAX_PAGES) -> Dict[s
         failure = exc
         result["error"] = describe(exc)
         # A refusal names itself; anything else gets its traceback.
-        expected = (JournalRefused, JournalIncomplete, cabinet.CabinetError)
+        expected = (JournalRefused, JournalIncomplete, JournalShrank, cabinet.CabinetError)
         logger.error("Finance journal import failed: %s", result["error"],
                      exc_info=None if isinstance(exc, expected) else exc)
     held = 0
