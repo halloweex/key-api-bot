@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.400
+
+- feat(bot): the store report in the sales report's design
+
+
 ## 3.0.399
 
 - feat(inventory): a product's mark carries the product's name
