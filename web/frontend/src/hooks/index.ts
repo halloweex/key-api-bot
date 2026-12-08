@@ -55,6 +55,8 @@ export {
   useRestockAlerts,
   useRestock,
   useAssortmentMatrix,
+  useStopPurchase,
+  useRestorePurchase,
   useInventoryTurnover,
   useAbcSkus,
   // Traffic Analytics

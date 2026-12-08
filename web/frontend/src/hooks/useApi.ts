@@ -42,7 +42,9 @@ import type {
   StockAction,
   RestockAlert,
   RestockResponse,
+  RestockItem,
   AssortmentMatrixResponse,
+  PurchaseStopIn,
   TrafficAnalyticsResponse,
   TrafficOrganicResponse,
   TrafficPixelOnlyResponse,
@@ -706,6 +708,55 @@ export function useAssortmentMatrix() {
     queryFn: () => api.getAssortmentMatrix(),
     staleTime: 60 * 60 * 1000,
   })
+}
+
+/** «Больше не закупаем» on one row: what is sent, and the row, which the
+ *  page's toast names. */
+export interface StopPurchaseVariables {
+  body: PurchaseStopIn
+  item: RestockItem
+}
+
+/** «Вернуть» on one row: the mark taken back, and the row. */
+export interface RestorePurchaseVariables {
+  id: number
+  item: RestockItem
+}
+
+/** What the page does after a mark is written or taken back: its toast.
+ *  Given to `useMutation`, never to `mutate`, as `PromotionWriteEffects`. */
+export interface PurchaseStopEffects<TVariables> {
+  onSuccess?: (variables: TVariables) => void
+  onError?: (error: Error, variables: TVariables) => void
+}
+
+/** After either write the list and the matrix are asked again: a mark takes
+ *  products out of both (the matrices leave stopped products out). A refusal
+ *  invalidates too: the list on screen is the one to correct. */
+function usePurchaseStopWrite<TVariables>(
+  write: (variables: TVariables) => Promise<unknown>,
+  effects: PurchaseStopEffects<TVariables>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation<unknown, Error, TVariables>({
+    mutationFn: write,
+    onSuccess: (_answer, variables) => effects.onSuccess?.(variables),
+    onError: (error, variables) => effects.onError?.(error, variables),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.restock() })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.assortmentMatrix() })
+    },
+  })
+}
+
+/** «Больше не закупаем»: the product alone, or its whole brand. */
+export function useStopPurchase(effects: PurchaseStopEffects<StopPurchaseVariables> = {}) {
+  return usePurchaseStopWrite<StopPurchaseVariables>(({ body }) => api.stopPurchase(body), effects)
+}
+
+/** «Вернуть»: the mark's products are purchased again. */
+export function useRestorePurchase(effects: PurchaseStopEffects<RestorePurchaseVariables> = {}) {
+  return usePurchaseStopWrite<RestorePurchaseVariables>(({ id }) => api.restorePurchase(id), effects)
 }
 
 export function useInventoryTurnover(params: TurnoverParams = {}) {

@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import type { TFunction } from 'i18next'
 import {
-  REORDER, firstDir, inScope, marginOf, matrixCounts, picked, restockCsv, shortName, sortItems, toRestockMatrix,
+  REORDER, firstDir, inScope, marginOf, matrixCounts, picked, restockCsv, shortName, sortItems, splitStopped,
+  stopRequest, toRestockMatrix,
 } from '../restock'
-import { RESTOCK_ITEMS, RESTOCK_MATRIX } from '../../test/restockFixtures'
+import { RESTOCK_ITEMS, RESTOCK_MATRIX, RESTOCK_STOPPED } from '../../test/restockFixtures'
 import type { AssortmentMatrixMember, AssortmentMatrixResponse, RestockItem } from '../../types/api'
 
 const byId = (id: number): RestockItem => {
@@ -72,6 +73,27 @@ describe('the matrix from its endpoint', () => {
     const notListed = { ...RESTOCK_MATRIX, members: { ...RESTOCK_MATRIX.members, 999: { roles: ['profit_core' as const] } } }
     expect(matrixCounts(RESTOCK_ITEMS, notListed)).toEqual({ profit_core: 5, traffic: 3 })
     expect(matrixCounts(RESTOCK_ITEMS)).toEqual({ profit_core: 0, traffic: 0 })
+  })
+})
+
+describe('goods no longer purchased', () => {
+  it('keeps a stopped product apart from the purchased ones, whatever its status', () => {
+    const { active, stopped } = splitStopped([...RESTOCK_ITEMS, ...RESTOCK_STOPPED])
+    expect(ids(active)).toEqual(ids(RESTOCK_ITEMS))
+    expect(ids(stopped)).toEqual([13, 14, 15])
+  })
+
+  it('reads an answer without marks, or with a null one, as all purchased', () => {
+    expect(splitStopped(RESTOCK_ITEMS).stopped).toEqual([])
+    expect(splitStopped([{ ...byId(1), stop: null }]).active).toHaveLength(1)
+  })
+
+  it('stops the whole brand only when asked and the product has one', () => {
+    expect(stopRequest(byId(4), true)).toEqual({ brand: 'Brand B' })
+    expect(stopRequest(byId(4), false)).toEqual({ productId: 4 })
+    expect(stopRequest({ ...byId(4), brand: null }, true)).toEqual({ productId: 4 })
+    expect(stopRequest({ ...byId(4), brand: '  ' }, true)).toEqual({ productId: 4 })
+    expect(stopRequest({ ...byId(4), brand: ' Brand B ' }, true)).toEqual({ brand: 'Brand B' })
   })
 })
 

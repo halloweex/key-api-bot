@@ -214,3 +214,30 @@ async def test_the_answer_judges_each_product(store):
     staff = await store.get_restock(14, shows_profit=False)
     assert all(i["gpMonth"] is None for i in staff["items"])
     assert staff["showsProfit"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_mark_stops_a_product_or_its_whole_brand(store):
+    """«Больше не закупаем», read with the list: a product's own mark, a
+    brand's mark whatever its case, nothing to order for either, and nothing
+    once the marks are taken back. Written through `core.purchase_stops`, the
+    table's one writer."""
+    from core import purchase_stops as ps
+
+    own, _ = await ps.stop(ps.StopIn(product_id=101, brand=None, note=None), by=None)
+    whole, _ = await ps.stop(ps.StopIn(product_id=None, brand="BRAND B", note=None), by=None)
+    try:
+        items = {i["id"]: i for i in (await store.get_restock(14, shows_profit=True))["items"]}
+        assert items[101]["stop"] == {
+            "id": own.id, "brand": None, "since": own.stopped_at.astimezone(KYIV).date().isoformat(),
+        }
+        assert items[101]["orderQty"] is None
+        assert items[103]["stop"]["id"] == items[104]["stop"]["id"] == whole.id
+        assert items[103]["stop"]["brand"] == "BRAND B"
+        assert items[104]["orderQty"] is None
+        assert items[102]["stop"] is None
+    finally:
+        await ps.restore(own.id, by=None)
+        await ps.restore(whole.id, by=None)
+    after = {i["id"]: i for i in (await store.get_restock(14, shows_profit=True))["items"]}
+    assert [after[p]["stop"] for p in (101, 103, 104)] == [None, None, None]

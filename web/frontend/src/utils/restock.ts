@@ -4,7 +4,7 @@
  * picks and sorts what it said.
  */
 import type { TFunction } from 'i18next'
-import type { AssortmentMatrixResponse, RestockItem, RestockStatus } from '../types/api'
+import type { AssortmentMatrixResponse, PurchaseStopIn, RestockItem, RestockStatus } from '../types/api'
 import { toCsv } from './stockMargin'
 
 /** What to reorder: nothing left, gone before the batch, time to order, long gone. */
@@ -77,6 +77,25 @@ export function matrixCounts(items: readonly RestockItem[], matrix?: RestockMatr
     for (const role of matrix.members[i.id]?.roles ?? []) counts[role] += 1
   }
   return counts
+}
+
+// ─── «Больше не закупаем» ────────────────────────────────────────────────────
+
+/** Purchased goods, and the goods marked «больше не закупаем». The page keeps
+ *  the second out of the tiles, the order, the matrices' counts and the CSV,
+ *  and lists them in a fold of their own. */
+export function splitStopped(items: readonly RestockItem[]): { active: RestockItem[]; stopped: RestockItem[] } {
+  const active: RestockItem[] = []
+  const stopped: RestockItem[] = []
+  for (const i of items) (i.stop ? stopped : active).push(i)
+  return { active, stopped }
+}
+
+/** What «Больше не закупаем» sends: the whole brand when asked and the
+ *  product has one, else the product alone. */
+export function stopRequest(item: RestockItem, wholeBrand: boolean): PurchaseStopIn {
+  const brand = item.brand?.trim()
+  return wholeBrand && brand ? { brand } : { productId: item.id }
 }
 
 export type RestockScope = 'all' | MatrixRole

@@ -67,8 +67,26 @@ export const RESTOCK_ITEMS: RestockItem[] = [
   }),
 ]
 
-export function restockFixture(showsProfit = true): RestockResponse {
-  const items = RESTOCK_ITEMS.map((i) => (showsProfit ? i : { ...i, gpMonth: null, noCost: null }))
+/** Goods marked «больше не закупаем»: one product alone, and two of a brand
+ *  taken off whole. A stopped product has no order, whatever its status. */
+export const RESTOCK_STOPPED: RestockItem[] = [
+  item(13, 'Bamboo Mist Toner 150 ml', 'urgent', {
+    brand: 'Brand D', available: 6, coverDays: 3, unitsMonth: 52, revMonth: 18000, gpMonth: 9500,
+    stop: { id: 2, brand: 'Brand D', since: '2031-03-08' },
+  }),
+  item(14, 'Bamboo Sleeping Mask 80 ml', 'out', {
+    brand: 'Brand D', available: 0, coverDays: 0, unitsMonth: 12, revMonth: 5000, gpMonth: 2600,
+    outDays90: 20, stop: { id: 2, brand: 'Brand D', since: '2031-03-08' },
+  }),
+  item(15, 'Retinal Eye Cream 20 ml', 'soon', {
+    available: 11, coverDays: 16, unitsMonth: 21, revMonth: 9200, gpMonth: 5100,
+    stop: { id: 1, brand: null, since: '2031-03-02' },
+  }),
+]
+
+export function restockFixture(showsProfit = true, withStops = false): RestockResponse {
+  const all = withStops ? [...RESTOCK_ITEMS, ...RESTOCK_STOPPED] : RESTOCK_ITEMS
+  const items = all.map((i) => (showsProfit ? i : { ...i, gpMonth: null, noCost: null }))
   return {
     asOf: TODAY,
     leadTime: 14,

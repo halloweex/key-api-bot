@@ -43,6 +43,8 @@ import type {
   RestockAlert,
   RestockResponse,
   AssortmentMatrixResponse,
+  PurchaseStop,
+  PurchaseStopIn,
   CurrentUserResponse,
   AdminUsersResponse,
   AdminUser,
@@ -703,6 +705,16 @@ export const api = {
   // «Дозаказ» draws it when it is there; a 404 is "not served yet".
   getAssortmentMatrix: (options?: FetchOptions) =>
     fetchApi<AssortmentMatrixResponse>('/assortment/matrix', undefined, options),
+
+  // «Больше не закупаем» on a «Дозаказ» row: one product or its whole brand
+  // (web/routes/api/assortment.py, `inventory` edit). A mark already there is
+  // answered as it is, `created: false`; «Вернуть» takes it back, keeping the
+  // history, and a mark no longer standing is a 404.
+  stopPurchase: (body: PurchaseStopIn) =>
+    fetchApiMutationWithBody<{ stop: PurchaseStop; created: boolean }>('/assortment/stops', 'POST', body),
+
+  restorePurchase: (id: number) =>
+    fetchApiMutation<{ restored: boolean; id: number }>(`/assortment/stops/${id}`, 'DELETE'),
 
   // Inside Telegram a page cannot save a file, so the bot sends it to the
   // user's own chat instead (utils/deliverFile.ts).

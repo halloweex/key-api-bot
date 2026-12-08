@@ -35,3 +35,19 @@ export const PhoneWithMatrix: Story = {
   args: { matrix: RESTOCK_MATRIX },
   globals: { viewport: { value: 'mobile2', isRotated: false } },
 }
+
+/** Goods no longer purchased, for whoever may edit the tab: out of the tiles,
+ *  the order and the CSV, in a fold of their own at the bottom. A row's
+ *  details stop the product or its whole brand, or bring a stopped one back. */
+export const WithStops: Story = {
+  args: { data: restockFixture(true, true), matrix: RESTOCK_MATRIX, onStop: () => {}, onRestore: () => {} },
+}
+
+/** The same for a reader who may not edit: the fold, no buttons. */
+export const WithStopsReadOnly: Story = { args: { data: restockFixture(false, true) } }
+
+/** A phone, with goods no longer purchased. */
+export const PhoneWithStops: Story = {
+  args: { data: restockFixture(true, true), onStop: () => {}, onRestore: () => {} },
+  globals: { viewport: { value: 'mobile2', isRotated: false } },
+}

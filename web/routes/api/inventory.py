@@ -211,7 +211,10 @@ async def get_restock(
 
     The tab's gate is the router's include; the user is read here only to
     know whether to show the profit (the session is resolved once a
-    request)."""
+    request).
+
+    A product marked «больше не закупаем» (`core.purchase_stops`) carries its
+    mark and has no order; the store reads the marks with the list."""
     user = await get_current_user(request) or {}
     store = await get_store()
     return await store.get_restock(lead_time, shows_profit=_is_admin(user))

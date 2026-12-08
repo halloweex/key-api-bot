@@ -160,7 +160,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/products/top` | Top 10 products by quantity |
 | `/api/products/performance` | Top by revenue, category breakdown |
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
-| `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
+| `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue. Each item carries `stop`, the «больше не закупаем» mark that stops it (`{id, brand, since}`), null while it is bought; a stopped good has no order. The marks are read in the list's batch, so marks that cannot be read refuse it — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
 | `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the figures its roles give (null for the rest) — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
 | `/api/assortment/stops` | The goods no longer bought (tab `inventory`): every standing mark — a product, with its name from `bronze.products`, or a whole brand — oldest first, with `stoppedByMe`, never who. POST (`inventory` edit) marks one: `{"productId"}` or `{"brand"}`, `note` optional; a good marked already answers the mark that stands, `created: false`. See "The goods no longer bought" (`core/purchase_stops.py`) |
 | `/api/assortment/stops/{id}` | Bring a good back (DELETE, `inventory` edit): its mark stops standing and stays in the history; 404 when no standing mark has this id |
@@ -957,6 +957,23 @@ of stock for most of the window read as slow, and it said nothing of money.
   new ones. While the matrix does not answer — a 404 before its endpoint is
   served, a failure — the page lists all goods, as before it existed.
   The rule and the answer: "The assortment matrices", below.
+- **Goods no longer bought** (the owner's «Кнопкой на странице», 2026-12-07;
+  the marks are "The goods no longer bought", below).
+  - `get_restock` reads the standing marks (`purchase_stops.STANDING_SQL`)
+    in the list's own `_inventory_batch`, on one connection. Marks that
+    cannot be read refuse the list with the tab's 503: without them a stopped
+    good would read as one to order.
+  - Each item carries `stop`, built by `restock.stop_reader`: the mark's id
+    (a product's own mark before its brand's), the brand when the mark is the
+    whole brand's, and the mark's Kyiv day. A stopped good keeps its status,
+    a fact of the shelf, and its `orderQty` is null.
+  - The page keeps stopped goods out of the tiles, «Дозаказать», the chips'
+    counts and the CSV. They wait in a fold «Сняты с закупки» at the bottom,
+    whatever the scope, their cover in grey.
+  - A row's details offer «Больше не закупаем» — «Только этот товар» or
+    «Весь бренд X» — to `inventory` edit, and «Вернуть» on a stopped one.
+    After either write the list and the matrix are asked again
+    (`useStopPurchase`, `useRestorePurchase`).
 - **Not watched**: nothing pages on it. A wrong pace is a wrong number on the
   page.
 
@@ -5254,4 +5271,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-08 («Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

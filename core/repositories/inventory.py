@@ -10,6 +10,7 @@ from core.sql_dialect import (
     POSTGRES, TODAY_IN_KYIV, Dialect,
 )
 from core import pg_inventory_write
+from core import purchase_stops
 from core import read_fallback
 from core import restock
 from core.landing_rows import offer_rows
@@ -1221,11 +1222,20 @@ class InventoryMixin:
         """«Дозаказ»: every product with stock now or a paid sale within a
         year, how long its stock lasts, what to order for ``lead_time`` days
         of delivery and the money at stake (`core.restock`). The profit is
-        left out unless ``shows_profit``."""
-        rows = await self._inventory_rows(RESTOCK_SQL)
+        left out unless ``shows_profit``.
+
+        The standing «больше не закупаем» marks (`core.purchase_stops`) are
+        read in the same batch, on the same connection: a stopped product
+        carries its mark and has no order, and marks that cannot be read
+        refuse the list with it — without them a stopped product would read
+        as one to order."""
+        rows, stop_rows = await self._inventory_batch(
+            [(RESTOCK_SQL, ()), (purchase_stops.STANDING_SQL, ())])
         records = [dict(zip(restock.COLUMNS, row)) for row in rows]
         today = records[0]["today"] if records else datetime.now(_KYIV).date()
-        return restock.restock(records, today, lead_time=lead_time, shows_profit=shows_profit)
+        stops = purchase_stops.from_rows(stop_rows)
+        return restock.restock(records, today, lead_time=lead_time, shows_profit=shows_profit,
+                               stop_of=restock.stop_reader(stops))
 
 
     # ─── Inventory Turnover & Optimal Stock ──────────────────────────────────
