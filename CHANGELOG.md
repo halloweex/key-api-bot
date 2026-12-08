@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.401
+
+- docs: «Сняты с закупки» on «Дозаказ» in CLAUDE.md
+- refactor(inventory): the store reads the stop marks in the restock batch
+- feat(inventory): «Дозаказ» reads the stop marks with the list
+- feat(inventory): the restock answer names a product's stop mark
+- feat(inventory): «Сняты с закупки» on «Дозаказ»
+
+
 ## 3.0.400
 
 - feat(bot): the store report in the sales report's design
