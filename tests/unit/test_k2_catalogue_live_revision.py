@@ -32,16 +32,18 @@ def _statements(direction: str):
     return replay.statements(_module(), direction)
 
 
-def test_it_follows_0043_and_is_the_head_the_code_requires():
-    """Kills: 0044 hung off anything but 0043, or the pin left behind — the
-    worker, built for 0044, would refuse every live batch on a database the
-    code calls current."""
+def test_it_follows_0043_and_is_in_the_lineage_the_code_requires():
+    """Kills: 0044 hung off anything but 0043, or left out of the lineage —
+    the functions the worker calls would be missing on a database the code
+    calls current. It was the head until 0045, the goods no longer bought,
+    which follows it (`tests/unit/test_purchase_stops.py`); `test_pg_plumbing`
+    holds the pin to the directory's head."""
     from core import pg
 
     rev = _module()
     assert rev.revision == REV_ID and rev.down_revision == BEFORE
-    assert pg.REQUIRED_REVISION == REV_ID
-    assert [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)][-2:] == [BEFORE, REV_ID]
+    lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
+    assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
 
 def test_the_functions_run_pythons_own_record_statements():
