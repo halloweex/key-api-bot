@@ -8,7 +8,9 @@
 # they imply, chain 3's order headers with their lines and expenses, and
 # chain 4's buyers with their contacts; and the gender classifier's Rust copy
 # against core/gender.py (tests/integration/test_rust_gender.py), with its
-# read-only check. The contracts' Python halves run beside them.
+# read-only check; and К3's UTM parse against core/utm_classify.py
+# (tests/integration/test_rust_k3_utm.py, no database). The contracts' Python
+# halves run beside them.
 #
 #   rust/harness/k2.sh                          build, run, tear down
 #   KEEP=1 rust/harness/k2.sh                   leave the store running
@@ -83,4 +85,4 @@ docker run --rm --init --network "$net" -e TZ=UTC \
     -e KS_K2_WORKER_PG_DSN="postgresql://ks_rust_worker:$secret@$pg:5432/ks" \
     -e KS_RUST_WORKER_BIN=/rust/ks-worker \
     -v "$root:/app" -v "$out/bin:/rust:ro" -w /app "$PY_IMAGE" \
-    sh -c "python -m pytest -v -p no:cacheprovider ${K2_TESTS:-tests/integration/test_rust_k2_buyers.py tests/integration/test_rust_k2_expense_types.py tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py tests/integration/test_rust_k2_orders.py tests/integration/test_rust_k2_products.py tests/integration/test_rust_k2_offers.py tests/integration/test_rust_k2_stocks.py tests/integration/test_rust_k2_shadow.py tests/integration/test_rust_k2_live.py tests/integration/test_rust_gender.py tests/unit/test_rust_k2_buyers_contract.py tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py tests/unit/test_rust_k2_categories_contract.py tests/unit/test_rust_k2_orders_contract.py tests/unit/test_rust_k2_products_contract.py tests/unit/test_rust_k2_offers_contract.py tests/unit/test_rust_k2_stocks_contract.py tests/unit/test_rust_gender_contract.py}"
+    sh -c "python -m pytest -v -p no:cacheprovider ${K2_TESTS:-tests/integration/test_rust_k2_buyers.py tests/integration/test_rust_k2_expense_types.py tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py tests/integration/test_rust_k2_orders.py tests/integration/test_rust_k2_products.py tests/integration/test_rust_k2_offers.py tests/integration/test_rust_k2_stocks.py tests/integration/test_rust_k2_shadow.py tests/integration/test_rust_k2_live.py tests/integration/test_rust_gender.py tests/integration/test_rust_k3_utm.py tests/unit/test_rust_k3_utm_contract.py tests/unit/test_rust_k2_buyers_contract.py tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py tests/unit/test_rust_k2_categories_contract.py tests/unit/test_rust_k2_orders_contract.py tests/unit/test_rust_k2_products_contract.py tests/unit/test_rust_k2_offers_contract.py tests/unit/test_rust_k2_stocks_contract.py tests/unit/test_rust_gender_contract.py}"
