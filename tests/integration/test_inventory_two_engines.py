@@ -278,6 +278,18 @@ def _relative(value):
 
 
 GOLDEN = golden("inventory")
+
+# The readers whose answer carries what the stock cost. Their literals are the
+# admin's answer: since 2026-12-08 anybody else's carries no cost
+# (`core.stock_cost`, held by `test_stock_cost_hidden_pg.py`). Each item's
+# `excessSaleValue` joined the literals that day, computed by the code from
+# this fixture, every other figure unchanged.
+COST_READERS = frozenset({"get_dead_stock_deep", "get_all_skus_deep",
+                          "get_brand_rotation", "get_inventory_turnover"})
+
+
+def _as_admin(name: str) -> dict:
+    return {"shows_cost": True} if name in COST_READERS else {}
 LITERAL_CALLS = tuple(
     (n, k) for n, k in CALLS if not (n == "get_inventory_trend"
                                      and k.get("granularity") == "monthly"))
@@ -290,7 +302,7 @@ class TestPostgresAnswersWhatDuckDBAnswered:
         ids=[f"{n}{tuple(k.values()) if k else ''}" for n, k in LITERAL_CALLS],
     )
     async def test_the_whole_result_is_the_literal(self, in_postgres, name, kwargs):
-        answer = await getattr(in_postgres, name)(**kwargs)
+        answer = await getattr(in_postgres, name)(**kwargs, **_as_admin(name))
         assert _relative(_comparable(answer)) == GOLDEN[call_key(name, kwargs)], (
             f"{name}{kwargs}: {answer!r}")
 
@@ -352,13 +364,14 @@ async def test_the_fixture_is_not_empty(in_postgres):
     assert statuses["deadStock"] >= 1, "no dead stock: the thresholds are not biting"
     assert summary["categoryThresholds"], "v_category_velocity produced no rows"
 
-    deep = await in_postgres.get_dead_stock_deep(limit=5)
+    deep = await in_postgres.get_dead_stock_deep(limit=5, shows_cost=True)
     assert deep["items"], "no dead-stock items"
-    qualities = {i["costQuality"] for i in (await in_postgres.get_all_skus_deep())}
+    qualities = {i["costQuality"]
+                 for i in (await in_postgres.get_all_skus_deep(shows_cost=True))}
     assert qualities == {"actual", "fallback"}, (
         f"both cost paths must be exercised, saw {qualities}")
 
-    turnover = await in_postgres.get_inventory_turnover(days=30)
+    turnover = await in_postgres.get_inventory_turnover(days=30, shows_cost=True)
     assert turnover["turnover"]["totalRevenue"] > 0
     assert turnover["currentStock"]["valueSale"] > 0
 
@@ -460,7 +473,7 @@ async def test_the_gold_rollup_filter_is_load_bearing(in_postgres):
     Measured on production over 30 days before this hole existed: 11,107,040.50
     against a true 5,553,520.25. The literal is DuckDB's, whose Gold had one
     grain and could not double it."""
-    answer = await in_postgres.get_inventory_turnover(days=30)
+    answer = await in_postgres.get_inventory_turnover(days=30, shows_cost=True)
     recorded = GOLDEN[call_key("get_inventory_turnover", {"days": 30})]
     assert (_comparable(answer["turnover"]["totalRevenue"])
             == recorded["turnover"]["totalRevenue"])
