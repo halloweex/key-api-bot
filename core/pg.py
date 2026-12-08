@@ -148,7 +148,14 @@ VERSION_TABLE = "alembic_version"
 # The shape of 0043: an image-only rollback below it needs `alembic downgrade
 # 0044_k2_catalogue_live` with the 0045 migrate image first; the downgrade
 # moves the stamp and keeps the table, which an older image never names.
-REQUIRED_REVISION = "0045_purchase_stops"
+#
+# 0046 is the bank statement KeyCRM holds (the owner's yes of 2026-12-08):
+# `bronze.bank_transactions`, written by the hourly `bank_statement_sync`
+# (`core/bank_statement.py`). The shape of 0045: an image-only rollback below
+# it needs `alembic downgrade 0045_purchase_stops` with the 0046 migrate image
+# first; the downgrade moves the stamp and keeps the table, which an older
+# image never names.
+REQUIRED_REVISION = "0046_bank_transactions"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

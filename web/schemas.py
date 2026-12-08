@@ -166,6 +166,20 @@ class HealthResponse(BaseModel):
             "as `meta_ads_sync_failing`."
         ),
     )
+    bank_statement: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "The hourly import of the bank statement KeyCRM holds (revision "
+            "0046, job `bank_statement_sync`). `{\"configured\": false}` "
+            "without `KEYCRM_API_KEY` or `KS_PG_DSN`. Configured, also: "
+            "`last_ok_age_s` and `last_attempt_age_s` (seconds, null before "
+            "the first), `failures_since_ok` (runs failed in a row), "
+            "`last_error_class` (the class of the last failure, never its "
+            "text) and `rows` (the operations held at the last successful "
+            "run). Null when Postgres cannot be read. Judged by the canary as "
+            "`bank_statement_sync_failing`."
+        ),
+    )
     derivation: Optional[Dict[str, Any]] = Field(
         None,
         description=(

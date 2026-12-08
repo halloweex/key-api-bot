@@ -165,6 +165,10 @@ REGISTRY: Dict[str, ConditionSpec] = {
     # The Meta ad spend import (revision 0043): two runs in a row failed with
     # the last success over a day old, or no success for three days. Warn.
     "meta_ads_sync_failing": _c("a Meta ads import run succeeds"),
+    # The bank statement import (revision 0046): three hourly runs in a row
+    # failed with the last success over six hours old, or no success for a
+    # day. Warn.
+    "bank_statement_sync_failing": _c("a bank statement import run succeeds"),
     # The buyers step stopped succeeding: no success for 90 min, or three
     # failures in a row that are neither KeyCRM nor data errors (chain 4 PR-1).
     "buyer_sync_stalled": _c("a buyers step that completes"),
