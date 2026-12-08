@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.404
+
+- test(rust-k2): a manager's -0 is Python's 0 on both sides now
+- feat(rust-k2): step 5a, the worker refuses no batch Python writes for a reason that passes
+
+
 ## 3.0.403
 
 - feat(finance): keep the bank statement KeyCRM holds (revision 0046)
