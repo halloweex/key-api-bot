@@ -178,23 +178,39 @@ class TestAlertsGoToAdminsOnly:
         in the job is a bucket of `audience(...)`'s answer, so a send cannot
         be widened beside a line that still reads right.
         `tests/unit/test_promo_asks.py` pins `audience` itself.
+
+        The seventh is the question after an SMS send about the promotion the
+        server recorded from it (`core/promo_from_sms.py`, revision 0040). The
+        owner agreed it goes to the Monday question's readers, so it is
+        `notify`, held to the same dataflow: written to `audience(...)` and
+        nobody else. It carries a campaign's name, its days and its discount
+        — what the person already sees on /marketing — and three buttons.
+
+        The eighth to tenth are the weekly store report's three rungs (the
+        rich form, the card with the report as caption, then plain text — the
+        sales report's ladder; `core/store_report.py`, 2026-12-07). It widens
+        past the admins the way the traffic report does and for its reason:
+        `KS_STORE_REPORT_RECIPIENTS` is an explicit list typed by a human,
+        empty by default, applied by `core.store_report.audience` — the
+        store's director is the reader it exists for, and nobody is added by
+        a rule. Held to the same dataflow as the promotions question.
         """
         hits = []
         for path in ("core/scheduler.py", "core/store.py",
                      "core/alerting.py", "core/alert_escalator.py",
                      "core/alert_archive.py", "core/prediction_service.py",
-                     "core/promo_asks.py",
+                     "core/promo_asks.py", "core/promo_from_sms.py",
                      "bot/main.py", "bot/canary.py", "bot/memory_watch.py",
                      "web/routes/api/webhooks.py"):
             hits += [(path, *c) for c in _calls_with_chat_ids(path)]
-        assert len(hits) == 6, hits
+        assert len(hits) == 10, hits
         assert {name for _, name, _ in hits} == {
             "send_rich_message_http",
             "send_admin_photo_http",
             "send_admin_message_http",
         }, hits
         reports = [hit for hit in hits if hit[0] == "core/scheduler.py"]
-        assert len(reports) == 5, hits
+        assert len(reports) == 8, hits
         src = (ROOT / "core/scheduler.py").read_text().splitlines()
         for _, _, line in reports:
             context = "\n".join(src[line - 40:line])
@@ -202,14 +218,29 @@ class TestAlertsGoToAdminsOnly:
                 f"chat_ids= at scheduler:{line} is not the weekly report"
             )
 
-        (question,) = [hit for hit in hits if hit[0] == "core/promo_asks.py"]
-        assert question[1] == "send_admin_message_http", question
-        tree = ast.parse((ROOT / "core/promo_asks.py").read_text())
-        (sender,) = [fn for fn in ast.walk(tree)
-                     if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-                     and fn.lineno <= question[2] <= fn.end_lineno]
-        assert sender.name == "run_weekly_ask"
-        _assert_written_to_its_audience_alone(sender)
+        for path, name in (("core/promo_asks.py", "run_weekly_ask"),
+                           ("core/promo_from_sms.py", "notify")):
+            (question,) = [hit for hit in hits if hit[0] == path]
+            assert question[1] == "send_admin_message_http", question
+            tree = ast.parse((ROOT / path).read_text())
+            (sender,) = [fn for fn in ast.walk(tree)
+                         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and fn.lineno <= question[2] <= (fn.end_lineno or fn.lineno)]
+            assert sender.name == name
+            _assert_written_to_its_audience_alone(sender)
+
+        # The store report: its three rungs inside `_run_store_report`, and
+        # that function written to `audience(...)`'s answer alone.
+        tree = ast.parse((ROOT / "core/scheduler.py").read_text())
+        (store_job,) = [fn for fn in ast.walk(tree)
+                        if isinstance(fn, ast.AsyncFunctionDef)
+                        and fn.name == "_run_store_report"]
+        inside = [hit for hit in reports
+                  if store_job.lineno <= hit[2] <= (store_job.end_lineno or store_job.lineno)]
+        assert sorted(name for _, name, _ in inside) == [
+            "send_admin_message_http", "send_admin_photo_http",
+            "send_rich_message_http"], inside
+        _assert_written_to_its_audience_alone(store_job)
 
     @pytest.mark.parametrize("body", list(_WIDENED.values()), ids=list(_WIDENED))
     def test_the_dataflow_guard_refuses_a_widened_question(self, body):

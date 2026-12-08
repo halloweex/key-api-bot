@@ -10,6 +10,7 @@ import type {
   SummaryResponse,
   ReturnsResponse,
   RevenueTrendResponse,
+  RevenueCustomerSplitResponse,
   SalesBySourceResponse,
   TopProductsResponse,
   ProductPerformanceResponse,
@@ -40,6 +41,10 @@ import type {
   SkuRotationItem,
   StockAction,
   RestockAlert,
+  RestockResponse,
+  RestockItem,
+  AssortmentMatrixResponse,
+  PurchaseStopIn,
   TrafficAnalyticsResponse,
   TrafficOrganicResponse,
   TrafficPixelOnlyResponse,
@@ -105,6 +110,7 @@ export const queryKeys = {
   summary: (params: string) => ['summary', params] as const,
   returns: (params: string) => ['returns', params] as const,
   revenueTrend: (params: string) => ['revenueTrend', params] as const,
+  revenueCustomerSplit: (params: string) => ['revenueCustomerSplit', params] as const,
   revenueForecast: (salesType: string) => ['revenueForecast', salesType] as const,
   salesBySource: (params: string) => ['salesBySource', params] as const,
   topProducts: (params: string) => ['topProducts', params] as const,
@@ -138,6 +144,8 @@ export const queryKeys = {
   brandRotation: () => ['brandRotation'] as const,
   skuRotation: () => ['skuRotation'] as const,
   restockAlerts: () => ['restockAlerts'] as const,
+  restock: () => ['restock'] as const,
+  assortmentMatrix: () => ['assortmentMatrix'] as const,
   // Traffic analytics
   trafficAnalytics: (params: string) => ['trafficAnalytics', params] as const,
   trafficOrganic: (params: string) => ['trafficOrganic', params] as const,
@@ -236,6 +244,25 @@ export function useRevenueTrend(compareType: string = 'previous_period') {
     queryKey: [...queryKeys.revenueTrend(queryParams), compareType, wantsForecast],
     queryFn: () => api.getRevenueTrend(fullParams),
     staleTime: CACHE_TTL.REALTIME,
+  })
+}
+
+/** The trend's sold bars split into returning and new customers' money
+ * (`/api/revenue/customer-split`), for the chart's toggle «Постоянные и
+ * новые». Asked only while the toggle is on, with the trend's own filters and
+ * period, and by month for the whole history as the trend is: the two answers
+ * meet point by point. Its own route, so the trend's request and answer stay
+ * as they are. */
+export function useRevenueCustomerSplit(enabled: boolean) {
+  const queryParams = useQueryParams()
+  const { period } = useFilterStore()
+  const fullParams = period === 'all_time' ? `${queryParams}&granularity=monthly` : queryParams
+
+  return useQuery<RevenueCustomerSplitResponse>({
+    queryKey: queryKeys.revenueCustomerSplit(fullParams),
+    queryFn: () => api.getRevenueCustomerSplit(fullParams),
+    staleTime: CACHE_TTL.REALTIME,
+    enabled,
   })
 }
 
@@ -653,6 +680,83 @@ export function useRestockAlerts() {
     queryFn: () => api.getRestockAlerts(),
     staleTime: CACHE_TTL.STANDARD,
   })
+}
+
+/**
+ * «Дозаказ»: every product's stock against its pace, and what to order. It
+ * takes no header filter: it is the shelf now, not a period. Refetched every
+ * ten minutes so a page left open stays close to the hourly stock sync.
+ */
+export function useRestock() {
+  return useQuery<RestockResponse>({
+    queryKey: queryKeys.restock(),
+    queryFn: () => api.getRestock(),
+    staleTime: CACHE_TTL.STANDARD,
+    refetchInterval: 10 * 60 * 1000,
+  })
+}
+
+/**
+ * The assortment matrix «Дозаказ» draws over its list. The server decides it
+ * once a day, so an hour here is plenty. Until the endpoint is served it
+ * answers 404, which the client never retries (a 4xx), and the page lists all
+ * goods as before.
+ */
+export function useAssortmentMatrix() {
+  return useQuery<AssortmentMatrixResponse>({
+    queryKey: queryKeys.assortmentMatrix(),
+    queryFn: () => api.getAssortmentMatrix(),
+    staleTime: 60 * 60 * 1000,
+  })
+}
+
+/** «Больше не закупаем» on one row: what is sent, and the row, which the
+ *  page's toast names. */
+export interface StopPurchaseVariables {
+  body: PurchaseStopIn
+  item: RestockItem
+}
+
+/** «Вернуть» on one row: the mark taken back, and the row. */
+export interface RestorePurchaseVariables {
+  id: number
+  item: RestockItem
+}
+
+/** What the page does after a mark is written or taken back: its toast.
+ *  Given to `useMutation`, never to `mutate`, as `PromotionWriteEffects`. */
+export interface PurchaseStopEffects<TVariables> {
+  onSuccess?: (variables: TVariables) => void
+  onError?: (error: Error, variables: TVariables) => void
+}
+
+/** After either write the list and the matrix are asked again: a mark takes
+ *  products out of both (the matrices leave stopped products out). A refusal
+ *  invalidates too: the list on screen is the one to correct. */
+function usePurchaseStopWrite<TVariables>(
+  write: (variables: TVariables) => Promise<unknown>,
+  effects: PurchaseStopEffects<TVariables>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation<unknown, Error, TVariables>({
+    mutationFn: write,
+    onSuccess: (_answer, variables) => effects.onSuccess?.(variables),
+    onError: (error, variables) => effects.onError?.(error, variables),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.restock() })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.assortmentMatrix() })
+    },
+  })
+}
+
+/** «Больше не закупаем»: the product alone, or its whole brand. */
+export function useStopPurchase(effects: PurchaseStopEffects<StopPurchaseVariables> = {}) {
+  return usePurchaseStopWrite<StopPurchaseVariables>(({ body }) => api.stopPurchase(body), effects)
+}
+
+/** «Вернуть»: the mark's products are purchased again. */
+export function useRestorePurchase(effects: PurchaseStopEffects<RestorePurchaseVariables> = {}) {
+  return usePurchaseStopWrite<RestorePurchaseVariables>(({ id }) => api.restorePurchase(id), effects)
 }
 
 export function useInventoryTurnover(params: TurnoverParams = {}) {
@@ -1402,6 +1506,11 @@ export function useSavePromotion(effects: PromotionWriteEffects<SavePromotionVar
 
 export function useCancelPromotion(effects: PromotionWriteEffects<number> = {}) {
   return usePromotionWrite<number>((id) => api.cancelPromotion(id), effects)
+}
+
+/** «Верно»: confirm a promotion made from an SMS send. */
+export function useConfirmPromotion(effects: PromotionWriteEffects<number> = {}) {
+  return usePromotionWrite<number>((id) => api.confirmPromotion(id), effects)
 }
 
 export function useRestorePromotion(effects: PromotionWriteEffects<number> = {}) {

@@ -6,6 +6,7 @@ import type {
   SummaryResponse,
   ReturnsResponse,
   RevenueTrendResponse,
+  RevenueCustomerSplitResponse,
   RevenueForecast,
   SalesBySourceResponse,
   TopProductsResponse,
@@ -40,6 +41,10 @@ import type {
   SkuRotationItem,
   StockAction,
   RestockAlert,
+  RestockResponse,
+  AssortmentMatrixResponse,
+  PurchaseStop,
+  PurchaseStopIn,
   CurrentUserResponse,
   AdminUsersResponse,
   AdminUser,
@@ -462,6 +467,9 @@ export const api = {
   getRevenueTrend: (params: string, options?: FetchOptions) =>
     fetchApi<RevenueTrendResponse>('/revenue/trend', params, options),
 
+  getRevenueCustomerSplit: (params: string, options?: FetchOptions) =>
+    fetchApi<RevenueCustomerSplitResponse>('/revenue/customer-split', params, options),
+
   getRevenueForecast: (salesType: string, options?: FetchOptions) =>
     fetchApi<RevenueForecast>('/revenue/forecast', `sales_type=${salesType}`, options),
 
@@ -686,6 +694,27 @@ export const api = {
 
   getRestockAlerts: (options?: FetchOptions) =>
     fetchApi<RestockAlert[]>('/stocks/alerts', undefined, options),
+
+  // «Дозаказ»: what to order, judged on the days each product was in stock
+  // (web/routes/api/inventory.py, core/restock.py). Profit for admins only.
+  getRestock: (options?: FetchOptions) =>
+    fetchApi<RestockResponse>('/stocks/restock', undefined, options),
+
+  // The assortment matrix — the profit core and the products that bring new
+  // customers, by the rule the owner approved (web/routes/api/assortment.py).
+  // «Дозаказ» draws it when it is there; a 404 is "not served yet".
+  getAssortmentMatrix: (options?: FetchOptions) =>
+    fetchApi<AssortmentMatrixResponse>('/assortment/matrix', undefined, options),
+
+  // «Больше не закупаем» on a «Дозаказ» row: one product or its whole brand
+  // (web/routes/api/assortment.py, `inventory` edit). A mark already there is
+  // answered as it is, `created: false`; «Вернуть» takes it back, keeping the
+  // history, and a mark no longer standing is a 404.
+  stopPurchase: (body: PurchaseStopIn) =>
+    fetchApiMutationWithBody<{ stop: PurchaseStop; created: boolean }>('/assortment/stops', 'POST', body),
+
+  restorePurchase: (id: number) =>
+    fetchApiMutation<{ restored: boolean; id: number }>(`/assortment/stops/${id}`, 'DELETE'),
 
   // Inside Telegram a page cannot save a file, so the bot sends it to the
   // user's own chat instead (utils/deliverFile.ts).
@@ -1041,6 +1070,11 @@ export const api = {
 
   restorePromotion: (id: number) =>
     fetchApiMutation<Promotion>(`/promotions/${id}/restore`, 'POST'),
+
+  // «Верно» on a promotion the server made from an SMS send: 409 when there
+  // is nothing to confirm (already confirmed, cancelled).
+  confirmPromotion: (id: number) =>
+    fetchApiMutation<Promotion>(`/promotions/${id}/confirm`, 'POST'),
 }
 
 /**

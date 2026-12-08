@@ -71,9 +71,13 @@ function Header(props: {
   blackFriday?: RevenueForecastBlackFriday | null
   plannedPromotions?: PlannedPromotion[] | null
   canAddPromotion?: boolean
+  /** The toggle «Постоянные и новые»: where it starts, and what the split
+   *  says once on. */
+  customerSplit?: { on: boolean; share?: number | null; previousShare?: number | null; failed?: boolean }
 }) {
   const { t } = useTranslation()
   const [compareType, setCompareType] = useState<CompareType>('year_ago')
+  const [splitOn, setSplitOn] = useState(props.customerSplit?.on ?? false)
   // In the chart's own header, so the stories show how the row wraps.
   return (
     <ChartContainer
@@ -90,6 +94,11 @@ function Header(props: {
           isLoading={false}
           compareType={compareType}
           onCompareTypeChange={setCompareType}
+          customerSplit={props.customerSplit && {
+            ...props.customerSplit,
+            on: splitOn,
+            onToggle: () => setSplitOn(!splitOn),
+          }}
           t={t}
         />
       }
@@ -169,5 +178,37 @@ export const WithPlannedPromotionsOnAPhone: Story = {
 /** Nothing planned yet: the link alone, under the badge. */
 export const AddPromotionLinkOnly: Story = {
   args: { forecast: FORECAST, monthRange: RANGE, plannedPromotions: [], canAddPromotion: true },
+  render: (args) => <InUkrainian><Header {...args} /></InUkrainian>,
+}
+
+/**
+ * The toggle «Постоянные и новые», off: the chart as it always was. On, the
+ * sold bars split into returning and new customers, and beside the toggle the
+ * period's returning share against the same dates a year earlier. The chart
+ * itself, split, is `Charts/RevenueTrendChart`.
+ */
+export const CustomerSplitOff: Story = {
+  args: { forecast: FORECAST, monthRange: RANGE, customerSplit: { on: false, share: 0.71, previousShare: 0.69 } },
+}
+
+/** On: «постоянные 71 % (год назад 69 %)» beside the badges. */
+export const CustomerSplitOn: Story = {
+  args: { forecast: FORECAST, monthRange: RANGE, customerSplit: { on: true, share: 0.71, previousShare: 0.69 } },
+}
+
+/** The same on a phone, where the toggle is a 44px target. */
+export const CustomerSplitOnAPhone: Story = {
+  ...CustomerSplitOn,
+  globals: PHONE,
+}
+
+/** The whole history: nothing a year before it, so the share alone. */
+export const CustomerSplitWithoutAYearAgo: Story = {
+  args: { forecast: FORECAST, customerSplit: { on: true, share: 0.71, previousShare: null } },
+}
+
+/** The split could not be read: the bars stay whole, and a line says so. */
+export const CustomerSplitFailed: Story = {
+  args: { forecast: FORECAST, customerSplit: { on: true, failed: true } },
   render: (args) => <InUkrainian><Header {...args} /></InUkrainian>,
 }

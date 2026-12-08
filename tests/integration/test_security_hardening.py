@@ -4,7 +4,7 @@ Integration tests for the pre-launch security hardening.
 Covers the audit findings fixed on the `security-hardening` branch:
 - #1/#2  The /api/* surface requires an authenticated session
 - #3      WebSocket endpoints require a session
-- #4      A single shared rate-limiter instance is used everywhere
+- #4      One rate limiter, keyed per client, behind every limited route
 - #10     The admin/ops router is admin-only; /api/health stays public
 - #12     Telegram HMAC verification is constant-time and rejects tampering
 - #13     The SPA catch-all blocks path traversal
@@ -15,6 +15,7 @@ are forged for a hardcoded admin id, whose auth path does not touch the DB.
 """
 import hashlib
 import hmac
+import re
 import time
 
 import pytest
@@ -27,14 +28,17 @@ from web.main import app
 from web.routes.auth import (
     session_serializer,
     create_session_data,
-    api_gate,
     require_user,
     require_admin,
     get_current_user_ws,
-    PUBLIC_API_PATHS,
     SESSION_COOKIE,
 )
 from core.permissions import ADMIN_USER_IDS
+from tests.helpers.access_lists import (
+    access_lists_empty, dashboard_row, dashboard_user, rows,
+)
+from tests.helpers.app_client import signed_in
+from tests.integration.pg_sms_seed import needs_postgres
 
 ADMIN_ID = sorted(ADMIN_USER_IDS)[0]
 
@@ -58,16 +62,6 @@ def _make_cookie(user_id: int, role: str = "admin") -> str:
 
 def _cookie_header(value: str) -> dict:
     return {"Cookie": f"{SESSION_COOKIE}={value}"}
-
-
-def _all_dep_calls(dependant) -> set:
-    """Flatten every callable in a route's resolved dependency tree."""
-    calls = set()
-    for d in dependant.dependencies:
-        if d.call is not None:
-            calls.add(d.call)
-        calls |= _all_dep_calls(d)
-    return calls
 
 
 def _route(path: str, method: str = "GET"):
@@ -98,47 +92,106 @@ def client():
 
 # ─── #1 / #2  API surface requires authentication ─────────────────────────────
 
+# The routes under /api answered without a session, by design. /api/health is
+# polled by Docker, nginx and the uptime monitor. /api/webhooks/turbosms is
+# called by the SMS gateway, which cannot hold a session; it checks a SHA1
+# signature over a shared secret and fails closed without one
+# (tests/integration/test_turbosms_webhook.py). Any other route answering
+# without a session is a hole; adding one here is a decision.
+OPEN_WITHOUT_A_SESSION = {
+    ("GET", "/api/health"),
+    ("POST", "/api/webhooks/turbosms"),
+}
+
+# Routes the walk must reach — one on the API's own router, one behind the
+# admin router's include, one on the chat router's include — so that a walk
+# that lost the nested routers cannot pass by finding nothing to refuse.
+REACHED_BY_THE_WALK = {
+    ("GET", "/api/summary"),
+    ("GET", "/api/jobs"),
+    ("POST", "/api/chat"),
+}
+
+
+def _every_api_request():
+    """(method, path template, url) of every endpoint under /api, read off
+    the app, each `{parameter}` filled with 1."""
+    from tests.routes_helper import iter_endpoints
+
+    for endpoint in sorted(iter_endpoints(app), key=lambda e: e.path):
+        if not endpoint.path.startswith("/api/"):
+            continue
+        url = re.sub(r"\{[^}]*\}", "1", endpoint.path)
+        for method in sorted(endpoint.methods):
+            yield method, endpoint.path, url
+
+
+@pytest.fixture
+def gate_sweep(monkeypatch):
+    """The two open routes answer without reaching anything outside the
+    process: Postgres refuses, so /api/health answers its blocks empty; the
+    webhook has no secret, so it refuses before it reads a payload. The
+    webhook's rejection counters and the rate limiter start and end empty."""
+    from unittest.mock import AsyncMock
+
+    from web.ratelimit import limiter
+    from web.routes.api import webhooks
+
+    monkeypatch.setattr("core.pg.get_pool",
+                        AsyncMock(side_effect=OSError("Postgres is not reached from this test")))
+    monkeypatch.delenv("TURBOSMS_WEBHOOK_SECRET", raising=False)
+    webhooks._dlr_counts.clear()
+    limiter.reset()
+    yield
+    limiter.reset()
+    webhooks._dlr_counts.clear()
+
+
 class TestApiRequiresAuth:
-    """Every data/mutation endpoint must reject unauthenticated callers."""
+    """Every endpoint under /api is behind the gate: without a session it
+    answers nothing, and below admin it answers nothing of
+    `sales_type=internal`."""
 
-    PROTECTED_GETS = [
-        "/api/summary",
-        "/api/categories",
-        "/api/customers/insights",
-        "/api/expenses/summary",
-        "/api/margin/overview",
-        "/api/stocks/summary",
-        "/api/products/intel/summary",
-        "/api/reports/marketing-summary",
-        "/api/health/detailed",
-        # The health router's only public path is /api/health itself; the three
-        # operational reads beside it must each still refuse an anonymous
-        # caller. What they disclose to an *approved* one is a separate
-        # question, answered in tests/integration/test_health_router_disclosure.py.
-        "/api/health/data-quality",
-        "/api/metrics",
-        "/ws/stats",
-    ]
+    def test_every_api_route_refuses_an_anonymous_caller(self, gate_sweep):
+        """Every route under /api, every method, asked with no cookie: 401,
+        but for the routes open by design. The gate answers before the
+        route's parameters or body are read, so nothing else runs. Mutation:
+        include a router without the gate, or add a path to the open set."""
+        client = TestClient(app, raise_server_exceptions=False)
+        answers = {(method, path): client.request(method, url).status_code
+                   for method, path, url in _every_api_request()}
 
-    PROTECTED_POSTS = [
-        "/api/revenue/forecast/train",
-        "/api/revenue/forecast/tune",
-        "/api/expenses",
-        "/api/stocks/snapshot/refresh",
-        # The sync levers (step 14's S14-17). Their aliases under
-        # /api/duckdb/ went at the final stage; what those paths answer now
-        # is held in tests/unit/test_sync_doors.py.
-        "/api/sync/sync-buyers",
-        "/api/sync/resync",
-    ]
+        assert REACHED_BY_THE_WALK <= answers.keys()
+        assert {route for route, status in answers.items() if status != 401} \
+            == OPEN_WITHOUT_A_SESSION
 
-    @pytest.mark.parametrize("path", PROTECTED_GETS)
-    def test_protected_get_returns_401_without_session(self, client, path):
-        assert client.get(path).status_code == 401
+    def test_every_api_route_refuses_internal_to_a_viewer(self, gate_sweep, monkeypatch):
+        """The gate's other half: `sales_type=internal` is the admin's on
+        every route, so an approved viewer asking for it is refused, 403,
+        everywhere but the routes that never ask who is calling. A router
+        that checks the session itself instead of through the gate answers
+        an anonymous caller 401 all the same; this is where it shows.
 
-    @pytest.mark.parametrize("path", PROTECTED_POSTS)
-    def test_protected_post_returns_401_without_session(self, client, path):
-        assert client.post(path, json={}).status_code == 401
+        The viewer's session is resolved without reading the user list, as
+        `admin_client` in tests/conftest.py resolves its admin: what is
+        asked here is the gate on every route, and resolving a session is
+        tests/integration/test_auth_identity.py's."""
+        viewer = 555_000_111
+        assert viewer not in ADMIN_USER_IDS
+
+        async def _resolve(session):
+            return {"user_id": viewer, "role": "viewer", "allowed_features": None}
+
+        monkeypatch.setattr("web.routes.auth._resolve_session", _resolve)
+        client = TestClient(app, raise_server_exceptions=False)
+        client.cookies.set(SESSION_COOKIE, _make_cookie(viewer, role="viewer"))
+        answers = {(method, path): client.request(
+                       method, url, params={"sales_type": "internal"}).status_code
+                   for method, path, url in _every_api_request()}
+
+        assert REACHED_BY_THE_WALK <= answers.keys()
+        assert {route for route, status in answers.items() if status != 403} \
+            == OPEN_WITHOUT_A_SESSION
 
     def test_malformed_session_cookie_rejected(self, client):
         r = client.get("/api/summary", headers=_cookie_header("not-a-valid-token"))
@@ -151,85 +204,47 @@ class TestApiRequiresAuth:
         assert r.status_code == 401
 
 
-# ─── #10  Admin router is admin-only; /api/health stays public ────────────────
+# ─── #10  The admin and ops routes are the admin's ────────────────────────────
 
-class TestAuthorizationStructure:
-    """Structural checks on the resolved dependency tree (DB-free, deterministic)."""
+# The ops surface, and the three forecast levers that each hold the single ML
+# thread for minutes. `evaluate` was gated on the dashboard tab until
+# 2026-11-04, so any viewer could start a walk-forward cross-validation five
+# times an hour.
+ADMIN_OPS_ROUTES = [
+    ("GET", "/api/jobs"),
+    ("GET", "/api/sync/stats"),
+    ("GET", "/api/warehouse/status"),
+    ("POST", "/api/revenue/forecast/train"),
+    ("POST", "/api/revenue/forecast/tune"),
+    ("GET", "/api/revenue/forecast/evaluate"),
+]
 
-    def test_health_is_listed_public(self):
-        # The single source of truth for what's reachable without a session.
-        #
-        # /api/health          — polled by Docker, nginx and uptime monitors.
-        # /api/webhooks/turbosms — called by the SMS gateway, which cannot hold
-        #   a session; it authenticates with a SHA1 signature over a shared
-        #   secret and fails closed when the secret is unset. Signature
-        #   behaviour is pinned in tests/integration/test_turbosms_webhook.py.
-        assert PUBLIC_API_PATHS == {"/api/health", "/api/webhooks/turbosms"}, \
-            "PUBLIC_API_PATHS drifted — every entry must be a deliberate, audited exception"
 
-    def test_every_api_route_is_under_api_gate(self):
-        """Iterate ALL registered /api/* routes and assert each carries api_gate.
+@needs_postgres
+class TestAdminOpsAreAdminOnly:
 
-        Previously this was a hand-curated path list of 6 spot-checks; a new
-        endpoint added on a router that escapes the include-level gate (the
-        chat router was such a case) would not be caught. Now we walk the
-        live route table — every /api/* route must have api_gate in its
-        resolved dependency tree, period.
-        """
-        from tests.routes_helper import iter_endpoints
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method,path", ADMIN_OPS_ROUTES)
+    async def test_an_approved_viewer_is_refused(self, monkeypatch, method, path):
+        """A viewer approved in `app.dashboard_users` gets 403, and no model
+        work starts: the forecast service is one that records what it is
+        asked. Mutation: drop `require_admin` from the route or its include."""
+        from types import SimpleNamespace
 
-        leaked = []
-        for endpoint in iter_endpoints(app):
-            if not endpoint.path.startswith("/api/"):
-                continue
-            # `api_gate` is applied at the `/api` include, so it is inherited
-            # rather than present on the route's own dependant.
-            if api_gate not in endpoint.dependencies:
-                methods = ",".join(sorted(endpoint.methods or {"?"}))
-                leaked.append(f"{methods} {endpoint.path}")
-        assert not leaked, \
-            "audit-invariant drift — /api/* routes outside api_gate:\n  " + "\n  ".join(leaked)
+        asked = []
 
-    # `/api/bronze/stats` stood here until 2026-09-14. It went with the H3
-    # staging-merge subsystem, whose table had been empty since 2026-05-19.
-    # The remaining three are the admin-ops surface this invariant is about.
-    @pytest.mark.parametrize(
-        "path", ["/api/jobs", "/api/sync/stats", "/api/warehouse/status"])
-    def test_admin_ops_endpoints_require_admin(self, path):
-        route = _route(path)
-        assert route is not None
-        assert require_admin in _deps(path), \
-            f"{path} dropped require_admin — admin→user downgrade regression"
+        async def _work(sales_type="retail"):
+            asked.append(sales_type)
+            return {}
 
-    @pytest.mark.parametrize("method,path", [
-        ("POST", "/api/revenue/forecast/train"),
-        ("POST", "/api/revenue/forecast/tune"),
-        ("GET", "/api/revenue/forecast/evaluate"),
-    ])
-    def test_the_forecast_levers_require_admin(self, method, path):
-        """Each holds the single ML thread for minutes. `evaluate` was gated
-        on the dashboard tab until 2026-11-04, so any viewer could start a
-        walk-forward cross-validation five times an hour."""
-        assert require_admin in _deps(path, method), \
-            f"{method} {path} is not admin-only"
+        monkeypatch.setattr(
+            "core.prediction_service.get_prediction_service",
+            lambda: SimpleNamespace(train=_work, tune=_work, evaluate=_work))
+        async with signed_in("viewer") as viewer:
+            r = await viewer.request(method, path)
 
-    def test_admin_endpoint_403_for_non_admin(self, client, monkeypatch):
-        """A logged-in viewer (not a hardcoded admin) is forbidden from /api/jobs."""
-        viewer_id = 555_000_111
-        assert viewer_id not in ADMIN_USER_IDS
-
-        class _Store:
-            async def get_user(self, uid):
-                return {"status": "approved", "role": "viewer"}
-
-        async def _fake_get_store():
-            return _Store()
-
-        # _resolve_session imports get_store from core.duckdb_store at call time
-        monkeypatch.setattr("core.store.get_store", _fake_get_store)
-
-        r = client.get("/api/jobs", headers=_cookie_header(_make_cookie(viewer_id, role="viewer")))
-        assert r.status_code == 403
+        assert r.status_code == 403, f"{method} {path} answered a viewer with {r.status_code}"
+        assert asked == [], f"{method} {path} started the model's work for a viewer"
 
 
 # ─── Customer PII is admin-only ───────────────────────────────────────────────
@@ -351,44 +366,6 @@ ADMIN_USER_ROUTES = [
 ]
 
 
-class _RecordingStore:
-    """A store that answers session resolution and records every write."""
-
-    def __init__(self, status: str = "approved", role: str = "viewer"):
-        self._status, self._role = status, role
-        self.writes = []
-
-    async def get_user(self, uid):
-        return {"user_id": uid, "status": self._status, "role": self._role}
-
-    async def list_users(self, **kwargs):
-        return []
-
-    async def update_user_role(self, user_id, role, changed_by):
-        self.writes.append(("role", user_id, role))
-        return True
-
-    async def update_user_status(self, user_id, status, reviewed_by):
-        self.writes.append(("status", user_id, status))
-        return True
-
-
-def _install_store(monkeypatch, store):
-    """Route both the session check and the handler bodies to `store`.
-
-    Two patch targets, not one: `_resolve_session` imports `get_store` from
-    `core.duckdb_store` at call time, but web/routes/api/users.py bound it into
-    its own namespace at import. Patching only the first leaves every handler
-    body reaching the real DuckDB file.
-    """
-    async def _fake():
-        return store
-
-    monkeypatch.setattr("core.store.get_store", _fake)
-    monkeypatch.setattr("web.routes.api.users.get_store", _fake)
-    return store
-
-
 class TestAdminUserManagementIsAdminOnly:
     """Unlike the PII routes above, these six carry `require_admin` in their own
     signatures rather than on the include — so a router reshuffle that moved
@@ -405,31 +382,40 @@ class TestAdminUserManagementIsAdminOnly:
             f"{method} {path} manages access for any approved viewer — " \
             f"admin→viewer downgrade"
 
-    def test_approved_viewer_is_forbidden_from_user_management(self, client, monkeypatch):
-        """The structural check reads the route table; this reads the answer."""
-        viewer_id = 555_000_111
-        assert viewer_id not in ADMIN_USER_IDS
+    @needs_postgres
+    @pytest.mark.asyncio
+    async def test_approved_viewer_is_forbidden_from_user_management(self, monkeypatch):
+        """The structural check reads the route table; this reads the answer,
+        and the rows a forbidden request must not have written."""
+        target = ADMIN_ID
+        async with access_lists_empty(monkeypatch):
+            await dashboard_user(target, role="admin")
+            urls = [
+                ("GET", "/api/admin/users"),
+                ("GET", f"/api/admin/users/{target}"),
+                ("PATCH", f"/api/admin/users/{target}/role?role=viewer"),
+                ("PATCH", f"/api/admin/users/{target}/status?status=denied"),
+                ("GET", "/api/admin/permissions"),
+                ("PATCH", "/api/admin/permissions?role=viewer&feature=sms"
+                          "&can_view=true&can_edit=true&can_delete=false"),
+            ]
+            async with signed_in("viewer") as viewer:
+                for method, url in urls:
+                    r = await viewer.request(method, url)
+                    assert r.status_code == 403, \
+                        f"{method} {url} answered a viewer with {r.status_code}"
 
-        store = _install_store(monkeypatch, _RecordingStore())
-        headers = _cookie_header(_make_cookie(viewer_id, role="viewer"))
-        target = sorted(ADMIN_USER_IDS)[0]
-
-        urls = [
-            ("GET", "/api/admin/users"),
-            ("GET", f"/api/admin/users/{target}"),
-            ("PATCH", f"/api/admin/users/{target}/role?role=admin"),
-            ("PATCH", f"/api/admin/users/{target}/status?status=denied"),
-            ("GET", "/api/admin/permissions"),
-            ("PATCH", "/api/admin/permissions?role=viewer&feature=sms"
-                      "&can_view=true&can_edit=true&can_delete=false"),
-        ]
-        for method, url in urls:
-            r = client.request(method, url, headers=headers)
-            assert r.status_code == 403, f"{method} {url} answered a viewer with {r.status_code}"
-        assert store.writes == [], \
-            f"a forbidden request still wrote: {store.writes}"
+            assert await dashboard_row(target) == {
+                "user_id": target, "role": "admin", "status": "approved",
+                "allowed_features": None, "denial_count": 0, "reviewed_by": None,
+            }, "a forbidden request still wrote the row"
+            granted = await rows(
+                "SELECT can_edit FROM app.role_permissions "
+                "WHERE role = 'viewer' AND feature = 'sms'")
+            assert granted in ([], [{"can_edit": False}]), granted
 
 
+@needs_postgres
 class TestHardcodedAdminAccessIsNotSilentlyRevocable:
     """`_resolve_session` short-circuits for the ids in `ADMIN_USER_IDS` before
     it looks at status or role, so for exactly those two accounts the stored
@@ -437,79 +423,79 @@ class TestHardcodedAdminAccessIsNotSilentlyRevocable:
     the admin page then showed "denied" beside an account with full access.
 
     The endpoints refuse instead. Enforcing the deny is the wrong fix: the
-    hardcoded set is the recovery path when the DuckDB row or the whole
+    hardcoded set is the recovery path when the users table or the whole
     permissions system is unusable, and honouring a stored status there would
     make it possible to lock every admin out with one click, recoverable only
     by editing source and redeploying.
+
+    Over the test Postgres: each case seeds `app.dashboard_users`, calls the
+    route as the hardcoded admin and reads the row back.
     """
 
-    def _admin_headers(self):
-        return _cookie_header(_make_cookie(ADMIN_ID, role="admin"))
+    ORDINARY = 7_000_000_301
 
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("status", ["denied", "frozen", "pending"])
-    def test_revoking_a_hardcoded_admin_is_refused(self, client, monkeypatch, status):
-        store = _install_store(monkeypatch, _RecordingStore(role="admin"))
-        r = client.patch(
-            f"/api/admin/users/{ADMIN_ID}/status?status={status}",
-            headers=self._admin_headers(),
-        )
-        assert r.status_code == 409, \
-            f"status={status} on a hardcoded admin answered {r.status_code}; " \
-            f"it does not remove access, so it must not report success"
-        assert store.writes == [], \
-            "refused, but the row was written anyway — the page would show a " \
-            f"status the session ignores: {store.writes}"
+    async def test_revoking_a_hardcoded_admin_is_refused(self, monkeypatch, status):
+        async with access_lists_empty(monkeypatch):
+            await dashboard_user(ADMIN_ID, role="admin")
+            before = await dashboard_row(ADMIN_ID)
+            async with signed_in("admin") as admin:
+                r = await admin.patch(f"/api/admin/users/{ADMIN_ID}/status?status={status}")
 
+            assert r.status_code == 409, \
+                f"status={status} on a hardcoded admin answered {r.status_code}; " \
+                f"it does not remove access, so it must not report success"
+            assert await dashboard_row(ADMIN_ID) == before, \
+                "refused, but the row was written anyway — the page would show a " \
+                "status the session ignores"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("role", ["viewer", "editor"])
-    def test_demoting_a_hardcoded_admin_is_refused(self, client, monkeypatch, role):
-        store = _install_store(monkeypatch, _RecordingStore(role="admin"))
-        r = client.patch(
-            f"/api/admin/users/{ADMIN_ID}/role?role={role}",
-            headers=self._admin_headers(),
-        )
-        assert r.status_code == 409, \
-            f"role={role} on a hardcoded admin answered {r.status_code}; " \
-            f"require_admin ignores the stored role for these ids"
-        assert store.writes == []
+    async def test_demoting_a_hardcoded_admin_is_refused(self, monkeypatch, role):
+        async with access_lists_empty(monkeypatch):
+            await dashboard_user(ADMIN_ID, role="admin")
+            before = await dashboard_row(ADMIN_ID)
+            async with signed_in("admin") as admin:
+                r = await admin.patch(f"/api/admin/users/{ADMIN_ID}/role?role={role}")
 
-    def test_the_truthful_values_are_still_writable(self, client, monkeypatch):
+            assert r.status_code == 409, \
+                f"role={role} on a hardcoded admin answered {r.status_code}; " \
+                f"require_admin ignores the stored role for these ids"
+            assert await dashboard_row(ADMIN_ID) == before
+
+    @pytest.mark.asyncio
+    async def test_the_truthful_values_are_still_writable(self, monkeypatch):
         """Refusing everything would strand a row this bug already corrupted.
 
         `approved`/`admin` are what the code enforces for these ids, so writing
         them makes the admin page agree with reality rather than diverge from it.
         """
-        store = _install_store(monkeypatch, _RecordingStore(role="admin"))
-        headers = self._admin_headers()
+        async with access_lists_empty(monkeypatch):
+            await dashboard_user(ADMIN_ID, role="viewer", status="denied")
+            async with signed_in("admin") as admin:
+                status = await admin.patch(f"/api/admin/users/{ADMIN_ID}/status?status=approved")
+                role = await admin.patch(f"/api/admin/users/{ADMIN_ID}/role?role=admin")
 
-        assert client.patch(
-            f"/api/admin/users/{ADMIN_ID}/status?status=approved", headers=headers
-        ).status_code == 200
-        assert client.patch(
-            f"/api/admin/users/{ADMIN_ID}/role?role=admin", headers=headers
-        ).status_code == 200
-        assert store.writes == [
-            ("status", ADMIN_ID, "approved"),
-            ("role", ADMIN_ID, "admin"),
-        ]
+            assert (status.status_code, role.status_code) == (200, 200)
+            row = await dashboard_row(ADMIN_ID)
+            assert (row["status"], row["role"], row["reviewed_by"]) == (
+                "approved", "admin", ADMIN_ID)
 
-    def test_ordinary_users_are_still_revocable(self, client, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_ordinary_users_are_still_revocable(self, monkeypatch):
         """The guard keys on the hardcoded set, not on 'is an admin'."""
-        ordinary = 555_000_222
-        assert ordinary not in ADMIN_USER_IDS
+        assert self.ORDINARY not in ADMIN_USER_IDS
+        async with access_lists_empty(monkeypatch):
+            await dashboard_user(self.ORDINARY, role="admin")
+            async with signed_in("admin") as admin:
+                status = await admin.patch(f"/api/admin/users/{self.ORDINARY}/status?status=denied")
+                role = await admin.patch(f"/api/admin/users/{self.ORDINARY}/role?role=viewer")
 
-        store = _install_store(monkeypatch, _RecordingStore(role="admin"))
-        headers = self._admin_headers()
-
-        assert client.patch(
-            f"/api/admin/users/{ordinary}/status?status=denied", headers=headers
-        ).status_code == 200
-        assert client.patch(
-            f"/api/admin/users/{ordinary}/role?role=viewer", headers=headers
-        ).status_code == 200
-        assert store.writes == [
-            ("status", ordinary, "denied"),
-            ("role", ordinary, "viewer"),
-        ]
+            assert (status.status_code, role.status_code) == (200, 200)
+            row = await dashboard_row(self.ORDINARY)
+            assert (row["status"], row["role"], row["reviewed_by"]) == (
+                "denied", "viewer", ADMIN_ID)
 
     @pytest.mark.asyncio
     async def test_a_denied_hardcoded_admin_still_resolves_as_admin(self, monkeypatch):
@@ -519,12 +505,12 @@ class TestHardcodedAdminAccessIsNotSilentlyRevocable:
         these ids, this fails — and the refusal above becomes the wrong answer
         and should be revisited with it.
         """
-        from web.routes.auth import _resolve_session
+        async with access_lists_empty(monkeypatch):
+            await dashboard_user(ADMIN_ID, role="viewer", status="denied")
+            async with signed_in("admin") as admin:
+                r = await admin.get("/api/admin/users")
 
-        _install_store(monkeypatch, _RecordingStore(status="denied", role="viewer"))
-        session = await _resolve_session(_make_cookie(ADMIN_ID, role="admin"))
-        assert session is not None, "a hardcoded admin lost access to a stored status"
-        assert session["role"] == "admin"
+        assert r.status_code == 200, "a hardcoded admin lost access to a stored status"
 
 
 # ─── #3  WebSocket endpoints require a session ────────────────────────────────
@@ -550,20 +536,48 @@ class TestWebSocketAuth:
 
 # ─── #4  Single shared rate-limiter instance ──────────────────────────────────
 
-class TestRateLimiterShared:
-    def test_one_limiter_instance_everywhere(self):
-        from web.ratelimit import limiter as shared
-        from web.main import limiter as main_limiter
-        from web.routes.api._deps import limiter as deps_limiter
-        from web.routes.chat import limiter as chat_limiter
+class TestRateLimitsAreEnforcedPerClient:
+    """One limiter behind every `@limiter.limit`, the chat router's and the
+    API's alike, keyed on the client's address (`X-Real-IP`, which nginx
+    sets: `web.ratelimit.client_key`). A route module with a `Limiter` of its
+    own would key on the TCP peer — nginx — and put every visitor in one
+    bucket, or never reach the app's 429 at all.
 
-        assert main_limiter is shared
-        assert deps_limiter is shared
-        assert chat_limiter is shared
+    Each case asks one route as one client until it is refused, then once as
+    another client, who must still get through. Neither route reaches
+    anything outside the app: the file name is refused before any send, and
+    a conversation nobody owns is refused before the assistant is asked.
+    """
 
-    def test_app_state_limiter_is_shared(self):
-        from web.ratelimit import limiter as shared
-        assert app.state.limiter is shared
+    MOST_TRIES = 100
+
+    @pytest.mark.parametrize("method,path,kwargs", [
+        ("POST", "/api/me/send-file",
+         {"json": {"filename": "not a csv", "content": "x"}}),
+        ("POST", "/api/chat",
+         {"json": {"message": "hi", "conversation_id": "nobody-owns-this"}}),
+    ], ids=["api-router", "chat-router"])
+    def test_one_client_is_limited_and_another_is_not(self, method, path, kwargs):
+        from web.ratelimit import limiter
+
+        client = TestClient(app)
+        cookie = _cookie_header(_make_cookie(ADMIN_ID))
+
+        def ask(address: str) -> int:
+            return client.request(method, path, headers={**cookie, "X-Real-IP": address},
+                                  **kwargs).status_code
+
+        limiter.reset()
+        try:
+            answers = []
+            while len(answers) < self.MOST_TRIES and 429 not in answers:
+                answers.append(ask("203.0.113.1"))
+            assert answers[-1] == 429, f"{path} never refused one client: {set(answers)}"
+            assert len(answers) > 1, f"{path} refused the first request"
+            assert ask("203.0.113.2") != 429, \
+                f"{path}: another client was refused with the first one's allowance"
+        finally:
+            limiter.reset()
 
 
 # ─── #12  Telegram HMAC verification ──────────────────────────────────────────

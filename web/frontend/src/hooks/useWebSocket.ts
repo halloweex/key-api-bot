@@ -87,6 +87,10 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
           // Invalidate summary and revenue queries to trigger refetch
           queryClient.invalidateQueries({ queryKey: ['summary'] })
           queryClient.invalidateQueries({ queryKey: ['revenueTrend'] })
+          // The trend's bars split into returning and new customers, read
+          // again with the trend, so a day that has just sold is split as
+          // soon as it is drawn (with the toggle off, only marked stale).
+          queryClient.invalidateQueries({ queryKey: ['revenueCustomerSplit'] })
           queryClient.invalidateQueries({ queryKey: ['salesBySource'] })
           // The month badge's range, Black Friday line and planned
           // promotions (`/api/revenue/forecast`, every sales type), with the

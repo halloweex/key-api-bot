@@ -14,6 +14,14 @@ export interface ChartDataPoint {
   isForecast: boolean
   /** Full-day predicted revenue (for today: actual + remaining) */
   fullDayForecast?: number
+  /** Under the toggle «Постоянные и новые» (`withCustomerSplit`): a sold
+   *  day's money from returning customers and from new ones, which add up
+   *  to `revenue`; 0 on a day drawn whole. */
+  returningRevenue?: number
+  newRevenue?: number
+  /** Under the toggle, a sold day the split has not answered (yet): drawn
+   *  whole, as the bar is without the toggle; 0 on a split day. */
+  unsplitRevenue?: number
 }
 
 export type CompareType = 'previous_period' | 'year_ago' | 'month_ago'

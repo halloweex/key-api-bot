@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus } from 'lucide-react'
 import { ApiErrorState } from './ApiErrorState'
@@ -14,13 +14,19 @@ import {
   useBrands,
   useCancelPromotion,
   useCategories,
+  useConfirmPromotion,
   usePromotions,
   useRestorePromotion,
   useSavePromotion,
   useSmsCampaigns,
 } from '../hooks/useApi'
 import { usePermission } from '../hooks/useAuth'
-import { useHashTarget, useScrollIntoViewWhenSettled } from '../hooks/useDeepLink'
+import {
+  clearSearchParam,
+  useHashTarget,
+  useScrollIntoViewWhenSettled,
+  useSearchParamId,
+} from '../hooks/useDeepLink'
 import { PROMOTIONS_ANCHOR } from '../utils/deepLink'
 import { splitPromotions } from '../utils/promotions'
 import { kyivToday } from '../utils/smsDates'
@@ -111,6 +117,12 @@ export const PromotionCalendar = memo(function PromotionCalendar() {
     onError: (e) => addToast({ type: 'error', title: t('promo.cancelFailed'), message: e.message }),
     onSettled: (id) => markBusy(id, false),
   })
+  const { mutate: confirmPromo } = useConfirmPromotion({
+    onSuccess: (saved) => addToast({ type: 'success', title: t('promo.confirmed', { name: saved.name }), duration: 3000 }),
+    // A 409 says there was nothing to confirm; the list is asked again either way.
+    onError: (e) => addToast({ type: 'error', title: t('promo.confirmFailed'), message: e.message }),
+    onSettled: (id) => markBusy(id, false),
+  })
   const { mutate: restore } = useRestorePromotion({
     onSuccess: (saved) => addToast({ type: 'success', title: t('promo.restored', { name: saved.name }), duration: 3000 }),
     onError: (e) => addToast({ type: 'error', title: t('promo.restoreFailed'), message: e.message }),
@@ -128,7 +140,25 @@ export const PromotionCalendar = memo(function PromotionCalendar() {
     if (opensForm && editing === null) setEditing('new')
   }
   const sectionRef = useRef<HTMLElement>(null)
-  useScrollIntoViewWhenSettled(sectionRef, targeted && !permsLoading)
+  // `?promotion=<id>` (the bot's «Змінити») opens that promotion's form once
+  // the list has it, and is dropped from the address when the form closes.
+  const wantedId = useSearchParamId('promotion')
+  const [opened, setOpened] = useState<number | null>(null)
+  const promotions = data?.promotions
+  // Set while rendering, like the hash above: the form is there in the first
+  // frame the list is. Once per arrival; closing it is the reader's.
+  if (wantedId === null) {
+    if (opened !== null) setOpened(null)
+  } else if (opened !== wantedId && !permsLoading && promotions) {
+    setOpened(wantedId)
+    const found = promotions.find((p) => p.id === wantedId && p.status !== 'cancelled')
+    if (found && canEdit) setEditing(found)
+  }
+  // Nothing open for it (closed, or never openable): the address forgets it.
+  useEffect(() => {
+    if (wantedId !== null && opened === wantedId && editing === null) clearSearchParam('promotion')
+  }, [wantedId, opened, editing])
+  useScrollIntoViewWhenSettled(sectionRef, (targeted || wantedId !== null) && !permsLoading)
 
   const formOpen = canEdit && editing !== null
   // Asked only while the form is open, and only of a reader of SMS campaigns.
@@ -160,6 +190,11 @@ export const PromotionCalendar = memo(function PromotionCalendar() {
     cancel(p.id)
   }, [cancel, markBusy])
 
+  const onConfirm = useCallback((p: Promotion) => {
+    markBusy(p.id, true)
+    confirmPromo(p.id)
+  }, [confirmPromo, markBusy])
+
   const onRestore = useCallback((p: Promotion) => {
     markBusy(p.id, true)
     restore(p.id)
@@ -173,6 +208,7 @@ export const PromotionCalendar = memo(function PromotionCalendar() {
       canEdit={canEdit}
       busy={busy.has(p.id)}
       onEdit={onEdit}
+      onConfirm={onConfirm}
       onCancel={onCancel}
       onRestore={onRestore}
     />

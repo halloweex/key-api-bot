@@ -141,6 +141,33 @@ async def get_revenue_trend(
     )
 
 
+async def get_revenue_customer_split(
+    start: date,
+    through: date,
+    granularity: str = "daily",
+    include_previous: bool = True,
+    category_id: Optional[int] = None,
+    brand: Optional[str] = None,
+    source_id: Optional[int] = None,
+    sales_type: str = "retail",
+    promocode: Optional[str] = None,
+) -> Dict[str, Any]:
+    """The trend's sold days split into returning and new customers' money,
+    from the period's first day to `through`, the last that has happened.
+    `include_previous` asks for the same dates a year earlier as well."""
+    store = await get_store()
+    return await store.get_revenue_customer_split(
+        start, through,
+        source_id=source_id,
+        category_id=category_id,
+        brand=brand,
+        sales_type=sales_type,
+        promocode=promocode,
+        granularity=granularity,
+        include_previous=include_previous,
+    )
+
+
 async def get_forecast_data(sales_type: str = "retail") -> Optional[Dict[str, Any]]:
     """Get ML revenue forecast for the current month.
 

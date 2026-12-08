@@ -35,18 +35,21 @@ import {
 } from '../hooks/useApi'
 import { audienceToParams } from '../utils/smsAudience'
 import {
-  daysSince, definitionFromFrozen, definitionFromPreset, definitionToCriteria,
-  definitionToPreset, emptyExtraGroups, hasAbsoluteDates, shiftDates, unfinished,
+  appliedExclusions, daysSince, definitionFromFrozen, definitionFromPreset,
+  definitionToCriteria, definitionToPreset, emptyExtraGroups, hasAbsoluteDates, shiftDates,
+  unfinished, unfinishedExclusions,
   type AudienceDefinition,
 } from '../utils/smsConditions'
-import { audienceSentence, describeMeasurement, plural } from '../utils/smsConditionText'
+import {
+  audienceSentence, describeMeasurement, exclusionNamed, plural,
+} from '../utils/smsConditionText'
 import { clearDraft, loadDraft, saveDraft } from '../utils/smsDraft'
 import { followUpCandidates, followUpParams } from '../utils/smsFollowUp'
 import { suggestCampaignName } from '../utils/smsCampaignName'
 import { smsCost } from '../utils/smsCost'
 import { describeSmsError, refusalMessage } from '../utils/smsRefusal'
 import { formatCurrency, formatNumber } from '../utils/formatters'
-import type { SmsCampaignSummary } from '../types/api'
+import type { SmsCampaignSummary, SmsFunnelStage } from '../types/api'
 
 // ─── SmsCampaignWizard ───────────────────────────────────────────────────────
 //
@@ -78,6 +81,13 @@ import type { SmsCampaignSummary } from '../types/api'
 // bar's — and the BackButton closes the sheet on top, else steps back. Both
 // are hidden on every other step, when a sheet covers the step, and when the
 // wizard closes. Outside Telegram nothing of this runs.
+//
+// The exclusions («Кроме тех, кто…», 2026-11-30) ride the same query, so every
+// number here — the bar, «Далее · N получателей», the frozen roster — is
+// counted after them; the bar adds how many numbers they took out. A rule not
+// filled in holds the step as an unfinished condition does, and so does a
+// preview that came back without counting the rules it was sent: a campaign
+// must never be frozen without an exclusion the page showed as applied.
 
 const CAMPAIGN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
 const SMS_LIMIT = 600
@@ -264,6 +274,8 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
   // holds the step: nothing is frozen with a condition the person believes is
   // applied and is not.
   const open = useMemo(() => unfinished(audience), [audience])
+  const openRules = useMemo(() => unfinishedExclusions(audience), [audience])
+  const appliedRules = useMemo(() => appliedExclusions(audience), [audience])
 
   // A follow-up's query changes only when a campaign is picked, so it is not
   // debounced; and it asks for nothing but the campaign it follows.
@@ -277,6 +289,25 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
   // a total from before the last edit must not read as this audience's.
   const stale = !followUp && (previewParams !== settledParams || isPlaceholderData)
   const emptyGroups = useMemo(() => emptyExtraGroups(audience), [audience])
+
+  // What the exclusions did, from the same preview: the numbers before them
+  // and after, and which rule took the most. Only for the audience on screen.
+  const stage = (name: SmsFunnelStage) => data?.funnel.find((s) => s.stage === name)?.remaining
+  const beforeExclusions = stage('uniquePhone')
+  const afterExclusions = stage('notExcluded')
+  const reach = !followUp && beforeExclusions != null && afterExclusions != null
+    ? { before: beforeExclusions, after: afterExclusions } : undefined
+  const excludedNumbers = reach && !stale ? Math.max(0, reach.before - reach.after) : 0
+  const exclusionShares = !followUp && !stale && data?.exclusions
+    && data.exclusions.length === appliedRules.length ? data.exclusions : undefined
+  const mostRemoving = exclusionShares?.length
+    ? appliedRules[exclusionShares.reduce(
+        (best, x, i) => (x.removed > exclusionShares[best].removed ? i : best), 0)]
+    : null
+  // A server that does not know `exclude` drops it like any unknown parameter
+  // and answers for the audience without it. That must not pass for counted.
+  const exclusionsIgnored = !followUp && !stale && Boolean(data) && appliedRules.length > 0
+    && !data?.exclusions
 
   const target = data?.totals.target ?? 0
   const holdout = data?.totals.holdout ?? 0
@@ -423,11 +454,19 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
         ? t('sms.blocked.unfinishedMany', { groups: openGroups.join(', ') })
         : !followUp && emptyGroups.length > 0
           ? t('sms.blocked.emptyGroup', { groups: emptyGroups.join(', ') })
-          : error
-            ? t('sms.blocked.error')
-            : data && !stale && target === 0
-              ? t('sms.blocked.empty')
-              : null
+          : !followUp && openRules.length > 0
+            ? t('sms.blocked.exclusion')
+            : error
+              ? t('sms.blocked.error')
+              : exclusionsIgnored
+                ? t('sms.blocked.exclusionsIgnored')
+                : data && !stale && target === 0
+                  ? (reach && reach.before > 0 && reach.after === 0 && mostRemoving
+                      ? `${t('sms.blocked.empty')} ${t('sms.excl.mostRemoves', {
+                          rule: exclusionNamed(mostRemoving, t),
+                        })}`
+                      : t('sms.blocked.empty'))
+                  : null
   const stats = (isLoading && !data) || stale
     ? t(data ? 'sms.bar.recounting' : 'sms.bar.counting')
     : data
@@ -435,6 +474,9 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
           !followUp && t('sms.bar.control', { n: formatNumber(holdout) }),
           overlap > 0 && t('sms.bar.overlap', {
             n: formatNumber(overlap), word: plural(t, 'word.fits', overlap),
+          }),
+          excludedNumbers > 0 && t('sms.bar.excluded', {
+            n: formatNumber(excludedNumbers), word: plural(t, 'word.numbers', excludedNumbers),
           }),
         ].filter(Boolean).join(' · ')
       : null
@@ -444,7 +486,8 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
       })
     : t('sms.wizardNext')
   const nextDisabled = target === 0 || !campaignValid || stale || Boolean(error)
-    || (!followUp && (open.length > 0 || emptyGroups.length > 0))
+    || (!followUp && (open.length > 0 || emptyGroups.length > 0 || openRules.length > 0
+      || exclusionsIgnored))
   const goNext = () => setStep(followUp ? 'message' : 'control')
 
   // ── Telegram's own buttons, inside the Mini App ─────────────────────────
@@ -580,8 +623,11 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
                       audience={audience}
                       onChange={editAudience}
                       shares={sharesAligned && !isPlaceholderData ? shares : undefined}
-                      settled={!stale}
+                      settled={!stale && !(isLoading && !data)}
                       segments={data?.segments}
+                      exclusionShares={exclusionShares}
+                      reach={reach}
+                      sentCampaigns={campaignList?.campaigns}
                       library={(
                         <Wrapper dir="column" gap="sm">
                           <SmsAudienceLibrary
@@ -728,6 +774,11 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
                 <p className="text-[11px] text-slate-500 leading-snug">
                   {created ? t('sms.rosterFrozen') : t('sms.rosterWillFreeze')}
                 </p>
+                {!followUp && !created && appliedRules.length > 0 && (
+                  <p className="text-[11px] text-slate-500 leading-snug">
+                    {t('sms.excl.atFreeze')}
+                  </p>
+                )}
 
                 {created ? (
                   <StepActions
@@ -757,7 +808,8 @@ export const SmsCampaignWizard = memo(function SmsCampaignWizard({
                         size="sm"
                         onClick={handleCreate}
                         disabled={!campaignValid || create.isPending || target === 0
-                          || (!followUp && open.length > 0)}
+                          || (!followUp && (open.length > 0 || openRules.length > 0
+                            || exclusionsIgnored))}
                       >
                         {create.isPending ? t('sms.creating') : t('sms.createCampaign')}
                       </Button>

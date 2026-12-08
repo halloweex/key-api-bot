@@ -16,13 +16,15 @@ Features:
 - Job execution history
 - Prevents job pile-up (max_instances=1)
 - Graceful shutdown
+- Who executes each job, Python or a Rust process, and a lease in Postgres
+  that keeps one job to one process at a time (`core/job_lease.py`, K0)
 """
 import asyncio
 import functools
 import os
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Dict, Any, List, Callable, Sequence
+from typing import Optional, Dict, Any, List, Callable, Sequence, cast
 from dataclasses import dataclass
 from enum import Enum
 from zoneinfo import ZoneInfo
@@ -41,6 +43,8 @@ from core.observability import get_logger, correlation_context
 # The data-quality journal's one door (chain 9, OD-02 (c)): every check
 # job journals its run through it, and the digest reads through it.
 from core import dq_journal
+# Who executes a job and the lease that keeps it to one process (K0).
+from core import job_lease
 # The application's data directory, `/app/data`: what the disk watchdog
 # samples and where it leaves the heartbeat host cron reads (S14-01).
 from core.paths import DATA_DIR, DUCKDB_FILE_NAME
@@ -181,6 +185,17 @@ def discrepancy_conditions(layer: str, discrepancies) -> List[str]:
 # next tick asks again.
 DERIVE_LOCK_WAIT_S = 60
 
+# How the daily ClickHouse comparison waits for `ch_sync`'s lease (K0, for
+# K1). Its ship writes `ch_sync`'s tables — Silver's staging and EXCHANGE,
+# Gold's derivation — which `PG_LAYER_LOCK` keeps apart from the hourly ship
+# inside this process only; `ch_sync` running in another process (the Rust
+# worker) is kept apart by the lease, held for the ship and the comparison
+# whoever the switch names. A few tries over two minutes, never a blocking
+# wait: a ship takes seconds, so a lease still held after them is a run that
+# is stuck, and the comparison says so instead of queueing behind it.
+CH_SYNC_LEASE_ATTEMPTS = 5
+CH_SYNC_LEASE_RETRY_S = 30
+
 
 async def _acquire_within(lock: asyncio.Lock, timeout: float) -> bool:
     """Take `lock` within `timeout` s, or report False holding nothing.
@@ -264,6 +279,9 @@ class JobStatus(Enum):
     SUCCESS = "success"
     FAILED = "failed"
     MISSED = "missed"
+    # Not run in this process: the switch gives the job to Rust, or its lease
+    # is held by another process (`core/job_lease.py`). Not a failure.
+    SKIPPED = "skipped"
 
 
 @dataclass
@@ -357,6 +375,13 @@ class BackgroundScheduler:
         "revenue_prediction_train", "meilisearch_sync",
     })
 
+    # This process's job leases (`core/job_lease.py`), opened by `start()`.
+    # None — every run made here, no switch read, no lease taken — for a
+    # scheduler nobody started (an instance made without `__init__`, as some
+    # tests make one, included), `KS_JOB_LEASES=off`, or a process without
+    # Postgres.
+    _leases: Optional[job_lease.JobLeases] = None
+
     def __init__(self):
         self._scheduler: Optional[AsyncIOScheduler] = None
         self._job_history: Dict[str, List[JobExecution]] = {}
@@ -407,6 +432,10 @@ class BackgroundScheduler:
         from core.runtime_modes import configure_modes
 
         configure_modes()
+
+        # Before any job can fire: every run, the catch-ups' included, asks
+        # its switch and takes its lease through these.
+        self._leases = job_lease.from_environment()
 
         # Register jobs
         await self._register_jobs()
@@ -810,6 +839,74 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: the Rust worker's ClickHouse copy of ch_sync, judged at night
+        # (the Rust plan, К1). While executor:ch_sync says python it judges
+        # the worker's shadow, and stands down unless KS_WORKER_SHADOW lists
+        # ch_sync; while it says rust it judges the live copy the worker
+        # ships, which the morning check never reads (it ships its own). So
+        # it is safe to register on a host with no worker. Four attempts,
+        # 01:20 to 04:20 Kyiv while orders stand; the first that compares the
+        # whole copy, or finds a difference, journals layer `rust_shadow`,
+        # the last journals what it has. WARN only, read in the 09:00 digest
+        # (core/ch_rust_shadow.py).
+        from core.ch_rust_shadow import ATTEMPT_HOURS as RUST_SHADOW_HOURS
+        self._add_job(
+            job_id="rust_shadow_check",
+            name="Rust ch_sync copy: judged",
+            description="Compare the Rust worker's ClickHouse copy with Postgres: the live copy "
+                        "while it runs ch_sync, else its shadow, also against Python's copy",
+            func=self._run_rust_shadow_check,
+            trigger=CronTrigger(hour=RUST_SHADOW_HOURS, minute=20),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: the Rust trend in shadow (the Rust plan, revision 3, step 4).
+        # The page's trend requests are asked of web itself and of
+        # ks-rust-api, on production's data, and the answers are compared
+        # byte for byte. It runs once a Kyiv day, in the evening: attempts at
+        # 20:40, 21:40 and 22:40, and the first that asks everything, or finds
+        # something, journals layer `rust_trend_shadow`. Stands down without
+        # KS_RUST_API_URL. WARN only, read in the 09:00 digest
+        # (core/rust_trend_shadow.py).
+        from core.rust_trend_shadow import (
+            ATTEMPT_HOURS as TREND_SHADOW_HOURS,
+            ATTEMPT_MINUTE as TREND_SHADOW_MINUTE,
+        )
+        self._add_job(
+            job_id="rust_trend_shadow_check",
+            name="Rust shadow: the trend compared",
+            description="Ask web and ks-rust-api the page's trend requests and compare the answers",
+            func=self._run_rust_trend_shadow_check,
+            trigger=CronTrigger(hour=TREND_SHADOW_HOURS, minute=TREND_SHADOW_MINUTE),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: К2's shadow judged at night (the Rust plan, revision 4, К2
+        # step 3). The Rust worker replays the journal of what Python's
+        # landing writers were handed into a shadow beside each table; this
+        # holds the writers' leases, lets the worker catch up and compares
+        # the thirteen pairs and the stock movements, tolerance zero.
+        # Attempts at 02:40, 03:40 and 04:40 Kyiv; the first that compares
+        # everything, or finds a difference, journals layer `rust_k2_shadow`.
+        # Stands down unless KS_WORKER_SHADOW lists k2. WARN only, read in
+        # the 09:00 digest (core/rust_k2_shadow.py).
+        from core.rust_k2_shadow import (
+            ATTEMPT_HOURS as K2_SHADOW_HOURS,
+            ATTEMPT_MINUTE as K2_SHADOW_MINUTE,
+        )
+        self._add_job(
+            job_id="rust_k2_shadow_check",
+            name="Rust shadow: К2's landing compared",
+            description="Compare the Rust worker's shadow of every К2 landing table with "
+                        "the live table, the writers held",
+            func=self._run_rust_k2_shadow_check,
+            trigger=CronTrigger(hour=K2_SHADOW_HOURS, minute=K2_SHADOW_MINUTE),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: Half-written order repair (every 2 h)
         # Orders with revenue and no line items. Detection is a table scan of
         # our own data, so an idle run costs nothing; a working one costs one
@@ -872,6 +969,22 @@ class BackgroundScheduler:
             description="Last complete week's attribution, platforms and campaigns",
             func=self._run_traffic_report,
             trigger=CronTrigger(hour=9, minute=45),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: Weekly store report (daily tick at 10:00 Kyiv, delivers once)
+        #
+        # The offline store's week (`core/store_report.py`), the same shape
+        # again and a quarter of an hour after the traffic report: its own
+        # message, because the store is run by different people from the
+        # online shop and its levers are the till's, not the ads'.
+        self._add_job(
+            job_id="store_report",
+            name="Weekly Store Report",
+            description="Last complete week of the offline store: receipts, items, days, hours",
+            func=self._run_store_report,
+            trigger=CronTrigger(hour=10, minute=0),
             max_instances=1,
             coalesce=True,
         )
@@ -966,6 +1079,54 @@ class BackgroundScheduler:
             description="Ask which promotions the next two weeks hold, once a week",
             func=self._run_promo_weekly_ask,
             trigger=CronTrigger(hour=PROMO_ASK_AT.hour, minute=PROMO_ASK_AT.minute),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: the Meta ad spend import (daily, 06:10 Kyiv), revision 0043.
+        #
+        # Each configured ad account's daily spend into `app.ad_spend_daily`:
+        # the last 7 days pulled again every run, because Meta revises them,
+        # and a first run backfilling from 2023-12 a month at a time
+        # (`core/ad_spend.py`). Then the NBU rates the new days need. 06:10 is
+        # clear of every window the schedule keeps clear and of the goal
+        # freeze at 06:30. It stands down without `KS_META_ACCESS_TOKEN` or
+        # `KS_META_AD_ACCOUNT_IDS`, and never raises: a failure is its stamp
+        # in `meta.mirror_state` and `/api/health`'s `meta_ads` block. No
+        # first-run delay: a day missed by a deploy costs nothing, the next
+        # run starts where the last one stopped.
+        from core.ad_spend import RUN_AT as META_ADS_RUN_AT
+
+        self._add_job(
+            job_id="meta_ads_sync",
+            name="Meta ad spend import",
+            description="Daily ad spend from Meta's Marketing API, and the NBU rates it needs",
+            func=self._run_meta_ads_sync,
+            trigger=CronTrigger(hour=META_ADS_RUN_AT.hour, minute=META_ADS_RUN_AT.minute),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: the bank statement KeyCRM holds (hourly at :23 Kyiv, not at
+        # 05), revision 0046.
+        #
+        # The recent days pulled again, the totals compared, and the months
+        # that differ read again, at most 60 pages a run, six seconds apart:
+        # KeyCRM's 20 requests a minute are shared with the order sync
+        # (`core/bank_statement.py`). The 05 hour is the 05:15 refresh's and
+        # the 05:30 reconciliation's. Never raises: a failure is its stamp in
+        # `meta.mirror_state` and `/api/health`'s `bank_statement` block.
+        from core.bank_statement import RUN_MINUTE as BANK_RUN_MINUTE
+        from core.bank_statement import SKIPPED_HOURS as BANK_SKIPPED_HOURS
+
+        self._add_job(
+            job_id="bank_statement_sync",
+            name="Bank statement import",
+            description="The bank accounts' operations KeyCRM holds, into bronze.bank_transactions",
+            func=self._run_bank_statement_sync,
+            trigger=CronTrigger(
+                hour=",".join(str(h) for h in range(24) if h not in BANK_SKIPPED_HOURS),
+                minute=BANK_RUN_MINUTE),
             max_instances=1,
             coalesce=True,
         )
@@ -1070,6 +1231,17 @@ class BackgroundScheduler:
 
             requested = job_id in self._requested_runs
             self._requested_runs.discard(job_id)
+            # Who executes, and the lease (`core/job_lease.py`). Taken here,
+            # in the one wrapper every run of the job goes through — its
+            # schedule, a catch-up and a manual trigger alike — and before
+            # the body, so `_heavy_job_lock` and the order it keeps stay
+            # inside. A run the switch gives to Rust, or that another process
+            # is making, is not made: the decision is returned in place of
+            # the job's result, and the history records it as `skipped`.
+            claim = await self._claim(job_id)
+            if isinstance(claim, job_lease.NotRunHere):
+                job_lease.log_not_run(claim)
+                return claim
             token = ALERT_CADENCE_S.set(cadence_s)
             req_token = ALERT_REQUESTED.set(requested)
             try:
@@ -1077,6 +1249,7 @@ class BackgroundScheduler:
             finally:
                 ALERT_REQUESTED.reset(req_token)
                 ALERT_CADENCE_S.reset(token)
+                await claim.release()
 
         self._scheduler.add_job(
             _at_cadence,
@@ -1104,6 +1277,47 @@ class BackgroundScheduler:
                 self._job_info[job_id].next_run = job.next_run_time
         except Exception:
             pass  # next_run_time will be updated when scheduler starts
+
+    async def _claim(self, job_id: str) -> job_lease.Claim:
+        """The switch and the lease for one run of `job_id`; a run made here
+        with nothing taken while this scheduler has no leases."""
+        leases = self._leases
+        if leases is None:
+            return job_lease.unguarded(job_id)
+        return await leases.claim(job_id)
+
+    async def claim_job_run(self, job_id: str) -> job_lease.Lease:
+        """The switch and the lease for a door that runs a job's body itself,
+        outside the schedule — an admin lever calling `_run_pg_derivation` or
+        `_run_dq_reconciliation` — exactly as a scheduled run takes them.
+
+        Raises `job_lease.RunsElsewhere` when the job is Rust's or running in
+        another process; the caller answers that (a 409) rather than run it.
+        Release the lease after the body, in a `finally`.
+        """
+        claim = await self._claim(job_id)
+        if isinstance(claim, job_lease.NotRunHere):
+            job_lease.log_not_run(claim)
+            raise job_lease.RunsElsewhere(claim)
+        return claim
+
+    async def claim_job_lease(self, job_id: str) -> job_lease.Lease:
+        """`job_id`'s lease alone, whoever the switch names: for Python code
+        that writes what the job writes without being the job — the daily
+        ClickHouse comparison's ship beside `ch_sync` — so that it never runs
+        beside the job in another process.
+
+        A try, never a wait. Raises `job_lease.RunsElsewhere` (`lease_held`,
+        naming the holder) when another process holds it; with no leases, or
+        none reachable, an unguarded lease, as a scheduled run gets. Logs
+        nothing: what the caller does next is its own line.
+        """
+        leases = self._leases
+        claim = (job_lease.unguarded(job_id) if leases is None
+                 else await leases.claim_lease(job_id))
+        if isinstance(claim, job_lease.NotRunHere):
+            raise job_lease.RunsElsewhere(claim)
+        return claim
 
     # ═══════════════════════════════════════════════════════════════════════════
     # JOB IMPLEMENTATIONS
@@ -1237,6 +1451,42 @@ class BackgroundScheduler:
                 logger.info("ClickHouse sync: %s", result)
             return result
 
+    async def _run_rust_shadow_check(self) -> Dict[str, Any]:
+        """The Rust worker's ClickHouse copy of ch_sync against Postgres: the
+        live copy while it runs ch_sync, else its shadow (and Python's copy).
+
+        Never raises, `_run_ch_sync`'s contract: the check is optional, and
+        its faults are the run's result, not the scheduler's failure history.
+        """
+        from core.ch_rust_shadow import run_nightly
+
+        with correlation_context():
+            return await run_nightly()
+
+    async def _run_rust_trend_shadow_check(self) -> Dict[str, Any]:
+        """The page's trend requests asked of web and of the Rust pilot, compared.
+
+        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
+        optional, and its faults are the run's result, not the scheduler's
+        failure history.
+        """
+        from core.rust_trend_shadow import run_daily
+
+        with correlation_context():
+            return await run_daily()
+
+    async def _run_rust_k2_shadow_check(self) -> Dict[str, Any]:
+        """К2's shadow against the live landing tables, the writers held.
+
+        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
+        optional, and its faults are the run's result, not the scheduler's
+        failure history.
+        """
+        from core.rust_k2_shadow import run_nightly
+
+        with correlation_context():
+            return await run_nightly()
+
     async def _run_ga4_capture(self) -> Dict[str, Any]:
         """The GA4 funnel of each closed period, kept before GA4 drops it.
 
@@ -1272,6 +1522,29 @@ class BackgroundScheduler:
                     "month_goal_freeze", exc,
                     "nothing frozen; the month's goal is computed live "
                     "until a run freezes it")}
+
+    async def _run_meta_ads_sync(self) -> Dict[str, Any]:
+        """The Meta ad spend import (revision 0043, `core/ad_spend.py`).
+
+        Never raises, as `_run_ga4_capture` does not: a Meta, NBU or Postgres
+        fault is the import's stamp and its result's `error`, not the failure
+        history the scheduler shares with the sync. No heavy lock: it reads
+        Meta and the NBU and writes only its own three tables."""
+        from core.ad_spend import run_sync
+
+        with correlation_context():
+            return await run_sync()
+
+    async def _run_bank_statement_sync(self) -> Dict[str, Any]:
+        """The bank statement import (revision 0046, `core/bank_statement.py`).
+
+        Never raises, as `_run_meta_ads_sync` does not: a KeyCRM or Postgres
+        fault is the import's stamp and its result's `error`. No heavy lock:
+        it reads KeyCRM and writes only its own table."""
+        from core.bank_statement import run_sync
+
+        with correlation_context():
+            return await run_sync()
 
     async def _run_promo_weekly_ask(self) -> Dict[str, Any]:
         """Ask about the next two weeks' promotions, once an ISO week
@@ -1983,7 +2256,14 @@ class BackgroundScheduler:
                 capture_facts = analytics_captures.Facts(
                     unwatched=f"{type(e).__name__}: {e}")
             capture_issues = analytics_captures.judge(capture_facts)
-            issues = issues + pg_issues + chain_issues + capture_issues
+            # The Rust pilot's watch (core/rust_api_watch.py): WARN at most, a
+            # line in the 09:00 digest and never a page (the owner's decision
+            # of 2026-11-25). It asks nothing where KS_RUST_API_URL is unset,
+            # and never raises: a pilot that does not answer is its finding.
+            from core import rust_api_watch
+
+            rust_issues = rust_api_watch.judge(await rust_api_watch.read_facts())
+            issues = issues + pg_issues + chain_issues + capture_issues + rust_issues
 
             # A run in which the twins and the chain invariants could look at
             # nothing is journalled failed (O10 (a), 2026-11-11), the way the
@@ -2026,7 +2306,9 @@ class BackgroundScheduler:
             # would enter its bullets and its Gate bucket, and a capture
             # stamping between two runs would deliver a standing CRITICAL
             # again as a new incident.
-            paged = [i for i in issues if not analytics_captures.is_capture_finding(i)]
+            # The Rust pilot's watch is digested, never paged, for the same reason.
+            paged = [i for i in issues if not analytics_captures.is_capture_finding(i)
+                     and not rust_api_watch.is_watch_finding(i)]
             if sev == Severity.CRITICAL and (
                     not error_message or pg_critical or chain_critical):
                 msg = format_alert_message(
@@ -2089,6 +2371,50 @@ class BackgroundScheduler:
             }
             logger.info("DQ Layer-1 integrity scan complete", extra=result)
             return result
+
+    async def _under_ch_sync_lease(self, reconcile) -> List[Any]:
+        """`reconcile()` — `ch_silver.reconcile_clickhouse` — holding
+        `ch_sync`'s lease, so that its ship never interleaves with a `ch_sync`
+        run in another process: two EXCHANGEs crossing can swap an empty
+        staging table into place under a fresh watermark (`core/pg_silver.py`,
+        `PG_LAYER_LOCK`, which sees this process only).
+
+        Taken whoever the switch names (`claim_job_lease`), and tried
+        `CH_SYNC_LEASE_ATTEMPTS` times `CH_SYNC_LEASE_RETRY_S` apart. A lease
+        still held after the last try ships and compares nothing and files
+        `gold_values_unwatched` naming the holder, which holds the comparison's
+        conditions as they were. With nothing switched, `ch_sync` runs in this
+        process, whose session holds the lease re-entrantly, so the first try
+        always succeeds and the run is the one it was before the leases.
+        """
+        held: Optional[job_lease.NotRunHere] = None
+        for attempt in range(1, CH_SYNC_LEASE_ATTEMPTS + 1):
+            try:
+                lease = await self.claim_job_lease("ch_sync")
+            except job_lease.RunsElsewhere as exc:
+                held = exc.decision
+                logger.info(
+                    "ClickHouse comparison: ch_sync's lease is held by pid %s "
+                    "(%s), try %d of %d", held.detail.get("holder_pid"),
+                    held.detail.get("holder_application"), attempt,
+                    CH_SYNC_LEASE_ATTEMPTS)
+                if attempt < CH_SYNC_LEASE_ATTEMPTS:
+                    await asyncio.sleep(CH_SYNC_LEASE_RETRY_S)
+                continue
+            try:
+                return await reconcile()
+            finally:
+                await lease.release()
+
+        from core.ch_silver import gold_values_unwatched
+
+        detail = held.detail if held is not None else {}
+        return [gold_values_unwatched(
+            f"ch_sync held its lease through {CH_SYNC_LEASE_ATTEMPTS} tries "
+            f"over {(CH_SYNC_LEASE_ATTEMPTS - 1) * CH_SYNC_LEASE_RETRY_S} s "
+            f"(pid {detail.get('holder_pid')}, "
+            f"{detail.get('holder_application') or 'no application_name'}), "
+            f"so nothing was shipped or compared")]
 
     async def _run_dq_mirror_landing(self) -> Dict[str, Any]:
         """The `mirror_landing` layer: the Postgres-alone completeness and
@@ -2234,8 +2560,11 @@ class BackgroundScheduler:
                 # still stands down without KS_CH_URL.
                 from core.ch_history import reconcile_ch_history
                 from core.ch_silver import reconcile_clickhouse
+                # Under `ch_sync`'s lease, whoever the switch names: its ship
+                # writes `ch_sync`'s tables (`_under_ch_sync_lease`).
                 gold_compared = await check(
-                    "reconcile_clickhouse", lambda: reconcile_clickhouse())
+                    "reconcile_clickhouse",
+                    lambda: self._under_ch_sync_lease(reconcile_clickhouse))
                 history_compared = await check(
                     "reconcile_ch_history", lambda: reconcile_ch_history())
             except Exception as e:
@@ -3353,6 +3682,21 @@ class BackgroundScheduler:
             # `reconciliation`, which chain 3 stood down, left the list in
             # step 14's S14-12.
             layers = list(WATCHED_LAYERS)
+            # The nightly verdict on the Rust worker's ClickHouse copy, only
+            # where nights are judged — a shadow listed, or the worker running
+            # ch_sync: a layer with no run reads "no successful run" every
+            # morning.
+            from core import ch_rust_shadow
+            if await ch_rust_shadow.journals_nightly():
+                layers.append(ch_rust_shadow.LAYER)
+            # The Rust trend's daily comparison, while there is a pilot to ask.
+            from core import rust_trend_shadow
+            if rust_trend_shadow.configured():
+                layers.append(rust_trend_shadow.LAYER)
+            # К2's nightly verdict, while the shadow runs.
+            from core import rust_k2_shadow
+            if rust_k2_shadow.configured():
+                layers.append(rust_k2_shadow.LAYER)
             # The beat and every layer's runs, from Postgres (chain 9): the
             # beat inherited from the copy of DuckDB's `sync_metadata` while
             # `meta.chain_watermarks` lacks it.
@@ -3748,6 +4092,158 @@ class BackgroundScheduler:
             logger.info("Traffic report sent", extra=result)
             return result
 
+    async def _run_store_report(self) -> Dict[str, Any]:
+        """Deliver last week of the offline store, once, to the admins.
+
+        The weekly report's gates in its order — already delivered, warehouse
+        not yet past the week end, nothing to say — and the traffic report's
+        audience: the admins and a list a human typed
+        (`KS_STORE_REPORT_RECIPIENTS`, empty by default), never everyone who
+        can open a tab. Its weeks go in the sales report's ledger under the
+        store's own sales type, `offline`: the ledger is keyed by sales type
+        and the store is one, so a week of the store and a week of the shop
+        never share a row.
+        """
+        from datetime import datetime as _datetime
+
+        from core import read_fallback
+        from core.store import get_store
+        from core import report_ledger
+        from core.store_report import STORE_SALES_TYPE, build_report
+        from core.weekly_report import last_complete_week, warehouse_max_date
+
+        sales_type = STORE_SALES_TYPE
+
+        with correlation_context():
+            store = await get_store()
+            today = _datetime.now(SCHEDULER_TIMEZONE).date()
+            week_start, week_end = last_complete_week(today)
+            week = week_start.isoformat()
+
+            if await report_ledger.already_sent(
+                    report_ledger.WEEKLY, week_start, sales_type):
+                logger.debug("Store report for %s already sent", week)
+                return {"sent": False, "week": week, "reason": "already_sent"}
+
+            try:
+                max_date = await warehouse_max_date(store)
+                if max_date is None or max_date < week_end:
+                    logger.info(
+                        "Store report deferred: warehouse at %s, week ends %s",
+                        max_date, week_end,
+                    )
+                    return {"sent": False, "week": week, "reason": "warehouse_behind"}
+
+                report = await build_report(store, today, sales_type)
+            except read_fallback.ReadUnavailable as exc:
+                return {"sent": False, "week": week, **read_fallback.answered(
+                    "store_report", exc,
+                    f"week {week} deferred to tomorrow's tick, no ledger row")}
+
+            if report.current.receipts == 0:
+                # A closed week or a store not yet open: nothing to say, and
+                # nothing recorded, so a late receipt is still reported.
+                logger.warning("Store report skipped: no receipts in %s", week)
+                return {"sent": False, "week": week, "reason": "no_orders"}
+
+            from core.bot_prefs import default_language_for, group_by_language
+            from core.config import ADMIN_USER_IDS, DASHBOARD_URL
+            from core.store_report import (
+                FIGURE_CARD,
+                FIGURE_DAYS,
+                FIGURE_HOURS,
+                FIGURE_WHY,
+                audience,
+                format_report,
+                format_report_rich,
+            )
+            from core.store_report_image import (
+                render_hours_chart,
+                render_store_card,
+                render_store_days,
+                render_store_waterfall,
+            )
+            from core.telegram_alerts import (
+                send_admin_message_http,
+                send_admin_photo_http,
+                send_rich_message_http,
+            )
+
+            readers = audience(ADMIN_USER_IDS)
+            defaults = {uid: default_language_for(uid, ADMIN_USER_IDS)
+                        for uid in readers}
+
+            # The sales report's ladder, and its rollback switch: the rich
+            # form, then the card with the plain report as its caption, then
+            # plain text. Each rung costs the shape, never the report.
+            delivered = 0
+            with_rich = 0
+            with_card = 0
+            rich_enabled = weekly_report_rich_enabled()
+            for lang, recipients in group_by_language(readers, defaults).items():
+                message = format_report(report, DASHBOARD_URL or None, lang)
+                # Drawn once per language, not per reader.
+                pictures = {
+                    FIGURE_CARD: render_store_card(report, lang),
+                    FIGURE_WHY: render_store_waterfall(report, lang),
+                    FIGURE_DAYS: render_store_days(report, lang),
+                    FIGURE_HOURS: render_hours_chart(report, lang),
+                }
+                pictures = {k: v for k, v in pictures.items() if v}
+                card = pictures.get(FIGURE_CARD)
+
+                sent_here = 0
+                if rich_enabled:
+                    sent_here = await send_rich_message_http(
+                        format_report_rich(
+                            report, DASHBOARD_URL or None, lang,
+                            figures={role: role for role in pictures},
+                        ),
+                        media=pictures, chat_ids=recipients,
+                    )
+                    if sent_here:
+                        with_rich += sent_here
+                        with_card += sent_here if card else 0
+                    else:
+                        logger.warning(
+                            "Store report: the rich form reached nobody in %s, "
+                            "falling back to the card", lang,
+                        )
+                if not sent_here and card is not None:
+                    sent_here = await send_admin_photo_http(
+                        card, caption=message, chat_ids=recipients,
+                        filename=f"store-{week}-{lang}.png",
+                    )
+                    with_card += sent_here
+                if not sent_here:
+                    sent_here = await send_admin_message_http(
+                        message, chat_ids=recipients,
+                    )
+                delivered += sent_here
+
+            if not delivered:
+                logger.warning("Store report for %s reached no admin", week)
+                return {"sent": False, "week": week, "reason": "not_delivered"}
+
+            ledger = await report_ledger.mark_sent(
+                report_ledger.WEEKLY, week_start, sales_type,
+                report.current.revenue, report.current.receipts)
+
+            result = {
+                "sent": True,
+                "week": week,
+                "ledger": ledger,
+                "sales_type": sales_type,
+                "revenue": round(report.current.revenue, 2),
+                "orders": report.current.receipts,
+                "delivered": delivered,
+                "recipients": len(readers),
+                "rich": bool(with_rich),
+                "card": bool(with_card),
+            }
+            logger.info("Store report sent", extra=result)
+            return result
+
     async def _run_order_gap_backfill(self) -> Dict[str, Any]:
         """Fill holes in our order-id sequence by fetching them from KeyCRM.
 
@@ -3970,6 +4466,21 @@ class BackgroundScheduler:
                 return
 
             info = self._job_info[job_id]
+            retval = getattr(event, "retval", None)
+            if isinstance(retval, job_lease.NotRunHere):
+                # Not a run: `last_run` and `run_count` stay the last real
+                # run's, and the entry carries why (`get_job_history`).
+                info.last_status = JobStatus.SKIPPED
+                job = self._scheduler.get_job(job_id) if self._scheduler else None
+                if job and job.next_run_time:
+                    info.next_run = job.next_run_time
+                now = datetime.now(SCHEDULER_TIMEZONE)
+                self._add_execution(job_id, JobExecution(
+                    job_id=job_id, started_at=now, finished_at=now,
+                    status=JobStatus.SKIPPED, result=retval.as_result(),
+                ))
+                return
+
             info.last_run = datetime.now(SCHEDULER_TIMEZONE)
             info.last_status = JobStatus.SUCCESS
             info.run_count += 1
@@ -4113,13 +4624,21 @@ class BackgroundScheduler:
                 return []
             history = list(self._job_history[job_id][-limit:])
 
-        return [{
-            "started_at": e.started_at.isoformat() if e.started_at else None,
-            "finished_at": e.finished_at.isoformat() if e.finished_at else None,
-            "status": e.status.value,
-            "duration_ms": e.duration_ms,
-            "error": e.error,
-        } for e in reversed(history)]
+        entries = []
+        for e in reversed(history):
+            entry: Dict[str, Any] = {
+                "started_at": e.started_at.isoformat() if e.started_at else None,
+                "finished_at": e.finished_at.isoformat() if e.finished_at else None,
+                "status": e.status.value,
+                "duration_ms": e.duration_ms,
+                "error": e.error,
+            }
+            # A skip says why, and only a skip carries a result: every other
+            # entry is what it was before the leases.
+            if e.status is JobStatus.SKIPPED:
+                entry["result"] = e.result
+            entries.append(entry)
+        return entries
 
     async def run_job_now(self, job_id: str) -> Dict[str, Any]:
         """Manually trigger a job to run immediately."""
@@ -4164,6 +4683,9 @@ class BackgroundScheduler:
             self._scheduler.shutdown(wait=wait)
             self._started = False
             logger.info("Background scheduler stopped")
+        # Postgres releases every lease the session held.
+        if self._leases is not None:
+            self._leases.terminate()
 
     @property
     def is_running(self) -> bool:
@@ -4184,6 +4706,24 @@ def get_scheduler() -> BackgroundScheduler:
     if _scheduler is None:
         _scheduler = BackgroundScheduler()
     return _scheduler
+
+
+async def registered_job_ids() -> List[str]:
+    """Every job id `_register_jobs` registers, in its order, with nothing
+    scheduled or started: what `scripts/job_executor.py` accepts a switch
+    for, so a mistyped id is refused rather than silently switching nothing."""
+
+    class _Recorder:
+        def add_job(self, *_args, **_kwargs) -> None:
+            return None
+
+        def get_job(self, _job_id):
+            return None
+
+    probe = BackgroundScheduler()
+    probe._scheduler = cast(Any, _Recorder())
+    await probe._register_jobs()
+    return list(probe._job_info)
 
 
 async def start_scheduler() -> BackgroundScheduler:

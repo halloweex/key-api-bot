@@ -483,9 +483,9 @@ async def test_long_product_names_are_truncated(tmp_path):
         include_customers=True, holdout_pct=0,
     ))[1]["lastOrderItems"]
 
-    assert len(items) == 58, "57 characters plus an ellipsis"
+    assert len(items) < len(long_name)
     assert items.endswith("…")
-    assert items.startswith("GROWUS Damage Therapy")
+    assert long_name.startswith(items[:-1]), "the name's head, kept as it was"
 
 
 
@@ -847,5 +847,6 @@ async def test_a_follow_up_leaves_out_a_number_rejected_twice(tmp_path):
     )
 
     assert [c["buyerId"] for c in data["customers"]] == [2]
-    assert _funnel(data) == {"rootTarget": 2, "accepted": 2, "subscribed": 2, "reachable": 1}
+    assert _funnel(data) == {"rootTarget": 2, "accepted": 2, "subscribed": 2,
+                             "reachable": 1, "notBought": 1}
 

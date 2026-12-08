@@ -9,14 +9,16 @@ canary check went with them.
 
 What is pinned here: the router's two branches, the incremental under the
 layer lock, the derivation's last step and its isolation from the
-derivation's own faults, and that `/api/health` watches the table with a
-limit of its own which the canary judges. The doors' walks are in
-`tests/unit/test_utm_parse_doors.py`; the parse against a real Postgres in
+derivation's own faults — a parse fault over the test Postgres — and that
+`/api/health` watches the table with a limit of its own which the canary
+judges. The doors are in `tests/unit/test_utm_parse_doors.py`; the parse as
+the derivation's last step against a real Postgres also in
 `tests/integration/test_pg_own_derivation.py`.
 """
 from __future__ import annotations
 
 import asyncio
+import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -25,8 +27,16 @@ from core import pg_utm_parse
 # The derivation's own harness: one tick through `_run_pg_derivation` with
 # every Postgres step patched, and the fixtures it runs under.
 from tests.helpers.derivation import _derive, job, mode  # noqa: F401
+from tests.helpers.traffic_utm_derivation import (
+    ORDER_DAY,
+    ORDER_ID,
+    TOTAL,
+    derivation_over_postgres,
+)
+from tests.integration.pg_tab_seed import needs_postgres
 
 UTM = pg_utm_parse.UTM_TABLE
+DSN = os.getenv("KS_PG_DSN")
 
 
 def _bounded(coro, timeout=10):
@@ -208,27 +218,45 @@ class TestTheDerivationsLastStep:
         assert parse.await_count == 1
         assert result["order_utm"] == {"parsed": 1, "rows": 9}
 
-    def test_a_parse_fault_is_not_the_derivations(self, utm_postgres):
-        """Its failure is its own: in `silver.order_utm`'s watermark, written
-        by the parse, and judged by the canary from there. The derivation it
-        followed succeeded and says so."""
-        parse = AsyncMock(side_effect=RuntimeError("bad comment"))
-        result, mocks, alert = _derive_with_parse(utm_postgres, parse)
+
+@needs_postgres
+class TestAParseFaultOverPostgres:
+    @pytest.mark.asyncio
+    async def test_a_parse_fault_is_not_the_derivations(self, monkeypatch):
+        """The parser raising on every comment costs `silver.order_utm` its
+        run and nothing else: the derivation it follows rebuilt Silver and
+        Gold, validated them, journaled a clean run and settled the debt; the
+        failure is in the UTM table's own watermark, where the canary judges
+        it, and never the derivation's verdict."""
+        async with derivation_over_postgres(DSN, monkeypatch) as derivation:
+            with patch("core.pg_utm_parse.utm_columns",
+                       side_effect=RuntimeError("bad comment")):
+                result = await derivation.scheduler._run_pg_derivation()
+            state = await derivation.state()
+
         assert result["status"] == "success" and result["validation_passed"] is True
-        assert result["order_utm"] == {"status": "error",
-                                       "error": "RuntimeError: bad comment"}
-        assert mocks["record_failure"].await_count == 0
-        assert alert.await_count == 0
+        assert result["order_utm"]["status"] == "error"
+        assert state["journal"] == [(None, True)]
+        assert state["owed"] is False
+        assert state["silver"] == {ORDER_ID: TOTAL}
+        assert state["gold"] == {(ORDER_DAY, "retail"): TOTAL}
+        assert state["verdicts"] == 0
+        assert state["failures"] == {
+            "silver.orders": 0, "gold.daily_revenue": 0, UTM: 1}
 
 
 # ─── /api/health and the canary ───────────────────────────────────────────────
 
 class TestHealthPublishesIt:
-    def _mirrors(self):
+    @staticmethod
+    def _mirrors(utm_age_seconds: int):
+        """`/api/health`'s mirrors block, every watermark 10 s old but the
+        UTM table's."""
         from web.routes.api import health
 
         async def fake_fetch(pool, tables=("bronze.orders",), now=None):
-            return {t: {"last_ok_at": None, "age_seconds": 10,
+            return {t: {"last_ok_at": None,
+                        "age_seconds": utm_age_seconds if t == UTM else 10,
                         "failures_since_ok": 0, "failing": False} for t in tables}
 
         health._mirror_cache["data"] = None
@@ -239,11 +267,18 @@ class TestHealthPublishesIt:
             finally:
                 health._mirror_cache["data"] = None
 
-    def test_the_table_is_watched_with_its_own_limit(self):
-        data = self._mirrors()
-        assert set(data) == {"bronze.orders", "silver.orders",
-                             "gold.daily_revenue", UTM}
-        assert data[UTM]["max_age_s"] == pg_utm_parse.MAX_AGE_S
+    def test_the_canary_judges_the_table_by_the_block_alone(self):
+        """The canary watches a table web declares a limit for in the block,
+        and no other: a parse that stopped while Silver and Gold stay fresh
+        (DN-19) is a page only if the block says how old is too old. A week
+        is past any limit the canary accepts."""
+        from bot.canary import check_mirror_freshness
+
+        stale, _ = check_mirror_freshness({"mirrors": self._mirrors(7 * 24 * 3600)})
+        fresh, _ = check_mirror_freshness({"mirrors": self._mirrors(10)})
+
+        assert [key for key, _text in stale] == [f"mirror_stale:{UTM}"]
+        assert fresh == []
 
     def test_the_limit_is_inside_the_canarys_ceiling(self):
         from bot import canary

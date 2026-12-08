@@ -26,10 +26,14 @@
  * The transport is unchanged: `definitionToCriteria` produces the
  * `SmsAudienceCriteria` that `audienceToParams` always serialised, so the
  * preview, the CSV and the freeze still ask one question.
+ *
+ * Beside the groups, the exclusions (2026-11-30): «Кроме тех, кто…», up to
+ * three one-sentence rules, each taking a phone number out of the union —
+ * see "Exclusions" below.
  */
 import type {
-  SmsAudienceCriteria, SmsAudienceFilters, SmsAudienceGroup, SmsGrouping,
-  SmsLtvBasis, SmsTier, SmsTierRules,
+  SmsAudienceCriteria, SmsAudienceFilters, SmsAudienceGroup, SmsCampaignSummary,
+  SmsExcludeRule, SmsGrouping, SmsLtvBasis, SmsTier, SmsTierRules,
 } from '../types/api'
 import {
   ALL_TIME_DAYS, audienceFromPreset, audienceToPreset, DEFAULT_HOLDOUT_PCT,
@@ -106,9 +110,36 @@ export type ConditionType = Condition['type']
 export interface ConditionGroup { id: string; conditions: Condition[] }
 
 /**
- * The whole audience. `groups` decides who; everything else is the campaign's
- * and applies to the union — the value level as a filter, and how the result
- * is measured (step 2).
+ * «Купил(а) [что-нибудь | бренд … | из категории … | с промокодом …]
+ * [в канале …] [за период]». The period and the content are asked of ONE
+ * order line, as a group's "bought" is — but on every sales type, where a
+ * group counts only the campaign's.
+ */
+export interface BoughtExclusion {
+  id: string
+  kind: 'bought'
+  /** All time, the last N days, or between dates. */
+  period: PeriodValue
+  brands: string[]
+  categoryIds: number[]
+  promocode: string
+  /** The order's channel; empty is any active one. */
+  sourceIds: number[]
+}
+/** «Получил(а) SMS за последние N дней»; null while not typed. */
+export interface SmsDaysExclusion { id: string; kind: 'sms'; days: number | null }
+/** «Получил(а) SMS в кампании …»; '' while none is picked. */
+export interface SmsCampaignExclusion { id: string; kind: 'sms'; campaign: string }
+
+/** One sentence of «Кроме тех, кто…». A phone number matching ANY rule gets
+ *  no SMS: it is in neither the target arm nor the control. */
+export type ExclusionRule = BoughtExclusion | SmsDaysExclusion | SmsCampaignExclusion
+export type ExclusionKind = ExclusionRule['kind']
+
+/**
+ * The whole audience. `groups` decides who and `exclusions` who not;
+ * everything else is the campaign's and applies to the union — the value
+ * level as a filter, and how the result is measured (step 2).
  */
 export interface AudienceDefinition {
   grouping: SmsGrouping
@@ -117,6 +148,8 @@ export interface AudienceDefinition {
   tiers: SmsTier[]
   tierRules: SmsTierRules
   groups: ConditionGroup[]
+  /** At most `MAX_EXCLUSION_RULES`; ORed — anybody matching one is out. */
+  exclusions: ExclusionRule[]
 }
 
 // The order the "+ Condition" menu lists them in, by family.
@@ -229,6 +262,7 @@ export function emptyDefinition(): AudienceDefinition {
     tiers: [],
     tierRules: {},
     groups: [emptyConditionGroup()],
+    exclusions: [],
   }
 }
 
@@ -342,6 +376,151 @@ export function suspiciousCount(c: Condition): boolean {
 export function moveCountIntoPeriod(c: OrdersCondition): OrdersCondition {
   const days = Math.min(MAX_DAYS, c.count ?? 0)
   return { ...c, op: 'atLeast', count: 1, countMax: null, period: { kind: 'last', days } }
+}
+
+// ─── Exclusions ──────────────────────────────────────────────────────────────
+//
+// «Кроме тех, кто…» (the owner's request of 2026-11-30: "exclude the ones who
+// bought in a period, and other filters"). A rule is ONE sentence, not a
+// group: the rules are ORed and nothing is ANDed between them. A phone number
+// that matches any of them gets no SMS — in neither the target arm nor the
+// control. The server matches by the number as a whole (the last nine digits,
+// as the follow-up and the results match people) and takes the numbers out
+// AFTER one SMS per phone, so the record that wins each remaining number, and
+// with it the control, is the one it would have been without them.
+//
+// Evaluated when the preview is asked and when the campaign is frozen — never
+// at the send: whoever buys between the freeze and the send still gets it.
+
+/** How many rules one audience may hold — the server's MAX_EXCLUSION_RULES. */
+export const MAX_EXCLUSION_RULES = 3
+/** The server's bound on "got an SMS in the last N days". */
+export const MAX_SMS_DAYS = 365
+/** Quick picks for an exclusion's days: the last days matter here, not months. */
+export const EXCLUSION_DAY_CHIPS = [3, 7, 14, 30, 90]
+export const SMS_DAY_CHIPS = [1, 3, 7, 14, 30]
+
+export function isCampaignExclusion(r: ExclusionRule): r is SmsCampaignExclusion {
+  return r.kind === 'sms' && 'campaign' in r
+}
+
+/** A rule as it is inserted: the period still to choose, so nothing is
+ *  excluded by a default nobody picked. */
+export function newExclusion(kind: ExclusionKind): ExclusionRule {
+  const id = newId('x')
+  return kind === 'bought'
+    ? {
+        id, kind, period: { kind: 'last', days: null },
+        brands: [], categoryIds: [], promocode: '', sourceIds: [],
+      }
+    : { id, kind, days: null }
+}
+
+/**
+ * Why a rule cannot be sent yet. `everyone` is "bought anything, ever": every
+ * buyer here has bought something, so it would take the whole audience — the
+ * owner's mockup calls that the empty exclusion and holds the step on it.
+ */
+export type ExclusionProblem = ConditionProblem | 'everyone'
+
+export function exclusionProblem(r: ExclusionRule): ExclusionProblem | null {
+  if (r.kind === 'bought') {
+    const period = periodProblem(r.period)
+    if (period) return period
+    const named = r.brands.length > 0 || r.categoryIds.length > 0
+      || r.promocode.trim() !== '' || r.sourceIds.length > 0
+    return r.period.kind === 'all' && !named ? 'everyone' : null
+  }
+  if (isCampaignExclusion(r)) return r.campaign.trim() ? null : 'incomplete'
+  return isDays(r.days) && r.days <= MAX_SMS_DAYS ? null : 'incomplete'
+}
+
+/** Every unfinished rule, 1-based — left out of the query, and holding the step. */
+export function unfinishedExclusions(
+  def: AudienceDefinition,
+): Array<{ rule: number; id: string; problem: ExclusionProblem }> {
+  return def.exclusions.flatMap((r, i) => {
+    const problem = exclusionProblem(r)
+    return problem ? [{ rule: i + 1, id: r.id, problem }] : []
+  })
+}
+
+/** The rules the query carries, in order: the unfinished ones left out. */
+export function appliedExclusions(def: AudienceDefinition): ExclusionRule[] {
+  return def.exclusions.filter((r) => exclusionProblem(r) === null)
+}
+
+/** The days a finished rule counts back from today, when it is relative. */
+export function exclusionDays(r: ExclusionRule): number | null {
+  if (exclusionProblem(r)) return null
+  if (r.kind === 'bought') return r.period.kind === 'last' ? r.period.days : null
+  return isCampaignExclusion(r) ? null : r.days
+}
+
+/** One rule in the server's terms — snake case, what was set and nothing
+ *  else — or null while it is unfinished. */
+export function exclusionToParam(r: ExclusionRule): SmsExcludeRule | null {
+  if (exclusionProblem(r)) return null
+  if (r.kind === 'sms') {
+    return isCampaignExclusion(r)
+      ? { kind: 'sms', campaign: r.campaign.trim() }
+      : { kind: 'sms', days: r.days as number }
+  }
+  const out: Extract<SmsExcludeRule, { kind: 'bought' }> = { kind: 'bought' }
+  if (r.period.kind === 'last') {
+    out.period_days = r.period.days as number
+  } else if (r.period.kind === 'range') {
+    if (isIsoDate(r.period.from)) out.period_from = r.period.from
+    if (isIsoDate(r.period.to)) out.period_to = r.period.to
+  }
+  if (r.brands.length) out.brands = [...r.brands]
+  if (r.categoryIds.length) out.category_ids = [...r.categoryIds]
+  const code = r.promocode.trim()
+  if (code) out.promocode = code
+  if (r.sourceIds.length) out.source_ids = [...r.sourceIds]
+  return out
+}
+
+/** Do two rules ask the same thing? Ids aside. */
+export function sameExclusion(a: ExclusionRule, b: ExclusionRule): boolean {
+  const pa = exclusionToParam(a)
+  const pb = exclusionToParam(b)
+  return pa !== null && pb !== null && JSON.stringify(pa) === JSON.stringify(pb)
+}
+
+// The quick picks under the block. Each one says what it would remove on top
+// of the rules already set; the page asks that of the server, one at a time.
+export type QuickExclusionKey = 'bought7' | 'boughtSinceLast' | 'sms3'
+export const QUICK_EXCLUSIONS: QuickExclusionKey[] = ['bought7', 'boughtSinceLast', 'sms3']
+
+/** The Kyiv date the most recent campaign went out, or null if none has. */
+export function lastSentDate(campaigns: Array<Pick<SmsCampaignSummary, 'sentAt'>>): string | null {
+  let latest: number | null = null
+  for (const c of campaigns) {
+    if (!c.sentAt) continue
+    const at = new Date(c.sentAt).getTime()
+    if (!Number.isNaN(at) && (latest === null || at > latest)) latest = at
+  }
+  return latest === null ? null : kyivToday(new Date(latest))
+}
+
+/**
+ * A quick pick as the rule it adds. «Купили после последней рассылки» is a
+ * purchase dated from the Kyiv day the last campaign went out, so it needs
+ * that date; without a sent campaign there is no such pick.
+ */
+export function quickExclusion(
+  key: QuickExclusionKey, lastSent: string | null, id = `q-${key}`,
+): ExclusionRule | null {
+  const bought = (period: PeriodValue): BoughtExclusion => ({
+    id, kind: 'bought', period, brands: [], categoryIds: [], promocode: '', sourceIds: [],
+  })
+  switch (key) {
+    case 'bought7': return bought({ kind: 'last', days: 7 })
+    case 'boughtSinceLast':
+      return lastSent ? bought({ kind: 'range', from: lastSent, to: '' }) : null
+    case 'sms3': return { id, kind: 'sms', days: 3 }
+  }
 }
 
 // ─── To the server ───────────────────────────────────────────────────────────
@@ -543,6 +722,13 @@ export function definitionToCriteria(
       && tierRules.reactivationMaxRecency > widest) {
     tierRules.reactivationMaxRecency = widest
   }
+  // Finished rules only, in order: an unfinished one is left out, the way an
+  // unfinished condition is, and its card says so. None at all sends no key,
+  // so the query string is the one sent before exclusions existed.
+  const exclude = (def.exclusions ?? [])
+    .map(exclusionToParam)
+    .filter((r): r is SmsExcludeRule => r !== null)
+    .slice(0, MAX_EXCLUSION_RULES)
   return {
     grouping: def.grouping,
     ltvBasis: def.ltvBasis,
@@ -550,6 +736,7 @@ export function definitionToCriteria(
     tiers: [...def.tiers],
     tierRules,
     groups,
+    ...(exclude.length ? { exclude } : {}),
   }
 }
 
@@ -688,7 +875,92 @@ export function definitionFromCriteria(c: SmsAudienceCriteria): AudienceDefiniti
     groups: (c.groups.length ? c.groups : [{ maxRecencyDays: ALL_TIME_DAYS, filters: {} }])
       .slice(0, MAX_AUDIENCE_GROUPS)
       .map(groupFromCriteria),
+    exclusions: exclusionsFromParams(c.exclude),
   }
+}
+
+/** The first of these keys that is set — the server's snake case, or the
+ *  camel case a reader of its JSON might have turned it into. */
+function field(c: Record<string, unknown>, ...names: string[]): unknown {
+  for (const name of names) if (c[name] !== undefined && c[name] !== null) return c[name]
+  return undefined
+}
+
+/**
+ * One rule in the server's terms — the `exclude` a frozen campaign recorded —
+ * back into the page's. Relative stays relative: "the last 7 days" is 7 again,
+ * and `resolved` (the dates it meant on the day it was frozen) is the
+ * campaign's description, not the next campaign's question.
+ */
+function exclusionFromParam(raw: unknown): ExclusionRule | null {
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  const id = newId('x')
+  if (c.kind === 'sms') {
+    const campaign = c.campaign
+    return typeof campaign === 'string' && campaign.trim()
+      ? { id, kind: 'sms', campaign: campaign.trim() }
+      : { id, kind: 'sms', days: num(c.days) }
+  }
+  if (c.kind !== 'bought') return null
+  const from = dateOr(field(c, 'period_from', 'periodFrom'))
+  const to = dateOr(field(c, 'period_to', 'periodTo'))
+  const days = num(field(c, 'period_days', 'periodDays'))
+  const promocode = field(c, 'promocode')
+  return {
+    id, kind: 'bought',
+    period: from || to ? { kind: 'range', from, to }
+      : days !== null ? { kind: 'last', days } : { kind: 'all' },
+    brands: strList(c.brands),
+    categoryIds: numList(field(c, 'category_ids', 'categoryIds')),
+    promocode: typeof promocode === 'string' ? promocode.trim() : '',
+    sourceIds: numList(field(c, 'source_ids', 'sourceIds')),
+  }
+}
+
+/** Rules in the server's terms (a frozen campaign's `exclude`, the preview's
+ *  validated ones) in the page's; anything unreadable is left out. */
+export function exclusionsFromParams(raw: unknown): ExclusionRule[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map(exclusionFromParam)
+    .filter((r): r is ExclusionRule => r !== null)
+    .slice(0, MAX_EXCLUSION_RULES)
+}
+
+/** One rule as a preset or a draft stored it (the page's shape), or null for
+ *  anything this page does not know. Unfinished stays unfinished. */
+function exclusionFromRaw(raw: unknown): ExclusionRule | null {
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  const id = newId('x')
+  if (c.kind === 'sms') {
+    return typeof c.campaign === 'string'
+      ? { id, kind: 'sms', campaign: c.campaign }
+      : { id, kind: 'sms', days: num(c.days) }
+  }
+  if (c.kind !== 'bought') return null
+  return {
+    id, kind: 'bought',
+    period: periodFromRaw(c.period),
+    brands: strList(c.brands),
+    categoryIds: numList(c.categoryIds),
+    promocode: typeof c.promocode === 'string' ? c.promocode : '',
+    sourceIds: numList(c.sourceIds),
+  }
+}
+
+/**
+ * The exclusions a preset or a draft carries: the page's shape, `exclusions`,
+ * first; the server's, `exclude`, if that is all there is. One saved before
+ * exclusions existed has neither, and opens with none — as it was saved.
+ */
+function exclusionsFromStored(src: Record<string, unknown>): ExclusionRule[] {
+  if (Array.isArray(src.exclusions)) {
+    return src.exclusions.map(exclusionFromRaw)
+      .filter((r): r is ExclusionRule => r !== null)
+      .slice(0, MAX_EXCLUSION_RULES)
+  }
+  return exclusionsFromParams(src.exclude)
 }
 
 function periodFromRaw(raw: unknown): PeriodValue {
@@ -761,9 +1033,10 @@ function conditionFromRaw(raw: unknown): Condition | null {
  * cannot be opened is worse than one that opens with a field missing.
  */
 export function definitionFromPreset(raw: unknown): AudienceDefinition {
-  const base = definitionFromCriteria(audienceFromPreset(raw))
-  if (!raw || typeof raw !== 'object') return base
+  const plain = definitionFromCriteria(audienceFromPreset(raw))
+  if (!raw || typeof raw !== 'object') return plain
   const src = raw as Record<string, unknown>
+  const base = { ...plain, exclusions: exclusionsFromStored(src) }
   if (!Array.isArray(src.groups) || !src.groups.length) return base
   const stored = src.groups as unknown[]
   const anyConditions = stored.some(
@@ -799,18 +1072,33 @@ function storedConditions(group: ConditionGroup): Array<Record<string, unknown>>
  * The server shape is kept beside the conditions — group 1 also at the top
  * level — so a page still running the previous version opens it as the same
  * audience rather than as everybody.
+ *
+ * The exclusions are kept in the page's shape alone (`exclusions`, every rule
+ * as it is on screen, unfinished ones too), and only when there are any, so
+ * an audience without them is stored exactly as it was before them. The
+ * server's `exclude` is not stored beside them: it would be the same rules a
+ * second time, under a size cap, with nobody reading it.
  */
 export function definitionToPreset(
   def: AudienceDefinition, today = kyivToday(),
 ): Record<string, unknown> {
   const criteria = definitionToCriteria(def, today)
-  const stored = audienceToPreset(criteria)
-  return {
-    ...stored,
+  delete criteria.exclude
+  const stored: Record<string, unknown> = {
+    ...audienceToPreset(criteria),
     groups: criteria.groups.map((g, i) => ({
       ...g, conditions: storedConditions(def.groups[i] ?? emptyConditionGroup()),
     })),
   }
+  const exclusions = def.exclusions ?? []
+  if (exclusions.length) {
+    stored.exclusions = exclusions.map((r) => {
+      const rest: Record<string, unknown> = { ...r }
+      delete rest.id
+      return rest
+    })
+  }
+  return stored
 }
 
 // The store's names for the filters, as a frozen campaign records them.
@@ -882,6 +1170,9 @@ export function definitionFromFrozen(
     tiers,
     tierRules,
     groups,
+    // Frozen since 2026-11-30, and only when there were any; a campaign from
+    // before that loads with none, which is what it had.
+    exclusions: exclusionsFromParams(criteria.exclude),
   }
 }
 
@@ -892,6 +1183,7 @@ export function hasAbsoluteDates(def: AudienceDefinition): boolean {
   return def.groups.some((g) => g.conditions.some((c) =>
     (c.type === 'orders' && c.period.kind === 'range')
     || ((c.type === 'lastOrder' || c.type === 'firstOrder') && c.when.kind === 'dates')))
+    || (def.exclusions ?? []).some((r) => r.kind === 'bought' && r.period.kind === 'range')
 }
 
 /**
@@ -916,6 +1208,12 @@ export function shiftDates(def: AudienceDefinition, days: number): AudienceDefin
         return c
       }),
     })),
+    // «Купил(а) с 26 по 30 ноября» moves with the rest: the same campaign,
+    // but today, excludes the same days relative to it.
+    exclusions: (def.exclusions ?? []).map((r): ExclusionRule =>
+      r.kind === 'bought' && r.period.kind === 'range'
+        ? { ...r, period: { kind: 'range', from: move(r.period.from), to: move(r.period.to) } }
+        : r),
   }
 }
 
@@ -941,6 +1239,8 @@ export const TEMPLATE_KEYS: TemplateKey[] = [
  * A template's groups and level. Opened as ordinary, editable conditions —
  * a template is a starting point, never a black box. The campaign's own
  * settings (holdout, measurement) are kept: a template says who, not how.
+ * So are the exclusions: they say who not, in a block of their own below the
+ * groups, and picking a starting point must not quietly drop them.
  *
  * `focus` names the condition that has to be filled in before the template
  * means anything ("bought a brand…" opens on the brand).

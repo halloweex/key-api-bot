@@ -43,6 +43,7 @@ def collect_static_check_names() -> set:
     names = set()
     for path in ("core/data_quality.py", "core/mirror_reconciliation.py",
                  "core/ch_silver.py", "core/ch_gold.py", "core/ch_history.py",
+                 "core/ch_rust_shadow.py",
                  "core/pg_order_versions.py",
                  "core/pg_warehouse_dq.py",
                  # The scheduler builds two gating findings of its own:
@@ -76,6 +77,26 @@ def collect_static_check_names() -> set:
     from core import analytics_captures
 
     names |= set(analytics_captures.conditions())
+    # The Rust pilot's watch, from the module constants its judgement files.
+    from core import rust_api_watch
+
+    names |= set(rust_api_watch.CONDITIONS)
+    # The Rust trend in shadow, the same way: its judgement files the
+    # module's constants (tests/unit/test_rust_trend_shadow.py holds that).
+    from core import rust_trend_shadow
+
+    names |= set(rust_trend_shadow.CONDITIONS)
+    # К2's shadow, the same way: `findings` files the module's constants
+    # (tests/unit/test_rust_k2_shadow.py holds that).
+    from core import rust_k2_shadow
+
+    names |= set(rust_k2_shadow.CONDITIONS)
+    # The night's judge of the Rust worker's ClickHouse copy, the same way:
+    # each copy's findings carry the names its `Side` holds
+    # (tests/unit/test_rust_shadow_check.py holds that).
+    from core import ch_rust_shadow
+
+    names |= set(ch_rust_shadow.CONDITIONS)
     return names
 
 

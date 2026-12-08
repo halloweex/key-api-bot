@@ -78,6 +78,14 @@ export function formatPercent(value: number, decimals = 1): string {
 }
 
 /**
+ * A share (0..1) as a whole percent in the reader's language: `71 %` in
+ * Ukrainian and Russian, held together by a no-break space, `71%` in English.
+ */
+export function formatShare(value: number): string {
+  return new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 0 }).format(value)
+}
+
+/**
  * Format date string to localized format
  */
 export function formatDate(dateStr: string): string {

@@ -9,8 +9,9 @@ sync stalls, partial failures) and against silent cert lapses like the
 12-hour outage on May 4 2026.
 
 The check logic lives here as plain async functions with no Telegram
-coupling so it can be unit-tested. Wiring + alert sending lives in
-bot/main.py.
+coupling so it can be unit-tested, and so does the job that runs them,
+`canary_job`: what a probe pages, what it resolves and what it holds.
+bot/main.py registers the job; the messages go out through core.alerting.
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ from typing import Optional, Sequence
 from urllib.parse import urlparse
 
 import httpx
+
+from bot.config import DASHBOARD_URL
 
 logger = logging.getLogger(__name__)
 
@@ -764,6 +767,8 @@ BLOCK_KEY_PREFIXES: "tuple[tuple[str, tuple[str, ...]], ...]" = (
     ("alerting", ("alerting_transport_failing",)),
     ("derivation", ("derivation_marks_",)),
     ("write_chains", ("report_ledger_pending",)),
+    ("meta_ads", ("meta_ads_sync_failing",)),
+    ("bank_statement", ("bank_statement_sync_failing",)),
 )
 
 # The keys a probe judges from its own answer, never from the payload: the
@@ -965,6 +970,76 @@ def check_backup_evidence(payload: Optional[dict]) -> "list[tuple[str, str]]":
     return [("backup_evidence_stale", "Backup evidence stale: " + "; ".join(stale))]
 
 
+# The Meta ad spend import (revision 0043, `core/ad_spend.py`), a daily job.
+# Failing for over a day: two runs in a row failed, the last success over a
+# day old or never. Stalled: no success for three days, whether or not a run
+# was attempted — the job not running at all fails nothing, and one day
+# missed by a deploy is caught up by the next run, so two are tolerated.
+META_ADS_FAILURES = 2
+META_ADS_FAILING_AGE_S = 24 * 3600
+META_ADS_STALE_S = 72 * 3600
+
+
+def check_meta_ads(payload: Optional[dict]) -> "list[tuple[str, str]]":
+    """Judge `/api/health`'s `meta_ads` block: the import failing for over a
+    day, or not succeeding for three. Warn: the spend is kept by Meta for 37
+    months and the next run catches up, but the cost of a new customer stops
+    moving. An absent block, one that is not an object, or an import that is
+    not configured is nothing to judge."""
+    block = (payload or {}).get("meta_ads")
+    if not isinstance(block, dict) or block.get("configured") is not True:
+        return []
+    failures = _number(block.get("failures_since_ok")) or 0
+    ok_age = _number(block.get("last_ok_age_s"))
+    error = block.get("last_error_class")
+    named = f" ({error})" if isinstance(error, str) and error else ""
+    if failures >= META_ADS_FAILURES and (ok_age is None or ok_age > META_ADS_FAILING_AGE_S):
+        since = ("it has never succeeded" if ok_age is None
+                 else f"the last success {_format_age(ok_age)} ago")
+        return [("meta_ads_sync_failing",
+                 f"Meta ads import failing: {failures} runs in a row{named}, {since}")]
+    if ok_age is not None and ok_age > META_ADS_STALE_S:
+        return [("meta_ads_sync_failing",
+                 f"Meta ads import: no successful run for {_format_age(ok_age)}{named}")]
+    return []
+
+
+# The bank statement import (revision 0046, `core/bank_statement.py`), an
+# hourly job that skips the 05 hour. Failing: three runs in a row failed, the
+# last success over six hours old or never. Stalled: no success for a day,
+# whether or not a run was attempted — the job not running at all fails
+# nothing. KeyCRM keeps the whole statement, so nothing is lost meanwhile:
+# the next run catches up.
+BANK_STATEMENT_FAILURES = 3
+BANK_STATEMENT_FAILING_AGE_S = 6 * 3600
+BANK_STATEMENT_STALE_S = 24 * 3600
+
+
+def check_bank_statement(payload: Optional[dict]) -> "list[tuple[str, str]]":
+    """Judge `/api/health`'s `bank_statement` block: the import failing for
+    over six hours, or not succeeding for a day. Warn: KeyCRM keeps the
+    statement and the next run catches up, but the costs stop moving. An
+    absent block, one that is not an object, or an import that cannot run is
+    nothing to judge."""
+    block = (payload or {}).get("bank_statement")
+    if not isinstance(block, dict) or block.get("configured") is not True:
+        return []
+    failures = _number(block.get("failures_since_ok")) or 0
+    ok_age = _number(block.get("last_ok_age_s"))
+    error = block.get("last_error_class")
+    named = f" ({error})" if isinstance(error, str) and error else ""
+    if failures >= BANK_STATEMENT_FAILURES and (
+            ok_age is None or ok_age > BANK_STATEMENT_FAILING_AGE_S):
+        since = ("it has never succeeded" if ok_age is None
+                 else f"the last success {_format_age(ok_age)} ago")
+        return [("bank_statement_sync_failing",
+                 f"Bank statement import failing: {failures} runs in a row{named}, {since}")]
+    if ok_age is not None and ok_age > BANK_STATEMENT_STALE_S:
+        return [("bank_statement_sync_failing",
+                 f"Bank statement import: no successful run for {_format_age(ok_age)}{named}")]
+    return []
+
+
 # ─── Orchestration ──────────────────────────────────────────────────────────
 
 async def run_canary(
@@ -1082,6 +1157,20 @@ async def run_canary(
             fail(key, message)
         if backup_failures and severity == "ok":
             severity = "warn"
+        # The Meta ad spend import failing for over a day: warn. The spend
+        # waits at Meta; the cost of a new customer stops moving meanwhile.
+        meta_ads_failures = check_meta_ads(payload)
+        for key, message in meta_ads_failures:
+            fail(key, message)
+        if meta_ads_failures and severity == "ok":
+            severity = "warn"
+        # The bank statement import failing for over six hours: warn. KeyCRM
+        # keeps the statement; the costs stop moving meanwhile.
+        bank_failures = check_bank_statement(payload)
+        for key, message in bank_failures:
+            fail(key, message)
+        if bank_failures and severity == "ok":
+            severity = "warn"
         # A delivered report whose ledger row is spooled: warn.
         ledger_failures = check_report_ledger_pending(payload)
         for key, message in ledger_failures:
@@ -1163,6 +1252,12 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
      "on success only, and the next probe clears this"),
     ("report_ledger_pending",
      "Nothing to resend: the next daily tick drains data/report-ledger-pending into the ledger, under either flag; grep -i 'report ledger' in web's log"),
+    ("meta_ads_sync_failing",
+     "/api/health's meta_ads names the error class; grep 'Meta ads import' in web's log. "
+     "MetaAuthError: a new token in .env, up -d web. Then POST /api/jobs/meta_ads_sync/trigger"),
+    ("bank_statement_sync_failing",
+     "/api/health's bank_statement names the error class; grep 'Bank statement import' in web's log. "
+     "StatementRefused names the operation and field KeyCRM changed. Then POST /api/jobs/bank_statement_sync/trigger"),
     # Last: when an engine is down its own key names the cause, and a refusal
     # is what that cause cost the pages.
     ("read_refused",
@@ -1243,3 +1338,90 @@ def format_alert(result: CanaryResult, dashboard_url: str) -> str:
     if extras:
         lines.append("<i>" + html.escape(" · ".join(extras)) + "</i>")
     return "\n".join(lines)
+
+
+# ─── The job ────────────────────────────────────────────────────────────────
+
+# The failure keys of the probe before, which `defer_flaky` compares with: the
+# one thing the job carries from one tick to the next. One set per process,
+# as when the job was a closure inside `bot.main.main()` (until 2026-11-27):
+# bot/main.py registers one job.
+canary_prev_failures: set[str] = set()
+
+
+async def canary_job(context) -> None:
+    """The `job_queue` job: probe the public dashboard from the bot, every 15
+    minutes (bot/main.py registers it).
+
+    Runs in a separate container, so it catches outages a self-check would
+    miss. Since step 07 its policy is the shared Gate — CanaryState, the
+    sixth and last private throttle, is gone: the compound bucket gives the
+    same "a new problem is never masked by an old one's cooldown" (a changed
+    failure set is a new bucket, which fires immediately), the Gate adds the
+    standing-condition decay CanaryState never had, and recovery is the
+    standard per-key "✅ Resolved" — which announces partial recoveries,
+    something the old all-or-nothing transition never could.
+    """
+    global canary_prev_failures
+    try:
+        result = await run_canary(DASHBOARD_URL)
+    except Exception as exc:
+        logger.error("Canary job crashed: %s", exc, exc_info=True)
+        return
+
+    from core.alerting import raise_alert, resolve_group
+
+    # The week of silence's watch (`watch:duckdb_switch`, OD-17 (a)) was
+    # written here on every probe that read the switch block, until step
+    # 14's S14-18 deleted the switch; the watch over reads answered from
+    # DuckDB (`watch:read_fallbacks`) until S14-16. Both rows stay in
+    # `app.alert_series` as history, and nothing writes them.
+
+    defer, canary_prev_failures = defer_flaky(
+        list(result.failure_keys), canary_prev_failures,
+    )
+    if result.failures and defer:
+        # A first-probe health blip: the 05:15 freeze window, a nginx
+        # reload, a GC pause. Confirmed by the next probe or forgotten.
+        logger.warning(
+            "Canary blip, confirming next tick: %s", result.failures,
+        )
+    elif result.failures:
+        logger.warning("Canary alerting: %s", result.failures)
+        keys = list(result.failure_keys or ["unkeyed"])
+        await raise_alert(
+            format_alert(result, DASHBOARD_URL),
+            conditions=keys,
+            bucket="canary:" + ",".join(sorted(keys)),
+            group="canary",
+        )
+    else:
+        logger.debug(
+            "Canary OK: cert_days=%s sync_age=%s dq_ages=%s",
+            result.cert_days_remaining, result.sync_seconds_since,
+            result.dq_ages,
+        )
+
+    # Every tick, not only the clean ones: with still_firing excluded,
+    # a problem that dropped out of the failing set announces its own
+    # recovery even while its siblings still burn. What this probe could
+    # not judge — the OD-07 keys when web did not answer — is kept: a
+    # probe that read nothing cannot say they cleared.
+    try:
+        await resolve_group(
+            "canary",
+            still_firing=[*result.failure_keys, *result.unjudged_keys],
+        )
+    except Exception as exc:
+        logger.warning("Canary resolve failed: %s", exc)
+
+    # Step 05: the escalator rides the same tick, judging the archive for
+    # standing unacknowledged conditions. Gated on what this very probe
+    # just measured — a dead web is already its own page, and every
+    # series goes stale together during one.
+    try:
+        from core.alert_escalator import escalate_due
+
+        await escalate_due(web_alive=(result.http_code == 200))
+    except Exception as exc:
+        logger.warning("Escalator failed on canary tick: %s", exc)

@@ -2,6 +2,343 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.404
+
+- test(rust-k2): a manager's -0 is Python's 0 on both sides now
+- feat(rust-k2): step 5a, the worker refuses no batch Python writes for a reason that passes
+
+
+## 3.0.403
+
+- feat(finance): keep the bank statement KeyCRM holds (revision 0046)
+
+
+## 3.0.402
+
+- docs: what the stock cost is the admin's only on «Обзор»
+- feat(inventory): «Обзор» draws what the answer carries
+- feat(inventory): «Обзор» hands what the stock cost to the admin role alone
+
+
+## 3.0.401
+
+- docs: «Сняты с закупки» on «Дозаказ» in CLAUDE.md
+- refactor(inventory): the store reads the stop marks in the restock batch
+- feat(inventory): «Дозаказ» reads the stop marks with the list
+- feat(inventory): the restock answer names a product's stop mark
+- feat(inventory): «Сняты с закупки» on «Дозаказ»
+
+
+## 3.0.400
+
+- feat(bot): the store report in the sales report's design
+
+
+## 3.0.399
+
+- feat(inventory): a product's mark carries the product's name
+- feat(inventory): the goods no longer bought — revision 0045 and /api/assortment/stops
+
+
+## 3.0.398
+
+- fix(inventory): the core's chip without «profit» in its name
+
+
+## 3.0.397
+
+- feat(inventory): the matrix answer is the contract «Дозаказ» reads
+- feat(inventory): the assortment matrices — the profit core and the traffic goods
+
+
+## 3.0.396
+
+- fix(inventory): a core product's months of its months in the catalogue
+
+
+## 3.0.395
+
+- feat(inventory): the matrix's months beside its figures
+- feat(inventory): «Дозаказ» reads the assortment matrix
+
+
+## 3.0.394
+
+- feat(inventory): «Дозаказ» on the page — two sections, the list, the help
+- feat(inventory): «Дозаказ» — what to restock, from the pace on days in stock
+
+
+## 3.0.393
+
+- feat(bot): a weekly report of the offline store
+- feat(rust): the trend's header filters are answered by the pilot
+
+
+## 3.0.392
+
+- feat(rust): К2 step 4 for chain 4, the buyers written live by the worker
+- fix(rust): the gender contract leaves Hangul syllables to the arithmetic
+- feat(rust): the gender classifier ported to the worker, held to core/gender.py
+
+
+## 3.0.391
+
+- feat(rust): K2 step 4 — the orders written live (chain 3)
+
+
+## 3.0.390
+
+- test(k2-live): compare the stock levels' NaN price by its text
+- feat(rust): K2 step 4 — the inventory chain written live (chain 1)
+
+
+## 3.0.389
+
+- feat(rust): K2 step 4 — the catalogue written live (chain 6)
+
+
+## 3.0.388
+
+- fix(rust): K2's live loop takes the worker's pool — #444 left the login one connection short
+
+
+## 3.0.387
+
+- fix(ads): a throttled answer's usage paces nothing after the retry
+- docs: the Meta ad spend import (revision 0041)
+- rust: the access contract names /api/marketing/ad-spend at 0041
+- feat(ads): the import in /api/health, and the canary's meta_ads_sync_failing
+- feat(ads): GET /api/marketing/ad-spend, the cost of a new customer
+- feat(ads): import Meta's daily ad spend, with the NBU's rates (revision 0041)
+
+
+## 3.0.386
+
+- test(k2-live): compare a refused batch's error without the row's now()
+- feat(rust): K2 step 4 — managers written live (chain 5)
+- feat(rust): K2 step 4 — the worker writes a switched landing live, expense types first
+
+
+## 3.0.385
+
+- fix(migrations): 0041's journal is created IF NOT EXISTS
+- feat(rust): K2's shadow in production — the journal, the replay, the nightly judge
+- feat(rust): K2 order expenses into the shadow, in the orders' transactions
+- fix(rust): K2 reads a float's text to the nearest double, as json.loads does
+- refactor(rust): one module for the Python answers K2's ports read
+- feat(rust): K2's buyers, written beside chain 4's buyers and their contacts
+
+
+## 3.0.384
+
+- feat(rust): the trend's header filters in Rust, behind a switch of their own
+
+
+## 3.0.383
+
+- fix(k1): judge() reads the copy the switch names; run_nightly decides on the shadow
+- feat(k1): the night judges the worker's live ClickHouse copy
+
+
+## 3.0.382
+
+- feat(nginx): read the host's other sites from their own folders
+- feat(rust): answer the revenue trend from Rust
+- feat(rust): K2's stock levels and the movements they imply
+- feat(rust): K2's order headers and lines, written beside chain 3's two tables
+
+
+## 3.0.381
+
+- Delete MeiliClient.get_stats, which nothing called and which could not work
+- feat(rust): K2's offers, the first half of the inventory chain
+- feat(rust): K2's products, written beside chain 6's products
+- feat(rust): K2's category tree, written beside chain 6's categories
+- feat(rust): K2's managers, written beside chain 5's two tables
+
+
+## 3.0.380
+
+- docs: neutral wording in the returning/new toggle's section
+- rust: the access contract names /api/revenue/customer-split
+- docs: /api/revenue/customer-split and the trend's returning/new toggle
+- feat(dashboard): the revenue chart's toggle «Постоянные и новые»
+- feat(dashboard): /api/revenue/customer-split, the trend's sold days split into returning and new
+
+
+## 3.0.379
+
+- feat(promotions): an SMS send creates its promotion, confirmed with one tap
+
+
+## 3.0.378
+
+- feat(sms): «Кроме тех, кто…» — exclusion rules in the campaign audience
+- docs(claude): what an nginx recreate costs in a deploy, as measured
+
+
+## 3.0.377
+
+- fix(deploy): nginx config edits land with the deploy, without a restart
+
+
+## 3.0.376
+
+- fix(sms): a send outlives the app's 30-second request timeout
+
+
+## 3.0.375
+
+- fix(sms): the follow-up's summary says buyers since are left out too
+- feat(sms): a follow-up leaves out whoever bought since the first message
+
+
+## 3.0.374
+
+- test: the write walk does not walk a function already on its call path
+- feat(rust): the trend in shadow, compared with Python every evening
+- test(rust): the worker's role guard knows К2's shadows are the harness's
+- docs: the test baseline after the rewrite's leftovers — 9 370 passed, 62 skipped
+- tests: leftovers, left-sql — drop SQL-text and constant-order checks covered by behaviour
+- tests: leftovers, left-sql — chain 4 orphans by rows, extractor SQL text dropped
+- tests: leftovers, left-sched — real scheduler, real store in place of fakes, AST and source counts
+- feat(rust): К2 step 1, chain 6a's expense-type dictionary ported and proven
+
+
+## 3.0.373
+
+- fix(admin): keep the background status refresh's task, and a cancelled one quiet
+- docs: the test baseline after batches 4 and 5 — 9 398 passed, 62 skipped
+- tests: batch 5, ci-bot-sched — the forecast gate, the bot's readers, the scheduler and the heavy lock tested by what they do
+- tests: batch 5, integration — the catalogue step's test opens its own pool
+- tests: batch 5, chains-reports — behavioural tests for the watermark wiring, GA4 country filter, platform labels, brand table, CSV filters and D9
+- tests: batch 5, captures-goals — captures, goal routes and the bot page checked through the app over Postgres
+- tests: batch 5, recon — the archive, the two Golds and the reconciliation by what they write
+- tests: batch 5, alerts-dq — the real Gate, transports and jobs over Postgres
+
+
+## 3.0.372
+
+- tests: batch 4, fe-sms — SMS tests check state and keys, not classes, sentences or storage keys
+- frontend: batch 4, fe-sms — export domainOf/ticksFor of the lift forest for tests
+- tests: batch 4, fe-admin — assert state not classes, real rollback, vitest for PeriodFilter and AdminPermissionsPage
+- tests: batch 4, fe-funnel — funnel states by i18n key, literal expectations, no storage-key or filter-count checks
+- docs: the test baseline after batch 3, and what the font test checks
+- tests: batch 3, integration — the archive's fake answers the heal's trace (#411)
+- tests: batch 3, ci-bot-scheduler — run the gates, the deploy and the bot, not their source
+- tests: batch 3, recon-chains — the holds, the pages and the columns by what the jobs do
+- tests: batch 3, goals-backups — the goal writer's transaction, the history's clock and sources, and the backup scripts by what they do
+- tests: batch 3, integration — a helper nobody uses, and a test that left rows behind
+- tests: batch 3, reports-captures — the picture, the report and the capture by what they produce
+- tests: batch 3, tabs-sms-traffic — the public reads, the routes and the rows, not the helpers behind them
+- tests: batch 3, canary-dq — assert the alert, the held page and the finding by what they say and do
+- tests: batch 3, orders-buyers — behaviour instead of source text, mocks and copies
+- tests: batch 3, alerts — what reached Telegram and the ledger, not the plumbing
+- tests: batch 3, access-api — assert the gate, the start and the cache by what they answer
+
+
+## 3.0.371
+
+- feat(rust): the worker stamps the archive's heal where the daily check reads it
+- compose: the worker's memory limit is 512m, its first run measured at 320 MB
+- deploy/rust: the worker role's password comes from the environment, as the pilot's does
+- feat(rust): K1's shadow judged at night, the worker's image, service and logins
+- test(rust): K1's harness skips Postgres and ClickHouse under separate reasons
+- test(rust): every scheduler job's lease key as K0's own lease_key computes it
+- feat(rust): K1 follows K0's contract for the switch and the lease
+- feat(rust): core K1, ch_sync in Rust, in the shadow
+
+
+## 3.0.370
+
+- fix(ch_history): the archive's heal leaves a durable trace
+
+
+## 3.0.369
+
+- refactor(canary): the job is bot.canary.canary_job, and its test runs it
+
+
+## 3.0.368
+
+- docs: comments name what holds their rule since batch 2
+- fix(forecast): the model's evaluation and tuning refuse a failed read
+- fix(sms): a delivery report's time is the Kyiv instant the gateway named
+- docs: the test baseline on main with #383, after batch 2
+- docs: the test baseline on main with #405, after batch 2
+- docs: the test baseline on main with #403–#408, after batch 2
+- tests: batch 2 on top of #403/#404 — the two new SMS routes in the matrix, batches by the client's size
+- docs: the test baseline after batch 2, and three references to tests it replaced
+- tests: batch 2 — docstrings name the tests that replaced the deleted walkers
+- tests: batch 2, expenses-routers — item 30: one behavioural sweep for the 503, the walks gone
+- tests: batch 2, derivation — items 1, 5: assert the journalled failure, not its wording
+- tests: batch 2, derivation — item 7: the /inventory status rebuild's rules over Postgres
+- tests: batch 2, traffic — item 67: the dry run's fallback held to the tab's SQL in Postgres
+- tests: batch 2, orders — item 12: the backdated order's status, written for real
+- tests: batch 2, derivation — item 6: a failed Silver rebuild keeps the previous rows, on a real server
+- tests: batch 2, orders — item 9: the row-values twin agrees with the rebuild
+- tests: batch 2, expenses-routers — item 29: the traffic report goes out from a working Postgres
+- tests: batch 2, traffic — item 66: a UTM parse fault is not the derivation's, over Postgres
+- tests: batch 2, derivation — items 4, 5: the restart floor and the run's tail over Postgres
+- tests: batch 2, orders — item 11: every KeyCRM status known, over Postgres
+- tests: batch 2, expenses-routers — item 28: the search index's cursor, run for real
+- tests: batch 2, traffic — items 63, 64, 65: the UTM doors over Postgres
+- tests: batch 2, orders — item 10: the circuit breaker, one test on the real one
+- tests: batch 2, derivation — item 3: /api/health's derivation block from a real meta.mirror_state row
+- tests: batch 2, orders — item 8: force_resync in place, through the admin's door
+- tests: batch 2, expenses-routers — item 26: momentum counts only sales, on Postgres
+- tests: batch 2, expenses-routers — item 25: the expenses history gate through the routes
+- tests: batch 2, derivation — items 1, 2: the warehouse levers and the status page over Postgres
+- tests: batch 2, traffic — item 62: the weekly traffic report counts the tab's retail, over Postgres
+- tests: batch 2, expenses-routers — item 24: the expenses list and its sum over Postgres
+- tests: batch 2, sms-send — items 55, 56: the test send and the opt-out over Postgres
+- tests: batch 2, sms-send — items 53, 54: the CSV freeze and the results over Postgres
+- tests: batch 2, sms-send — items 50, 51, 52: the audience preview over Postgres
+- tests: batch 2, access — item 35: mark the queue's Postgres tests one by one
+- tests: batch 2, buyers — item 21: the race test waits for the writer before cleanup on a failure
+- tests: batch 2, access — item 41: the boot sync's window, with KeyCRM faked at the transport
+- tests: batch 2, buyers — item 18: the full buyer sync against Postgres with KeyCRM faked at the transport
+- tests: batch 2, sms-send — item 49: one permission matrix over every SMS route
+- tests: batch 2, buyers — items 16, 17: the gender preview's read-only read and the --all write path on Postgres
+- tests: batch 2, sms-audience — item 27: a SKU on two offers, costed once in the SMS audience and results
+- tests: batch 2, access — items 39, 40: the permission PATCH and web's start, by what they write
+- tests: batch 2, sms-audience — item 60: the gender filter selects by the verdicts in Postgres
+- tests: batch 2, buyers — items 19, 20, 21: managers chain refusals, signal and race on Postgres
+- tests: batch 2, access — items 37, 38: concurrent refusals and the session's list, over Postgres
+- tests: batch 2, sms-send — item 59: the DLR time read back from Postgres as an instant
+- tests: batch 2, sms-audience — items 46-48: audience groups through the routes on Postgres
+- tests: batch 2, access — items 34, 35, 36: tab gates by answers, the access-request queue and the tab column over Postgres
+- tests: batch 2, sms-send — item 61: the DLR binding race, run on a Postgres pool
+- tests: batch 2, sms-audience — items 42-45: the audience routes on Postgres
+- tests: batch 2, buyers — items 13, 14, 15: the managers screen over Postgres, no-date classification, trigger-injected failure
+- tests: batch 2, sms-send — items 57, 58: gateway failures and claim hand-backs over Postgres
+- tests: batch 2, access — items 32, 33: admin user writes read back from Postgres; rate limits by what they do
+- tests: batch 2, buyers — items 22, 23: buyer NUMERIC bounds and verdict CHECKs against the migrated schema
+- tests: batch 2, access — item 31: /api/me writes and reads only the session's own row, over Postgres
+
+
+## 3.0.367
+
+- rust: the access contract names the live stock margin route (#406)
+- deploy/rust: the role's password comes from the environment, never argv
+- rust: the access contract names the two SMS send routes (#404)
+- rust: the pilot's watch is a line in the 09:00 digest, never a page
+- rust: step 2's guards — Vary, the watchdog, the drift sensor, its own role
+- nginx: a route switched to Rust keeps /api/'s expires -1
+- rust: the access contract at 0039_promotions
+- feat(rust): the trend answers the offline store (#387)
+- chore(rust): the access contract requires 0036_analytics_captures
+- feat(rust): the trend draws the stored forecast and the whole period's comparison
+- WIP: the trend alone in the harnesses; its frontend contract; access for 3.0.345
+- WIP: the Rust trend reads period=all_time and granularity=monthly
+- WIP: narrow Rust trend branch cut from main (not built, not verified)
+
+
+## 3.0.366
+
+- feat(scheduler): who executes each job, and a lease that keeps it to one process
+
+
 ## 3.0.365
 
 - fix(dashboard): every block follows the header's filters; one expense total

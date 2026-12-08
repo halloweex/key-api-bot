@@ -102,7 +102,60 @@ VERSION_TABLE = "alembic_version"
 # an image-only rollback below it needs `alembic downgrade 0038_order_discounts`
 # (or further) with the 0039 migrate image first; the downgrade moves the
 # stamp and keeps the tables, which an older image never names.
-REQUIRED_REVISION = "0039_promotions"
+#
+# 0040 lets `app.promotion_versions.source` hold 'sms_auto' (the owner's
+# agreement of 2026-11-30): the server records a promotion, unconfirmed, when
+# an SMS campaign is sent (`core/promo_from_sms.py`). An image-only rollback
+# below it needs `alembic downgrade 0039_promotions` with the 0040 migrate
+# image first, and that downgrade refuses while any version says 'sms_auto' —
+# what those rows become is a person's decision (the revision's docstring).
+#
+# 0041 adds К2's shadow (the Rust plan, revision 4): thirteen `*_rust` tables
+# beside the landing tables and the journal the Rust worker replays into them
+# (`meta.k2_journal`, `meta.k2_payloads`). No image before it names any of
+# them, so an image-only rollback below it needs only `alembic downgrade
+# 0040_promotion_source_sms_auto` with the 0041 migrate image, which drops
+# them.
+#
+# 0042 is К2 step 4: `meta.k2_journal.live` and `.claimed_at`, a batch Python
+# hands to the Rust worker to write live (`core/k2_executor.py`), and the
+# worker's grants on the live landing tables. An image before it journals no
+# live batch and never reads either column, so an image-only rollback below it
+# needs `alembic downgrade 0041_k2_shadow` with the 0042 migrate image, which
+# drops the columns and revokes the grants — after every `executor:k2:*`
+# switch is set back to `python`.
+#
+# 0043 is the ad spend imported from Meta (the owner's choice of 2026-12-02,
+# «Импорт из Meta»): `app.ad_accounts`, `app.ad_spend_daily` and
+# `bronze.nbu_rates`. The shape of 0036 to 0039: an image-only rollback below
+# it needs `alembic downgrade 0042_k2_live` (or further) with the 0043
+# migrate image first; the downgrade moves the stamp and keeps the tables,
+# which an older image never names.
+#
+# 0044 is К2 step 4 for chain 6, the catalogue written live by the Rust
+# worker: two SECURITY DEFINER functions that keep the chain's record of its
+# write instants (`meta.k2_catalogue_record_open`/`_close`, Python's own
+# statements, callable by the worker alone) and the worker's grants on the
+# catalogue's history, `app.catalogue_versions`. No Python statement calls
+# the functions, so an image-only rollback below it needs `alembic downgrade
+# 0043_ad_spend` with the 0044 migrate image, which drops them and revokes
+# the grants — after `executor:k2:categories` and `executor:k2:products` are
+# set back to `python`.
+#
+# 0045 is the goods the shop no longer buys (the owner's choice of
+# 2026-12-07, «Кнопкой на странице»): `app.purchase_stops`, written by
+# `core/purchase_stops.py`, its first rows the owner's decisions of that day.
+# The shape of 0043: an image-only rollback below it needs `alembic downgrade
+# 0044_k2_catalogue_live` with the 0045 migrate image first; the downgrade
+# moves the stamp and keeps the table, which an older image never names.
+#
+# 0046 is the bank statement KeyCRM holds (the owner's yes of 2026-12-08):
+# `bronze.bank_transactions`, written by the hourly `bank_statement_sync`
+# (`core/bank_statement.py`). The shape of 0045: an image-only rollback below
+# it needs `alembic downgrade 0045_purchase_stops` with the 0046 migrate image
+# first; the downgrade moves the stamp and keeps the table, which an older
+# image never names.
+REQUIRED_REVISION = "0046_bank_transactions"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

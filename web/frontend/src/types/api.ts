@@ -150,6 +150,33 @@ export interface RevenueTrendResponse {
   forecast?: RevenueForecast
 }
 
+/** One sold day — or month, by month — of `/api/revenue/customer-split`.
+ *  `returning + new` is the trend's revenue there. */
+export interface RevenueCustomerSplitPoint {
+  /** The ISO date, or the trend's `MM.YYYY` label by month. */
+  date: string
+  returning: number
+  new: number
+}
+
+/** The trend's bars split into returning and new customers' money: the
+ *  chart's toggle «Постоянные и новые». Only the days that sold. */
+export interface RevenueCustomerSplitResponse {
+  granularity: 'daily' | 'monthly'
+  start_date: string
+  end_date: string
+  points: RevenueCustomerSplitPoint[]
+  returning_total: number
+  new_total: number
+  /** Returning's part of the period's money, 0..1; null when nothing sold. */
+  returning_share: number | null
+  /** The same over the same dates a year earlier; null for the whole history
+   *  or a year ago that sold nothing. */
+  previous_returning_share: number | null
+  previous_period: { start: string; end: string } | null
+  measure: RevenueMeasure
+}
+
 export interface SalesBySourceResponse {
   labels: string[]
   revenue: number[]
@@ -544,6 +571,10 @@ export type VelocityTier = 'hot' | 'healthy' | 'warm' | 'cold' | 'frozen'
 export type AbcClass = 'A' | 'B' | 'C'
 export type DeadStockDecision = 'HOLD' | 'PROMO' | 'LIQUIDATE'
 
+// What the stock cost is the admin role's only (`core/stock_cost.py`, the
+// owner's decision of 2026-12-08): every figure computed from the purchase
+// price is null for anybody else, and the lists come ranked by the excess at
+// sale price (`excessSaleValue`) instead of at cost.
 export interface InventoryAnalysisItem {
   // Identity
   offerId: number
@@ -557,11 +588,13 @@ export interface InventoryAnalysisItem {
   units: number
   price: number
   purchasedPrice: number | null
-  effectiveUnitCost: number
-  costQuality: 'actual' | 'fallback'
+  effectiveUnitCost: number | null
+  costQuality: 'actual' | 'fallback' | null
   saleValue: number
-  costBasis: number
-  excessCapitalCost: number
+  costBasis: number | null
+  excessCapitalCost: number | null
+  /** The stock above 60 days of supply at its price: anybody's ranking. */
+  excessSaleValue: number
   // Aging
   daysSinceSale: number | null
   daysInStock: number | null
@@ -574,11 +607,11 @@ export interface InventoryAnalysisItem {
   avgDailySales30d: number
   avgDailySales90d: number
   velocityRatio30to90: number | null
-  // Profitability
-  annualGrossProfit: number
+  // Profitability (the admin's only)
+  annualGrossProfit: number | null
   gmroi: number | null
-  npvHold: number
-  npvLiquidate: number
+  npvHold: number | null
+  npvLiquidate: number | null
   decision: DeadStockDecision
   // Back-compat aliases (legacy code uses these)
   id?: number
@@ -591,7 +624,7 @@ export interface InventoryAnalysisItem {
 export interface QuadrantCell {
   skuCount: number
   units: number
-  costBasis: number
+  costBasis: number | null
   saleValue: number
   revenue90d: number
 }
@@ -638,11 +671,11 @@ export interface BrandRotationItem {
   frozenSkus: number
   frozenShare: number
   units: number
-  costBasis: number
+  costBasis: number | null
   saleValue: number
   revenue90d: number
   qtySold90d: number
-  annualGrossProfit: number
+  annualGrossProfit: number | null
   rotationDays: number | null
   gmroi: number | null
   health: 'great' | 'ok' | 'warning' | 'poor' | 'critical'
@@ -650,10 +683,10 @@ export interface BrandRotationItem {
 
 export interface LiquidationSummary {
   skuCount: number
-  costBasis: number
+  costBasis: number | null
   saleValue: number
   recoveryAtDiscount: number
-  carryingCostSavedPerYear: number
+  carryingCostSavedPerYear: number | null
   discount: number
 }
 
@@ -674,9 +707,9 @@ export interface InventoryAnalysisResponse {
   categoryThresholds: CategoryVelocity[]
   items: InventoryAnalysisItem[]
   quadrantMatrix: QuadrantMatrix
-  concentration: Concentration
-  costQuality: CostQuality
-  gmroiDistribution: GmroiDistribution
+  concentration: Concentration | null
+  costQuality: CostQuality | null
+  gmroiDistribution: GmroiDistribution | null
   liquidationSummary: LiquidationSummary
   params: {
     carryingRate: number
@@ -715,6 +748,120 @@ export interface RestockAlert {
   unitsLeft: number
   daysSinceSale: number | null
   alertLevel: 'OUT_OF_STOCK' | 'CRITICAL' | 'LOW'
+}
+
+// ─── «Дозаказ» (GET /api/stocks/restock, core/restock.py) ───────────────────
+
+export type RestockStatus = 'out' | 'urgent' | 'soon' | 'long_out' | 'ok'
+
+export interface RestockItem {
+  id: number
+  name: string | null
+  brand: string | null
+  price: number | null
+  /** Quantity less reserve, summed over the product's offers. */
+  available: number
+  status: RestockStatus
+  /** Days the stock lasts at the pace; 0 with nothing available, null with no pace. */
+  coverDays: number | null
+  orderQty: number | null
+  /** Everything that leaves the shelf a month: sales, gifts, internal shipments. */
+  unitsMonth: number | null
+  revMonth: number | null
+  /** Null for anybody but an admin, and with no purchase price. */
+  gpMonth: number | null
+  noCost: boolean | null
+  wholesaleShare: number | null
+  monthsSold12: number
+  lastPaid: string | null
+  lastIn: string | null
+  /** Ordinary days of the last 90 with nothing to sell; null when the records do not tell. */
+  outDays90: number | null
+  /** The days the pace was read over: 90, or 180 for a short stretch on the shelf. */
+  paceWindow: number
+  seasonal: boolean
+  /** Long gone, and a steady earner while it sold: listed among all goods. */
+  longOutShown: boolean
+  /** Marked «больше не закупаем»: the mark, which covers this product alone
+   *  or its whole brand; null while it is purchased. A stopped product has no
+   *  order. Absent from an answer the server gave before marks existed. */
+  stop?: RestockStop | null
+}
+
+/** A product taken off purchasing, as the restock answer names it. */
+export interface RestockStop {
+  /** The mark's id: `DELETE /api/assortment/stops/{id}` purchases again. */
+  id: number
+  /** The brand when the mark covers the whole brand; null for the product alone. */
+  brand: string | null
+  /** The Kyiv day it was marked, YYYY-MM-DD. */
+  since: string
+}
+
+/** What `POST /api/assortment/stops` takes: one product or a whole brand. */
+export type PurchaseStopIn = { productId: number } | { brand: string }
+
+/** One mark of `/api/assortment/stops`: exactly one of `productId`, `brand`.
+ *  Who made it is not said, only whether it was the reader. */
+export interface PurchaseStop {
+  id: number
+  productId: number | null
+  /** The product's name for a product's mark; null for a brand's. */
+  name: string | null
+  brand: string | null
+  note: string | null
+  stoppedAt: string
+  stoppedByMe: boolean
+}
+
+export interface RestockRules {
+  window: number
+  longWindow: number
+  minRateDays: number
+  safetyDays: number
+  reviewDays: number
+  targetCoverDays: number
+  longOutDays: number
+  longOutMinMonths: number
+  longOutMinGpMonth: number
+}
+
+export interface RestockResponse {
+  asOf: string
+  leadTime: number
+  showsProfit: boolean
+  rules: RestockRules
+  items: RestockItem[]
+}
+
+/** One product of the assortment matrix (`GET /api/assortment/matrix`): the
+ *  rule's own figures over its last `monthsOf` months, retail only. A figure
+ *  the product's roles do not give is null. */
+export interface AssortmentMatrixMember {
+  productId: number
+  roles: Array<'profit_core' | 'traffic'>
+  /** Retail profit a month; the admin role only, null for anybody else. */
+  retailGpMonth: number | null
+  /** Months with retail sales (the profit core's rule). */
+  coreMonths: number | null
+  /** The window's months it was in the catalogue: what the core rule judges
+   *  `coreMonths` against, so a product added in September sells 3 of 3. */
+  coreMonthsOf: number | null
+  /** New customers whose first order held it (the traffic rule). */
+  newCustomers: number | null
+  /** Their share of all the shop's new customers, 0..1. */
+  newShare: number | null
+  /** Months it brought new customers (the traffic rule). */
+  newMonths: number | null
+}
+
+export interface AssortmentMatrixResponse {
+  asOf: string
+  /** The rule's whole months, `to` inclusive. */
+  window: { from: string; to: string }
+  monthsOf: number
+  sizes: { profit_core?: number; traffic?: number }
+  members: AssortmentMatrixMember[]
 }
 
 // ─── Inventory Turnover Types ────────────────────────────────────────────────
@@ -765,7 +912,7 @@ export interface InventoryTurnoverResponse {
   }
   currentStock: {
     valueSale: number
-    valueCost: number
+    valueCost: number | null
     units: number
     activeSkus: number
   }
@@ -1754,6 +1901,57 @@ export interface SmsTierRules {
 }
 
 /**
+ * One exclusion rule as the server reads it: an entry of the `exclude` query
+ * parameter, a JSON array of at most three. A phone number that matches ANY
+ * rule gets no SMS — it is in neither the target arm nor the control.
+ *
+ * `bought` counts a purchase on any sales type and any active source, never a
+ * return or a cancellation; its period and its content are asked of ONE order
+ * line, as a group's "bought" is. `sms` is a message the gateway took for a
+ * target member of a sent campaign, in the last `days` days or in `campaign`.
+ * Snake case, because this is the server's shape and nothing else.
+ */
+export type SmsExcludeRule =
+  | {
+      kind: 'bought'
+      /** `today − order_date <= N` in Kyiv; never beside the dates. */
+      period_days?: number
+      /** Inclusive; either end may be left out, not both. */
+      period_from?: string
+      period_to?: string
+      brands?: string[]
+      category_ids?: number[]
+      promocode?: string
+      source_ids?: number[]
+    }
+  | { kind: 'sms'; days: number }
+  | { kind: 'sms'; campaign: string }
+
+/** A rule as the server validated it, with the dates it resolved to — what a
+ *  frozen campaign states it used. */
+export type SmsExcludeRuleResolved = SmsExcludeRule & {
+  /** `bought`: the period as dates (null for an open end); `sms` of the last
+   *  N days: the first day it reaches; `sms` of a campaign: when it went out. */
+  resolved?: {
+    from?: string | null; to?: string | null; since?: string | null; sentAt?: string | null
+  }
+}
+
+/** What one exclusion rule does to the audience, counted in phone numbers. */
+export interface SmsExclusionShare {
+  /** The rule, 1-based, in the order the rules were sent. */
+  rule: number
+  /** Numbers in the whole base that match it. */
+  matched: number
+  /** Numbers of this audience (after one SMS per phone) it removes. */
+  removed: number
+  /** Of those, how many were in the target arm: SMS that will not be sent. */
+  removedTarget: number
+  /** Removed by this rule and by no other. */
+  onlyHere: number
+}
+
+/**
  * The whole audience definition: how it is split, ranked, and narrowed.
  *
  * `groups` is who it is for — one or more groups, ORed. Everything else is
@@ -1768,6 +1966,9 @@ export interface SmsAudienceCriteria {
   tierRules: SmsTierRules
   /** 1..MAX_AUDIENCE_GROUPS. The first is what the audience was before groups. */
   groups: SmsAudienceGroup[]
+  /** Who is taken out of the union, by phone number. Absent is nobody, and
+   *  then the query string is exactly the one sent before exclusions. */
+  exclude?: SmsExcludeRule[]
 }
 
 /** A saved audience. Built-ins ship with the page and cannot be edited. */
@@ -1810,10 +2011,15 @@ export type SmsFunnelStage =
   // opt-out, nobody asked; the operator keeps refusing the number.
   | 'reachable'
   | 'uniquePhone'
+  // The numbers left once the exclusions took theirs out — only when the
+  // audience has exclusions, right after `uniquePhone`.
+  | 'notExcluded'
   // A follow-up's roster: the first campaign's target arm, and those of them
-  // the gateway accepted. Its last stage is `reachable`, as above.
+  // the gateway accepted; then `subscribed` and `reachable`, as above, and
+  // last whoever has not bought since the first campaign went out.
   | 'rootTarget'
   | 'accepted'
+  | 'notBought'
 
 export interface SmsFunnelStep {
   stage: SmsFunnelStage
@@ -1838,10 +2044,17 @@ export interface SmsSegmentsResponse {
     filters?: Record<string, unknown>
     /** Every group, in the store's field names. Absent before groups shipped. */
     groups?: Array<{ maxRecencyDays: number; filters: Record<string, unknown> }>
+    /** The exclusions as the server validated them, each with the dates it
+     *  resolved to. Only when the audience has exclusions. */
+    exclude?: SmsExcludeRuleResolved[]
   }
   grouping?: SmsGrouping
   /** Each group's share of the audience. Absent on a follow-up's roster. */
   groups?: SmsAudienceGroupShare[]
+  /** What each exclusion rule removes, one per rule sent, in order. Only when
+   *  the audience has exclusions; `totals`, `segments` and each group's
+   *  `recipients` are then counted after them. */
+  exclusions?: SmsExclusionShare[]
   /** Set when this is a follow-up's roster — the campaign it follows. Its
    *  `criteria` then carry no thresholds: the people are that campaign's. */
   followUpOf?: string | null
@@ -2045,7 +2258,9 @@ export type PromotionScope = 'store' | 'brands' | 'categories'
 export type PromotionChannel = 'sms' | 'instagram' | 'telegram' | 'site'
 export type PromotionStatus = 'planned' | 'cancelled'
 /** How a version was entered: the form, or the form prefilled from an SMS campaign. */
-export type PromotionSource = 'form' | 'form_from_sms'
+/** `sms_auto`: made by the server when a campaign was sent; unconfirmed. A request may carry only the first two. */
+export type PromotionSource = 'form' | 'form_from_sms' | 'sms_auto'
+export type PromotionInSource = Exclude<PromotionSource, 'sms_auto'>
 
 /** What a person enters about a promotion. */
 export interface PromotionFields {
@@ -2114,7 +2329,7 @@ export interface PromotionIn {
   channels?: PromotionChannel[]
   sms_campaign?: string | null
   note?: string | null
-  source?: PromotionSource
+  source?: PromotionInSource
 }
 
 // ─── Telegram bot activity ───────────────────────────────────────────────────

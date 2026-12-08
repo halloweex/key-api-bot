@@ -3,6 +3,7 @@ import { ChartContainer } from './ChartContainer'
 import { InfoPopover } from './InfoPopover'
 import { useBrandRotation } from '../hooks'
 import { formatCurrency, formatNumber } from '../utils/formatters'
+import { listShowsCost } from '../utils/stockCost'
 import type { BrandRotationItem } from '../types/api'
 
 interface BrandRotationCardProps {
@@ -19,6 +20,9 @@ const HEALTH_STYLE: Record<BrandRotationItem['health'], { row: string; chip: str
 
 function BrandRotationCardComponent({ onBrandClick }: BrandRotationCardProps) {
   const { data, isLoading, error } = useBrandRotation()
+  // GMROI is the admin's only: anybody else's answer carries no cost, and
+  // comes ranked by the stock at sale price (`utils/stockCost`).
+  const showsCost = data ? listShowsCost(data) : false
 
   return (
     <ChartContainer
@@ -33,10 +37,12 @@ function BrandRotationCardComponent({ onBrandClick }: BrandRotationCardProps) {
             <p>
               <strong className="text-blue-300">Retail ₴</strong> — стоимость склада бренда по розничным ценам.
             </p>
-            <p>
-              <strong className="text-emerald-400">GMROI</strong> = annualized gross profit / capital invested.
-              Бенчмарк для cosmetics: 200–400%. Ниже 100% = убыточный бренд.
-            </p>
+            {showsCost && (
+              <p>
+                <strong className="text-emerald-400">GMROI</strong> = annualized gross profit / capital invested.
+                Бенчмарк для cosmetics: 200–400%. Ниже 100% = убыточный бренд.
+              </p>
+            )}
             <p>
               <strong className="text-red-400">Frozen %</strong> — доля SKU бренда с DOS &gt; 180 дней.
             </p>
@@ -57,7 +63,7 @@ function BrandRotationCardComponent({ onBrandClick }: BrandRotationCardProps) {
                 <th className="text-right py-2 px-1 font-medium">Frozen</th>
                 <th className="text-right py-2 px-1 font-medium" title="Стоимость склада бренда по розничным ценам">Retail ₴</th>
                 <th className="text-right py-2 px-1 font-medium">90d revenue</th>
-                <th className="text-right py-2 px-1 font-medium">GMROI</th>
+                {showsCost && <th className="text-right py-2 px-1 font-medium">GMROI</th>}
                 <th className="text-right py-2 px-1 font-medium">Rotation</th>
               </tr>
             </thead>
@@ -98,9 +104,11 @@ function BrandRotationCardComponent({ onBrandClick }: BrandRotationCardProps) {
                       {formatCurrency(b.revenue90d)}
                       <div className="text-[10px] text-slate-400">{formatNumber(b.qtySold90d)} units</div>
                     </td>
-                    <td className={`py-1.5 px-1 text-right font-medium tabular-nums ${gmroiColor}`}>
-                      {gmroiPct != null ? `${gmroiPct}%` : '—'}
-                    </td>
+                    {showsCost && (
+                      <td className={`py-1.5 px-1 text-right font-medium tabular-nums ${gmroiColor}`}>
+                        {gmroiPct != null ? `${gmroiPct}%` : '—'}
+                      </td>
+                    )}
                     <td className="py-1.5 px-1 text-right">
                       <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium tabular-nums ${style.chip}`}>
                         {b.rotationDays != null ? `${b.rotationDays}d` : '—'}

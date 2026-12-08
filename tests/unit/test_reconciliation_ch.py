@@ -15,6 +15,12 @@ import pytest
 
 from core.data_quality import DiscrepancyClass, classify_order_discrepancies
 from core.reconciliation_io import CH_HEADER_FIELDS
+from tests.helpers.recon_clickhouse import (
+    fresh_clickhouse_copies,
+    kept_mirror_state,
+    needs_clickhouse,
+)
+from tests.integration.pg_tab_seed import DSN, derive, needs_postgres, seed, tab_in_postgres
 
 
 def _facts(status=12, source=1, manager=4, buyer=7, total=100.0,
@@ -23,14 +29,62 @@ def _facts(status=12, source=1, manager=4, buyer=7, total=100.0,
             "buyer_id": buyer, "grand_total": total, "order_date": d}
 
 
-class TestHeaderComparison:
-    def test_the_fields_are_the_header_slice_and_nothing_line_level(self):
-        assert "n_lines" not in CH_HEADER_FIELDS
-        assert "qty" not in CH_HEADER_FIELDS
-        assert "line_amount" not in CH_HEADER_FIELDS
-        assert "grand_total" in CH_HEADER_FIELDS
-        assert "status_id" in CH_HEADER_FIELDS
+# One KeyCRM order with a line, as the snapshot fetches it.
+ORDER = {"id": 1, "source_id": 1, "status_id": 12,
+         "ordered_at": "2026-08-01T09:00:00+00:00",
+         "updated_at": "2026-08-01T09:00:00+00:00", "grand_total": "100.00",
+         "manager": {"id": 4}, "buyer": {"id": 7},
+         "products": [{"name": "Товар", "quantity": 2, "price_sold": "50.00",
+                       "offer": {"product_id": 701}}]}
 
+
+class TestTheCopyHasNoLines:
+    """ClickHouse's silver is order-grain, while the KeyCRM snapshot's facts
+    carry the lines too (`n_lines`, `qty`, `line_amount`): set against them,
+    every order the copy holds would read as differing. Driven through the
+    arm, with the snapshot built by its own parse and ClickHouse's answer
+    read by the arm's own extractor. Mutation: compare every field the
+    snapshot carries."""
+
+    async def _compare(self, monkeypatch, copy_total: str):
+        from core.reconciliation_io import _process_batch
+        from core.scheduler import BackgroundScheduler
+
+        monkeypatch.setenv("KS_CH_URL", "http://ch:8123")
+        monkeypatch.setenv("KS_PG_DSN", "postgresql://x@y/z")
+        kc, inflight = {}, set()
+        _process_batch([ORDER], kc, datetime(2026, 8, 4, tzinfo=timezone.utc),
+                       date(2026, 8, 1), date(2026, 8, 29), inflight)
+        assert kc[1]["n_lines"] == 1          # the snapshot does carry the lines
+        fresh = datetime.now(timezone.utc) - timedelta(minutes=20)
+        copy = f"1\t12\t1\t4\t7\t{copy_total}\t2026-08-01\n"
+        with patch("core.pg.get_pool", new=AsyncMock(return_value=object())), \
+             patch("core.mirror_reconciliation.fetch_watermarks",
+                   new=AsyncMock(return_value={
+                       "clickhouse.silver_orders": {"last_ok_at": fresh}})), \
+             patch("core.reconciliation_io.pg_ids_updated_since",
+                   new=AsyncMock(return_value=set())), \
+             patch("core.ch_common.execute", new=AsyncMock(return_value=copy)):
+            return await BackgroundScheduler()._reconcile_clickhouse(
+                kc, window_start=date(2026, 8, 1), window_end=date(2026, 8, 29),
+                as_of=datetime.now(timezone.utc) - timedelta(hours=2),
+                inflight_ids=inflight)
+
+    @pytest.mark.asyncio
+    async def test_the_lines_the_copy_does_not_hold_are_not_compared(self, monkeypatch):
+        result = await self._compare(monkeypatch, "100")
+        assert result["error"] is None
+        assert result["discrepancies"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_hryvnia_on_the_header_is_a_finding(self, monkeypatch):
+        result = await self._compare(monkeypatch, "99")
+        [d] = result["discrepancies"]
+        assert (d.diff_class, d.field, d.order_ids) == (
+            DiscrepancyClass.VALUE_MISMATCH, "grand_total", (1,))
+
+
+class TestHeaderComparison:
     def test_identical_sides_are_clean(self):
         ch = {1: _facts(), 2: _facts(total=50)}
         kc = {1: _facts(), 2: _facts(total=50)}
@@ -153,15 +207,54 @@ class TestTheArmGates:
         assert "ConnectionError" in result["error"]
 
 
-class TestExtractorShape:
-    def test_the_sql_carries_window_sources_and_exclusions(self):
-        """Pin the three clauses a rewrite must not drop."""
-        import inspect
+# ─── The extractor against the copy itself ──────────────────────────────────
 
-        from core import reconciliation_io
+UTC = timezone.utc
+EXCLUDED = 17
 
-        src = inspect.getsource(reconciliation_io.clickhouse_orders_in_window)
-        assert "BETWEEN" in src
-        assert "source_id IN" in src
-        assert "NOT IN" in src
-        assert "FROM silver.orders" in src
+
+async def _window_edges(conn, pool):
+    """Bronze in Postgres, Silver derived from it: what the hourly ship sends."""
+    await seed(conn, orders=[
+        # (id, source_id, status_id, grand_total, ordered_at, buyer, manager, promocode)
+        (11, 1, 12, 100.00, datetime(2026, 6, 10, 9, tzinfo=UTC), 900, 4, None),
+        # Opencart: synced and reconciled, though never revenue.
+        (12, 3, 12, 40.00, datetime(2026, 6, 11, 9, tzinfo=UTC), 901, None, None),
+        # A source this system does not sync.
+        (13, 6, 12, 70.00, datetime(2026, 6, 12, 9, tzinfo=UTC), 902, None, None),
+        (14, 1, 12, 20.00, datetime(2026, 5, 20, 9, tzinfo=UTC), 903, None, None),
+        # 1 July in Kyiv, 30 June in UTC — and the other way round.
+        (15, 1, 12, 30.00, datetime(2026, 6, 30, 22, 30, tzinfo=UTC), 904, None, None),
+        (16, 1, 12, 60.00, datetime(2026, 5, 31, 21, 30, tzinfo=UTC), 905, None, None),
+        (EXCLUDED, 1, 12, 90.00, datetime(2026, 6, 15, 9, tzinfo=UTC), 906, None, None),
+    ])
+    await derive(pool)
+
+
+@needs_postgres
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_copy_answers_its_window_its_sources_and_its_exclusions(monkeypatch):
+    """Silver shipped by the real hourly tick, then June asked of the copy
+    with one id excluded: the orders of June by the Kyiv date, on a source
+    this system syncs, less the exclusion — each with its header facts.
+    Mutation: drop the window, the source filter or the exclusion."""
+    from core import ch_silver
+    from core.reconciliation_io import clickhouse_orders_in_window
+
+    async with kept_mirror_state(ch_silver.SILVER_STATE, ch_silver.GOLD_STATE), \
+            tab_in_postgres(DSN, monkeypatch, _window_edges):
+        await fresh_clickhouse_copies()
+        assert "error" not in await ch_silver.ch_silver_sync()
+        got = await clickhouse_orders_in_window(
+            date(2026, 6, 1), date(2026, 6, 30), exclude_ids={EXCLUDED})
+
+    def facts(source, manager, buyer, total, day):
+        return {"status_id": 12, "source_id": source, "manager_id": manager,
+                "buyer_id": buyer, "grand_total": total, "order_date": day}
+
+    assert got == {
+        11: facts(1, 4, 900, 100.0, date(2026, 6, 10)),
+        12: facts(3, None, 901, 40.0, date(2026, 6, 11)),
+        16: facts(1, None, 905, 60.0, date(2026, 6, 1)),
+    }

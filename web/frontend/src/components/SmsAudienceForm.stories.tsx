@@ -7,7 +7,8 @@ import {
   emptyDefinition, type AudienceDefinition, type ConditionGroup,
 } from '../utils/smsConditions'
 import type {
-  Brand, Category, SmsAudienceGroupShare, SmsAudiencePreset, SmsCampaignSummary, SmsSegment,
+  Brand, Category, SmsAudienceGroupShare, SmsAudiencePreset, SmsCampaignSummary,
+  SmsExclusionShare, SmsSegment,
 } from '../types/api'
 
 /**
@@ -18,7 +19,9 @@ import type {
  *    of which fills the groups with ordinary, editable conditions;
  * 2. the groups — each one sentences joined by «and», the groups joined by
  *    OR: a customer is in the audience if they match any group;
- * 3. what is common to the whole campaign: the value level, as a filter over
+ * 3. «Кроме тех, кто…» — who is taken out of the union, by phone number
+ *    (see `SMS/SmsExclusions` for every state of that block);
+ * 4. what is common to the whole campaign: the value level, as a filter over
  *    the union.
  *
  * It replaced a form that showed about fifteen inputs per group whether or
@@ -114,12 +117,15 @@ function client() {
  * number of groups, so adding or removing a group hides them, as on the page.
  */
 function Live({
-  initial, shares, segments, library,
+  initial, shares, segments, library, exclusionShares, reach, sentCampaigns,
 }: {
   initial: AudienceDefinition
   shares?: SmsAudienceGroupShare[]
   segments?: SmsSegment[]
   library?: ReactNode
+  exclusionShares?: SmsExclusionShare[]
+  reach?: { before: number; after: number }
+  sentCampaigns?: SmsCampaignSummary[]
 }) {
   const [qc] = useState(client)
   const [audience, setAudience] = useState(initial)
@@ -131,6 +137,9 @@ function Live({
         shares={shares}
         segments={segments}
         library={library}
+        exclusionShares={exclusionShares}
+        reach={reach}
+        sentCampaigns={sentCampaigns}
       />
     </QueryClientProvider>
   )
@@ -323,4 +332,29 @@ export const WithLibrary: Story = {
 export const OnAPhone: Story = {
   globals: { viewport: { value: 'mobile2', isRotated: false } },
   render: () => <Live initial={OWNER} shares={OWNER_SHARES} />,
+}
+
+/**
+ * The owner's audience less whoever bought since the last campaign went out
+ * (14 October here): the rule under the groups, what it removes from these
+ * 4 101 numbers, and the quick picks. The template chips say their counts are
+ * before the exclusions. The picks' own counts are previews this story does
+ * not answer; see `SMS/SmsCampaignWizard` → «With exclusions» for them live.
+ */
+export const WithExclusions: Story = {
+  render: () => (
+    <Live
+      initial={{
+        ...OWNER,
+        exclusions: [{
+          id: 'x1', kind: 'bought', period: { kind: 'range', from: '2026-10-14', to: '' },
+          brands: [], categoryIds: [], promocode: '', sourceIds: [],
+        }],
+      }}
+      shares={OWNER_SHARES}
+      exclusionShares={[{ rule: 1, matched: 260, removed: 214, removedTarget: 193, onlyHere: 214 }]}
+      reach={{ before: 4_101, after: 3_887 }}
+      sentCampaigns={PAST}
+    />
+  ),
 }

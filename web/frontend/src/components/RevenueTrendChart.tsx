@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ComposedChart,
@@ -12,26 +12,79 @@ import {
   Legend,
   LabelList,
   Cell,
+  Rectangle,
 } from 'recharts'
 import { ChartContainer } from './ChartContainer'
 import { CHART_THEME, GRID_PROPS, X_AXIS_PROPS, Y_AXIS_PROPS } from './chartConfig'
-import { useMonthForecastOutlook, usePermission, useRevenueTrend } from '../hooks'
+import { useMonthForecastOutlook, usePermission, useRevenueCustomerSplit, useRevenueTrend } from '../hooks'
 import { useFilterStore } from '../store/filterStore'
 import { getComparisonLabel, getPeriodLabels } from './revenueTrendHelpers'
-import { PREV_MONTH_BAR_COLOR, type CompareType } from './revenueTrendTypes'
+import { PREV_MONTH_BAR_COLOR, type ChartDataPoint, type CompareType } from './revenueTrendTypes'
 import { useChartData } from './useRevenueTrendChartData'
+import { hasUnsplitDays, withCustomerSplit } from './revenueTrendSplit'
 import { RevenueTrendTooltip } from './RevenueTrendTooltip'
 import { RevenueTrendLegend } from './RevenueTrendLegend'
 import { RevenueTrendGradients } from './RevenueTrendGradients'
 import { RevenueTrendActions } from './RevenueTrendActions'
 import { RevenueTrendInfo } from './RevenueTrendInfo'
 import { hasComparison as periodCompares } from '../utils/periodDates'
+import { CUSTOMER_SPLIT_COLORS } from '../utils/colors'
+import { getStoredTrendCustomerSplit, setStoredTrendCustomerSplit } from '../utils/localStorage'
+
+// A split bar's two parts, returning under new, stand apart by this much of
+// the card's own colour (the owner's variant A).
+const SPLIT_GAP = 1.5
+const TOP_RADIUS: [number, number, number, number] = [4, 4, 0, 0]
+
+/** One part of a split bar, drawn by the Bar it belongs to: the top part of
+ *  the day's sold bar takes the rounded corners, and new leaves the gap
+ *  under itself where returning sits beneath it. */
+function splitSegment(part: 'returning' | 'new') {
+  return function SplitSegment(props: unknown) {
+    const { x, y, width, height, fill, payload } = props as {
+      x: number; y: number; width: number; height: number; fill: string; payload: ChartDataPoint
+    }
+    const newAbove = part === 'returning' && (payload.newRevenue ?? 0) > 0
+    const returningBelow = part === 'new' && (payload.returningRevenue ?? 0) > 0
+    return (
+      <Rectangle
+        x={x}
+        y={y}
+        width={width}
+        height={returningBelow ? Math.max(0, height - SPLIT_GAP) : height}
+        fill={fill}
+        radius={newAbove ? 0 : TOP_RADIUS}
+      />
+    )
+  }
+}
+
+const RETURNING_SEGMENT = splitSegment('returning')
+const NEW_SEGMENT = splitSegment('new')
 
 export const RevenueTrendChart = memo(function RevenueTrendChart() {
   const { t } = useTranslation()
   const [compareType, setCompareType] = useState<CompareType>('year_ago')
-  const { data, isLoading, error, refetch } = useRevenueTrend(compareType)
+  const { data, isLoading, error, refetch, dataUpdatedAt: trendUpdatedAt } = useRevenueTrend(compareType)
   const { period } = useFilterStore()
+
+  // «Постоянные и новые»: off unless this viewer turned it on, and asked for
+  // only while it is on. The bars stay whole until the split has answered
+  // for the same filters, so loading and a failure show the chart as it is.
+  const [customerSplit, setCustomerSplit] = useState(getStoredTrendCustomerSplit)
+  const toggleCustomerSplit = useCallback(() => {
+    const next = !customerSplit
+    setCustomerSplit(next)
+    setStoredTrendCustomerSplit(next)
+  }, [customerSplit])
+  const {
+    data: splitAnswer,
+    isError: splitFailed,
+    isFetching: splitFetching,
+    dataUpdatedAt: splitUpdatedAt,
+    refetch: refetchSplit,
+  } = useRevenueCustomerSplit(customerSplit)
+  const split = customerSplit ? splitAnswer : undefined
 
   const allPeriodLabels = getPeriodLabels(t)
   const basePeriodLabels = allPeriodLabels[period] || allPeriodLabels.custom
@@ -55,6 +108,17 @@ export const RevenueTrendChart = memo(function RevenueTrendChart() {
   const { canEdit: canEditMarketing } = usePermission('marketing')
 
   const { chartData, hasComparison, hasPrevMonthDays, hasForecast } = useChartData(data, period)
+  const monthly = data?.granularity === 'monthly'
+  const drawn = useMemo(
+    () => (split ? withCustomerSplit(chartData, split, monthly) : chartData),
+    [chartData, split, monthly],
+  )
+  // A day the trend saw sell after the split was read is drawn whole; the
+  // split is asked again, once, rather than waiting out its cache.
+  const behindTheTrend = Boolean(split) && hasUnsplitDays(drawn) && splitUpdatedAt < trendUpdatedAt
+  useEffect(() => {
+    if (behindTheTrend && !splitFetching) void refetchSplit()
+  }, [behindTheTrend, splitFetching, refetchSplit])
 
   const isEmpty = !isLoading && chartData.length === 0
 
@@ -95,6 +159,13 @@ export const RevenueTrendChart = memo(function RevenueTrendChart() {
           compareType={compareType}
           canCompare={periodCompares(period)}
           onCompareTypeChange={setCompareType}
+          customerSplit={{
+            on: customerSplit,
+            onToggle: toggleCustomerSplit,
+            share: split?.returning_share ?? null,
+            previousShare: split?.previous_returning_share ?? null,
+            failed: splitFailed && !splitAnswer,
+          }}
           t={t}
         />
       }
@@ -103,7 +174,7 @@ export const RevenueTrendChart = memo(function RevenueTrendChart() {
         <div style={{ flex: 1, minHeight: 0 }}>
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart
-              data={chartData}
+              data={drawn}
               margin={{ top: 25, right: 15, left: 5, bottom: 10 }}
               barGap={0}
               barCategoryGap="8%"
@@ -132,39 +203,99 @@ export const RevenueTrendChart = memo(function RevenueTrendChart() {
                 cursor={{ fill: 'rgba(0, 0, 0, 0.04)' }}
               />
 
-              <Bar
-                dataKey="revenue"
-                name={periodLabels.current}
-                stackId="revenue"
-                fill={CHART_THEME.primary}
-                radius={[4, 4, 0, 0]}
-                maxBarSize={50}
-              >
-                {chartData.map((entry, index) => (
-                  <Cell
-                    key={`cell-${index}`}
-                    fill={entry.isCurrentMonth ? CHART_THEME.primary : PREV_MONTH_BAR_COLOR}
+              {split ? (
+                // The sold part of each bar in two, returning under new; a
+                // day the split does not hold yet stays whole beneath them.
+                // Drawn in place, never grown: the heights are the trend's.
+                [
+                  <Bar
+                    key="unsplit"
+                    dataKey="unsplitRevenue"
+                    name={periodLabels.current}
+                    stackId="revenue"
+                    fill={CHART_THEME.primary}
+                    radius={TOP_RADIUS}
+                    maxBarSize={50}
+                    isAnimationActive={false}
+                  >
+                    {drawn.map((entry, index) => (
+                      <Cell
+                        key={`cell-${index}`}
+                        fill={entry.isCurrentMonth ? CHART_THEME.primary : PREV_MONTH_BAR_COLOR}
+                      />
+                    ))}
+                  </Bar>,
+                  <Bar
+                    key="returning"
+                    dataKey="returningRevenue"
+                    name={t('chart.returningCustomers')}
+                    stackId="revenue"
+                    fill={CUSTOMER_SPLIT_COLORS.returning}
+                    shape={RETURNING_SEGMENT}
+                    maxBarSize={50}
+                    isAnimationActive={false}
+                  />,
+                  <Bar
+                    key="new"
+                    dataKey="newRevenue"
+                    name={t('chart.newCustomers')}
+                    stackId="revenue"
+                    fill={CUSTOMER_SPLIT_COLORS.new}
+                    shape={NEW_SEGMENT}
+                    maxBarSize={50}
+                    isAnimationActive={false}
+                  >
+                    <LabelList
+                      dataKey="peakLabel"
+                      position="top"
+                      style={{
+                        fill: CHART_THEME.primary,
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
+                    />
+                  </Bar>,
+                ]
+              ) : (
+                <Bar
+                  dataKey="revenue"
+                  name={periodLabels.current}
+                  stackId="revenue"
+                  fill={CHART_THEME.primary}
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={50}
+                >
+                  {chartData.map((entry, index) => (
+                    <Cell
+                      key={`cell-${index}`}
+                      fill={entry.isCurrentMonth ? CHART_THEME.primary : PREV_MONTH_BAR_COLOR}
+                    />
+                  ))}
+                  <LabelList
+                    dataKey="peakLabel"
+                    position="top"
+                    style={{
+                      fill: CHART_THEME.primary,
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
                   />
-                ))}
-                <LabelList
-                  dataKey="peakLabel"
-                  position="top"
-                  style={{
-                    fill: CHART_THEME.primary,
-                    fontSize: 11,
-                    fontWeight: 600,
-                  }}
-                />
-              </Bar>
+                </Bar>
+              )}
 
               {hasForecast && (
+                // Stacked last whichever bars are under it: Recharts stacks
+                // in the order its bars mount, so the forecast mounts anew
+                // after the split ones (its key), and without growing in.
                 <Bar
+                  key={split ? 'forecast-split' : 'forecast'}
                   dataKey="forecastRevenue"
                   name={t('chart.predicted')}
                   stackId="revenue"
                   fill="url(#forecastBarGradient)"
                   radius={[4, 4, 0, 0]}
                   maxBarSize={50}
+                  isAnimationActive={split ? false : undefined}
                 />
               )}
 
@@ -191,6 +322,7 @@ export const RevenueTrendChart = memo(function RevenueTrendChart() {
           hasComparison={hasComparison}
           hasPrevMonthDays={hasPrevMonthDays}
           hasForecast={hasForecast}
+          customerSplit={Boolean(split)}
           t={t}
         />
       </div>

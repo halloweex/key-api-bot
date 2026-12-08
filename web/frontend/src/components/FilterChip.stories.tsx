@@ -40,6 +40,35 @@ export const Blue: Story = {
   render: () => <ChipRow tone="blue" />,
 }
 
+/** The SMS audience's exclusion block («Кроме тех, кто…»): a chip there takes people out. */
+export const Rose: Story = {
+  args: { active: true, onClick: () => {}, children: 'chip' },
+  render: () => <ChipRow tone="rose" />,
+}
+
 export const Disabled: Story = {
   args: { active: false, onClick: () => {}, children: 'unavailable', disabled: true },
+}
+
+function Toggle() {
+  const [on, setOn] = useState(false)
+  return (
+    <FilterChip active={on} onClick={() => setOn(!on)} tone="blue" size="touch">
+      Постоянные и новые
+    </FilterChip>
+  )
+}
+
+/** A toggle in a chart's header (the revenue chart's «Постоянные и новые»):
+ *  the `sm` chip, in a 44px target on a phone, which the row it sits in does
+ *  not grow by. */
+export const Touch: Story = {
+  args: { active: false, onClick: () => {}, children: 'chip', size: 'touch' },
+  render: () => <Toggle />,
+}
+
+/** The same on a phone. */
+export const TouchOnAPhone: Story = {
+  ...Touch,
+  globals: { viewport: { value: 'mobile2', isRotated: false } },
 }

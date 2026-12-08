@@ -387,6 +387,12 @@ services:
       # runs unchanged. The password is the platform's `ks_app` CH user.
       - KS_CH_URL=${KS_CH_URL:-}
       - KS_CH_PASSWORD=${KS_CH_PASSWORD:-}
+      # The Rust pilot's watch (core/rust_api_watch.py): the integrity job asks
+      # its /readyz and /stats here, on the `default` network both are on, and
+      # files a WARN for the 09:00 digest, never a page. The pilot runs in the
+      # `rust` profile, started by the deploy's Rust step; until it is, the
+      # morning's digest says it did not answer.
+      - KS_RUST_API_URL=http://ks-rust-api:8090
       # Step 1 of «Одна бронза»: which engine serves the Gold-only reads of
       # /api/summary and /api/revenue/trend. `duckdb` (default) or `postgres`;
       # a typo raises on the first read rather than serving the old store.
@@ -414,6 +420,16 @@ services:
       # block says GA4 is not connected and nothing is asked of Google.
       - KS_GA4_PROPERTY_ID=${KS_GA4_PROPERTY_ID:-461490434}
       - KS_GA4_KEY_FILE=/run/secrets/ks/ga4-reader.json
+      # The daily ad spend import from Meta's Marketing API (revision 0043,
+      # job meta_ads_sync, core/ad_spend.py). All four come from .env and
+      # all may be absent: without the token or an account id the job stands
+      # down and /api/marketing/ad-spend answers 503 "not configured". The
+      # token is a system user's, with ads_read; it and the app secret live in
+      # .env and nowhere else. The version defaults to core.meta_ads'.
+      - KS_META_ACCESS_TOKEN=${KS_META_ACCESS_TOKEN:-}
+      - KS_META_AD_ACCOUNT_IDS=${KS_META_AD_ACCOUNT_IDS:-}
+      - KS_META_APP_SECRET=${KS_META_APP_SECRET:-}
+      - KS_META_API_VERSION=${KS_META_API_VERSION:-}
     volumes:
       - ./data:/app/data
       # The GA4 key's folder (see KS_GA4_KEY_FILE). A folder rather than the
@@ -468,24 +484,185 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
-      - ./nginx/error.html:/etc/nginx/html/error.html:ro
+      # The configuration as a DIRECTORY, nginx/ itself, where a deploy's
+      # `git reset --hard` writes every new file. It was three single-file
+      # mounts until 2026-11-29. Such a mount is bound to the inode it saw when
+      # the container was created, and the reset replaces the file: nginx went
+      # on reading the old one, `nginx -s reload` re-read it and reported
+      # success, and an edit reached nginx only when something recreated the
+      # container (2026-08-23; #420's send timeout, 2026-11-29). Through a
+      # directory each open finds the file the reset wrote, and every deploy
+      # reloads nginx (deploy.yml): an edit lands with no restart.
+      - ./nginx:/etc/nginx/ks:ro
+      # The one file mounted alone, at the path nginx opens at start. It
+      # includes /etc/nginx/ks/nginx.conf and never changes, so the inode it
+      # was mounted with cannot go stale.
+      - ./nginx/entry.conf:/etc/nginx/nginx.conf:ro
+      # The routes the Rust pilot answers, a directory for the same reason:
+      # switching a route is a line in routes.conf and `nginx -s reload`
+      # (deploy/postgres-move-runbook.md). The same files are under
+      # /etc/nginx/ks/rust too; their includes name this path.
+      - ./nginx/rust:/etc/nginx/rust:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
       # The /api request log (nginx.conf, `ks_api`), on the host so it outlives
       # this container. Its bound is the `api-log` service below.
       - /var/log/ks-api:/var/log/ks-api
+      # The host's other sites (.claude/CLAUDE.md, "Other sites on this
+      # host"): every other app on this host that needs 80 or 443 keeps its own
+      # folder under /opt/nginx-sites, written by that app's own installer and
+      # never by a deploy of this project. Read-only: nginx only reads them.
+      - /opt/nginx-sites:/etc/nginx/sites:ro
     depends_on:
       web:
         condition: service_healthy
     mem_limit: 128m
     cpus: 0.25
     healthcheck:
+      # `nginx -t` reads the files on disk, not what nginx has loaded: after a
+      # deploy whose file nginx rejects, this turns unhealthy while nginx goes
+      # on serving the configuration it has (and the deploy has failed).
       test: ["CMD-SHELL", "nginx -t || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # ── The Rust pilot (rust/README.md): up, and answering no one ────────────
+  #
+  # NOTHING ROUTES TO IT until nginx/rust/routes.conf names a location, and
+  # that file is empty: merged as it stands, this changes no answer anybody
+  # gets. Switching a route and taking it back are one line there each.
+  #
+  # Profile `rust`, so a plain `docker compose pull` / `up -d` — the deploy's
+  # Python step, a reboot, a human — neither pulls its image nor starts it,
+  # and a Rust image that will not pull or start cannot fail a Python
+  # deploy. The deploy's Rust step starts it with `--profile rust`. Checked on
+  # compose 2.23 before relying on it: a plain `up -d` leaves a running
+  # profiled container alone, and a plain `pull` skips its image.
+  #
+  # It reads Postgres as `ks_rust_api` (deploy/rust/ks_rust_api.sql): SELECT
+  # on the nine tables it reads and nothing else, and a statement or a lock
+  # wait past the role's limits handed to Python. So "the pilot writes
+  # nothing" is held by the grants and not only by the code. The role is
+  # created by hand on the owner's yes; until then, or with no
+  # KS_RUST_API_PASSWORD in .env, it cannot sign in, `/readyz` says so, the
+  # container stays unhealthy and the deploy's Rust step stops there — the
+  # empty default rather than `:?`, which would fail every compose command,
+  # Python's deploy among them. No `ports:` (rule 12): nginx
+  # reaches it over `default`, the network web is on. Not on `ks-data` —
+  # nothing outside this project has a reason to.
+  #
+  # The signing key and the hardcoded admins come from the same .env as web:
+  # the key is `config.web.secret_key or config.bot.token`, spelled as
+  # compose spells `or`; the admins are .env's ADMIN_USER_IDS, which the
+  # pilot refuses to start on unless they hash to core.permissions'
+  # ADMIN_USER_IDS — if the two lists disagree, it says so at start rather
+  # than admit a session the app would treat differently.
+  rust-api:
+    image: halloweex/keycrm-rust-api:latest
+    container_name: ks-rust-api
+    profiles: [rust]
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [default]
+    environment:
+      KS_PG_DSN: postgresql://ks_rust_api:${KS_RUST_API_PASSWORD:-}@postgres:5432/ks
+      # max_connections is 40 for everyone this Postgres serves; a request
+      # here holds one connection at a time.
+      KS_PG_POOL_MAX: "3"
+      KS_USER_STORE: postgres
+      KS_BOT_STORE: postgres
+      DASHBOARD_SECRET_KEY: ${DASHBOARD_SECRET_KEY:-${BOT_TOKEN:-}}
+      KS_HARDCODED_ADMIN_IDS: ${ADMIN_USER_IDS:-}
+    expose:
+      - "8090"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # 30 MB at its peak in rust/bench/bench.sh, under a new client key per
+    # request filling the rate limiter's minute of windows.
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      # Readiness, not liveness (rule 13): `/readyz` reads the schema revision
+      # as ks_rust_api. An image older than the schema refuses every session,
+      # and this is where that shows — before a route is switched to it.
+      test: ["CMD", "/usr/local/bin/ks-api", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ── The core's worker (the Rust plan, revision 4, К1): ch_sync in Rust ────
+  #
+  # NOTHING STARTS IT. Profile `rust-worker`, its own: neither the Python
+  # deploy's plain `up -d` nor the Rust deploy's `--profile rust` reaches it.
+  # Started once by hand, on the owner's yes —
+  #
+  #   docker compose --profile rust-worker up -d rust-worker
+  #
+  # — and from then on the Rust deploy brings it each new image, while a
+  # worker nobody started stays not started (deploy.yml, `deploy-rust`).
+  #
+  # Running, it asks every hour whose job ch_sync is: `executor:ch_sync` in
+  # meta.chain_watermarks, Python's unless the value is exactly `rust` — so
+  # as started it writes nothing live. With KS_WORKER_SHADOW listing ch_sync
+  # it ships the shadow: the `*_rust` tables in ClickHouse and the
+  # `rust_shadow.*` rows in meta.mirror_state, which only the nightly judge
+  # reads (core/ch_rust_shadow.py, layer `rust_shadow`). The same variable,
+  # from the same .env, turns that judge on in web. Listing `k2`, it replays
+  # every minute the journal of what web's К2 writers were handed into the
+  # landing tables' `*_rust` shadows (revision 0041, `ks-worker k2-replay`),
+  # and web journals and judges them (core/rust_k2_shadow.py). Whatever the
+  # variable says, it looks every second for the К2 batches a person switched
+  # to it (`executor:k2:<landing>`, revision 0042, core/k2_executor.py) and
+  # writes them live, on the pool of KS_PG_POOL_MAX below and no connection
+  # of its own: its login has four, the pool's two and the lease's one.
+  #
+  # Its own logins, both created by hand on the owner's yes, until then it
+  # cannot sign in and its log says so: Postgres `ks_rust_worker`, SELECT on
+  # what ch_sync reads and the writes of meta.mirror_state
+  # (deploy/rust/ks_rust_worker.sql), and ClickHouse `ks_rust_worker`, rights
+  # on the shadow's tables only (deploy/rust/ks_rust_worker_clickhouse.sql).
+  # Switching ch_sync to Rust needs the live tables granted too: that file's
+  # second half, a yes of its own. No `ports:` (rule 12); `ks-data` is how it
+  # reaches ks-clickhouse, as web does.
+  rust-worker:
+    image: halloweex/keycrm-rust-worker:latest
+    container_name: ks-rust-worker
+    profiles: [rust-worker]
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [default, ks-data]
+    environment:
+      KS_PG_DSN: postgresql://ks_rust_worker:${KS_RUST_WORKER_PASSWORD:-}@postgres:5432/ks
+      # A run holds one pooled connection and the lease's own; the К2 live
+      # loop takes the pool's other one while it writes a batch.
+      KS_PG_POOL_MAX: "2"
+      KS_CH_URL: ${KS_CH_URL:-}
+      KS_CH_USER: ks_rust_worker
+      KS_CH_PASSWORD: ${KS_RUST_WORKER_CH_PASSWORD:-}
+      KS_CH_HISTORY_DB: ${KS_CH_HISTORY_DB:-}
+      KS_WORKER_SHADOW: ${KS_WORKER_SHADOW:-}
+      # After a live products write it keeps the catalogue's history as web
+      # does (revision 0044), by web's switch from the same .env: unset, or
+      # anything but off/0/false, is on.
+      KS_ANALYTICS_CAPTURES: ${KS_ANALYTICS_CAPTURES:-}
+      # web's zone: asyncpg sends a stamp without an offset in Python's local
+      # zone, and the worker reads one in its own (`ks_worker::py`, К2 step
+      # 5a). tests/unit/test_rust_worker_connections.py holds the two equal.
+      TZ: Europe/Kyiv
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # 320 MB at its peak in the К1 harness's first run (rust_worker_max_rss_kb
+    # in its report): ~40 000 orders and the whole archive, ~44 000 versions,
+    # inherited in one chunk, as the first shadow run on production will. An
+    # hourly run after it ships Silver and the day's versions, far less.
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.5
 
   # The bound of the /api request log, declared beside the mount that creates
   # the log, so the one cannot ship without the other. Every five minutes

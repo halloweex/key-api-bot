@@ -30,6 +30,7 @@ from .analytics import router as analytics_router
 from .customers import router as customers_router
 from .goals import router as goals_router
 from .inventory import router as inventory_router
+from .assortment import router as assortment_router
 from .expenses import router as expenses_router
 from .traffic import router as traffic_router
 from .users import router as users_router
@@ -41,6 +42,7 @@ from .me import router as me_router
 from .webhooks import router as webhooks_router
 from .tg_bot import router as tg_bot_router
 from .promotions import router as promotions_router
+from .ad_spend import router as ad_spend_router
 
 router = APIRouter(tags=["api"])
 
@@ -54,6 +56,11 @@ router.include_router(customers_router)
 router.include_router(goals_router)
 router.include_router(
     inventory_router, dependencies=[Depends(require_permission("inventory"))],
+)
+# Which products are in the profit core and the traffic matrix, by rule
+# (core/assortment_matrix.py) — shown on /inventory's «Дозаказ», so its tab.
+router.include_router(
+    assortment_router, dependencies=[Depends(require_permission("inventory"))],
 )
 router.include_router(expenses_router)
 router.include_router(
@@ -85,5 +92,10 @@ router.include_router(
 # differ — `view` to read, `edit` to save — so each endpoint carries its own
 # `marketing` gate rather than one at the include.
 router.include_router(promotions_router)
+# The ad spend imported from Meta and the cost of a new customer (revision
+# 0043), read on /marketing. One endpoint, one tab, one level.
+router.include_router(
+    ad_spend_router, dependencies=[Depends(require_permission("marketing"))],
+)
 # Inbound machine callers: no session, each endpoint authenticates itself.
 router.include_router(webhooks_router)

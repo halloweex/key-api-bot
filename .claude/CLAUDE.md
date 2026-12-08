@@ -23,7 +23,8 @@ key-api-bot/
 │   ├── scheduler.py             # APScheduler jobs, addressed by string id
 │   ├── prediction_service.py    # LightGBM revenue prediction (train, predict, forecast)
 │   ├── promotions.py            # The promotions calendar: its one writer and the as-of reads
-│   └── promo_asks.py            # The bot's Monday question about promotions
+│   ├── promo_asks.py            # The bot's Monday question about promotions
+│   └── promo_from_sms.py        # A promotion an SMS send creates by itself, and its one-tap confirm
 │
 ├── bot/                          # Telegram bot package
 │   ├── config.py                # Configuration, constants, enums
@@ -67,10 +68,14 @@ key-api-bot/
 ├── tests/                        # 399 test modules. pytest.ini sets testpaths, so only
 │                                # this tree is collected — scripts/ is not.
 │
+├── rust/                         # Rust: /api/revenue/trend (switched in by
+│                                # nginx/rust/routes.conf) and the core's worker,
+│                                # each held to Python's answers (rust/README.md).
 ├── nginx/nginx.conf             # Reverse proxy configuration
 ├── .github/workflows/deploy.yml # GitHub Actions auto-deployment
 ├── Dockerfile                   # Bot container
 ├── Dockerfile.web               # Web dashboard container (multi-stage with Node.js)
+├── Dockerfile.rust              # The pilot's image: built by its workflow and bench.sh only
 └── docker-compose.yml           # Container orchestration
 ```
 
@@ -97,6 +102,11 @@ BOT_TOKEN=<telegram_bot_token>
 KEYCRM_API_KEY=<keycrm_api_key>
 ADMIN_USER_IDS=123456789,987654321
 DASHBOARD_URL=https://ksanalytics.duckdns.org
+# Optional: the Meta ad spend import (revision 0043), see "Ad spend from Meta"
+KS_META_ACCESS_TOKEN=<system_user_token_with_ads_read>
+KS_META_AD_ACCOUNT_IDS=<ad_account_id>[,<another_ad_account_id>]
+KS_META_APP_SECRET=<app_secret>        # optional: adds appsecret_proof
+KS_META_API_VERSION=<vNN.N>            # optional: v27.0 unless set
 ```
 
 **Copies of `.env` on the server go to `/root/env-backups/key-api-bot/`, never
@@ -140,7 +150,8 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 |----------|-------------|
 | `/api/health` | Health check (status, version, uptime, the blocks the canary judges); `status` is `healthy` and `degraded_by` empty since step 14's S14-17 took DuckDB's block, its ledger and their three causes out |
 | `/api/summary` | Summary statistics |
-| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions) |
+| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). Answered by the Rust pilot since the owner's yes of 2026-12-02 (`nginx/rust/routes.conf`); its 501 or a 502 hands the request back to web. The header's filters (a category, a brand, a promocode, source 3) are the pilot's too since the owner's yes of 2026-12-06 — a switch of their own, `$rust_trend_filters` in that file; restoring the plain line hands them back with a 501 (`rust/README.md`) |
+| `/api/revenue/customer-split` | The trend's sold days split into returning and new customers' money, for the chart's toggle «Постоянные и новые» (tab `dashboard`): the trend's own parameters (period or dates, `source_id`, `category_id`, `brand`, `promocode`, `sales_type`, `granularity` daily\|monthly), read through min(end, today in Kyiv). `points` holds only the days (months) that sold, `{date, returning, new}`, keyed by ISO date or the trend's `MM.YYYY`; on each `returning + new` is the trend's revenue there. Beside them `returning_total`, `new_total`, `returning_share` (0..1) and `previous_returning_share` over the same dates a year earlier, null for `all_time` or a year ago that sold nothing — see "The trend split into returning and new customers". A route of its own: `/api/revenue/trend`'s request and answer are unchanged |
 | `/api/revenue/forecast` | ML revenue forecast for current month, with `month_range` (the month total's 80% range: `lo`, `hi`, `coverage`, `days_left`) and `black_friday` (what last year's Black Friday would add, its days still ahead: `extra`, `total`, `size_days`, `normal_day`, `last_year_start`, `last_year_end`, `kind`) and `planned_promotions` (the calendar's promotions planned for today..the month's end: `id`, `name`, `starts_on`, `ends_on`, `kind`, `extra` — what a past noticeable promotion added, null for `black_friday`; `[]` when nothing is planned; null for a caller without `marketing` view, the calendar being that tab's), retail only, each null when it cannot be said — see "Revenue Prediction" and "Календарь акций". The trend's `forecast` carries none of them |
 | `/api/revenue/forecast/train` | Manually trigger model training (POST, admin). Retail only, as the scheduled training is: there is one model, in memory and in `data/revenue_model.joblib`, and its forecast in `app.revenue_predictions` is read as retail's. Any other `sales_type` is a 400 naming the field: `PredictionService.train` refuses it, for every caller. Until 2026-11-20 a b2b training replaced the retail model |
 | `/api/revenue/forecast/evaluate` | Walk-forward CV evaluation with baselines (GET) |
@@ -149,6 +160,10 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/products/top` | Top 10 products by quantity |
 | `/api/products/performance` | Top by revenue, category breakdown |
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
+| `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue. Each item carries `stop`, the «больше не закупаем» mark that stops it (`{id, brand, since}`), null while it is bought; a stopped good has no order. The marks are read in the list's batch, so marks that cannot be read refuse it — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
+| `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the figures its roles give (null for the rest) — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
+| `/api/assortment/stops` | The goods no longer bought (tab `inventory`): every standing mark — a product, with its name from `bronze.products`, or a whole brand — oldest first, with `stoppedByMe`, never who. POST (`inventory` edit) marks one: `{"productId"}` or `{"brand"}`, `note` optional; a good marked already answers the mark that stands, `created: false`. See "The goods no longer bought" (`core/purchase_stops.py`) |
+| `/api/assortment/stops/{id}` | Bring a good back (DELETE, `inventory` edit): its mark stops standing and stays in the history; 404 when no standing mark has this id |
 | `/api/categories` | Root categories list |
 | `/api/categories/{id}/children` | Subcategories for parent |
 | `/api/brands` | All brands list |
@@ -165,6 +180,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/customers/sms/channels` | Configured channels and tariff; `include_balance=true` adds the gateway's balance |
 | `/api/customers/sms-audience-presets` | Saved audiences; PUT/DELETE by name (needs `sms` view/edit) |
 | `/api/traffic/funnel` | The site's purchase funnel from GA4, live: the period, the one before and a year ago, by traffic type, channel group and device (tab `traffic`). `country=ua` (default: Ukraine and the visitors GA4 could not place; abroad is mostly bots) or `all`. 503 "not configured" without the key — see "Воронка сайта из GA4" |
+| `/api/marketing/ad-spend` | Ad spend imported from Meta (revision 0043), by day or calendar month (`granularity`), in UAH at each day's NBU rate and in each account's own currency, per account and, with `by_campaign=true`, per campaign; beside it the new retail customers of the same days and `cost_per_new_customer` (tab `marketing`). Only the days the import covers (`spend_from`..`spend_through`). 503 "not configured" or "not imported yet" while nothing is imported — see "Ad spend from Meta" |
 | `/api/me/send-file` | A CSV the page already holds, sent by the bot to the requester's own chat — how every export works inside the Telegram Mini App, whose WebView saves no download (POST, any session; `utils/deliverFile.ts`) |
 | `/api/admin/users/{id}/features` | Which tabs one account may open (PATCH, admin) |
 | `/api/managers` | Managers with sales_type and 365d revenue (admin only) |
@@ -175,13 +191,14 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/warehouse/status` | The Postgres derivation: owed or not, when built, the last journalled run (`cutover` and `duckdb_frozen` went with step 13's switch in step 14's S14-15) |
 | `/api/warehouse/refresh` | Force a FULL rebuild of Silver + Gold (POST, admin) |
 | `/api/reconcile` | Run `dq_reconciliation` over any window now, all three stores (POST, admin) |
-| `/api/jobs` | Scheduler jobs with live next_run and history |
-| `/api/jobs/{job_id}/trigger` | Run a job now (POST, admin) |
+| `/api/jobs` | Scheduler jobs with live next_run and history. A run not made in this process — the job switched to Rust, or its lease held by another process — is `skipped` (`last_status` and the history entry), and only that entry carries a `result`: `reason` `executed_by_rust` or `lease_held`, with the holder's pid and `application_name`; see "Who executes a job" |
+| `/api/jobs/{job_id}/trigger` | Run a job now (POST, admin); a job switched to Rust is recorded `skipped` |
 | `/api/tg-bot/activity` | The customer Telegram bot's activity — daily/weekly active, new, registrations, WAU/MAU, activation, the entry funnel and the press table (which button people leave after) — for page `/tg-bot` (tab `tgbot`: admins and the marketing presets). `days` ∈ 30/90/180. Asked of ks-tg-bot's `GET /internal/activity` at `KS_TG_BOT_URL` (default `http://ks-tg-bot:8081`, the shared `key-api-bot_default` network) with bearer `KS_TG_BOT_TOKEN`; counts only, no customer data. Unset token → 503 "not configured". Last good answer kept 120 s per window and served `stale: true` while the bot is unreachable — `web/services/tg_bot_service.py` |
 | `/api/promotions` | The promotions calendar (tab `marketing`, view): each promotion's current state whose days overlap `from`..`to` (default today − 90 .. today + 365, Kyiv), by first day then id; `include_cancelled=true` adds the cancelled. A Postgres failure is a 503 naming `promotions`. Every answer here carries `sms_campaign` only for a caller with `sms` view, null otherwise. POST (edit) saves a new one: 201 and the promotion; 400 for a first day past today + 365, 403 for an SMS link without `sms` view — see "Календарь акций" |
 | `/api/promotions/{id}/versions` | One promotion's versions, newest first, each with `recorded_at` and `recorded_by_me` — never the author's id (tab `marketing`, view). 404 for an unknown id |
 | `/api/promotions/{id}` | PUT (marketing edit): the body as a new version — none when nothing changed, a reorder of `scope_items` included; 404 unknown, 409 when cancelled, 403 when it changes the SMS link without `sms` view |
 | `/api/promotions/{id}/cancel`, `/restore` | POST (marketing edit): a version with `status` `cancelled` / `planned`, the content kept; 409 when it already is / is not cancelled |
+| `/api/promotions/{id}/confirm` | POST (marketing edit): confirms a promotion an SMS send created by itself (current `source` `sms_auto`, owner's request 2026-11-30): a version with the same content and `form_from_sms`; 409 when there is nothing to confirm. Every real send of a campaign that is not a follow-up, with at least one message accepted, creates one unless a promotion already names the campaign: dates and discount read from the SMS text, `kind` black_friday when it says so; the bot asks the Monday question's readers [Верно] [Изменить] [Не акция] (`core/promo_from_sms.py`). A failure there never touches the send |
 
 **Retired by the owner's decision OD-10 (2026-09-30)**, and kept retired by
 `tests/unit/test_od10_retired_doors.py`: `GET /api/buyers/{id}`,
@@ -285,6 +302,7 @@ before web and the bot on every deploy). DuckDB held all of this until step
 bronze ── what KeyCRM serves, as one parse writes it        (the write chains)
   orders ─┬─ order_products      products ── categories      offers ── offer_stocks
           └─ expenses ── expense_types     buyers ── buyer_contacts     managers
+  nbu_rates (the NBU's official rate a day, for the ad spend; revision 0043)
 silver ── derived from bronze by pg_warehouse_derive, on a signal
   orders (one row per order: sales_type, order_date in Kyiv, is_return …)
   order_utm (the parsed attribution)       order_lines (a view)
@@ -300,6 +318,7 @@ meta ──── the store's own bookkeeping
 - `bronze.order_products` - Line items with product_id, quantity, price_sold; ids are `order_id * 1000 + position`, replaced per order, never upserted. Since revision 0038 also `price` (before any discount), `total_discount` — **per unit**, so a line's discount in money is `total_discount * quantity` — `discount_percent`, `discount_amount`, `loyalty_discount`, `individual_discount`. **A gift-certificate redemption is an order discount in KeyCRM** — its face value as `discount_amount`, so in `total_discount`, `discount_percent` 0, no promocode (measured on the 2026-08-22 certificate orders) — so `total_discount > 0` is not "bought at a discount"; revision 0038's docstring has the split. NULL on all eleven means not landed yet (before 0038, until `scripts/backfill_discounts.py` reached the order); a figure KeyCRM sends that its column cannot hold also lands NULL, never refusing the order (`core.landing_rows._discount`). Not versioned: `app.order_versions` compares none of them; the 05:30 reconciliation compares `products_total`, `total_discount` and the lines' discount in money with KeyCRM (see "Postgres against KeyCRM")
 - `bronze.products` / `bronze.categories` - The catalogue (hierarchical categories by parent_id); a product KeyCRM retires stays, never deleted
 - `bronze.expenses` / `bronze.expense_types` - Order-level expenses (delivery, commission, etc.)
+- `bronze.bank_transactions` - The bank statement KeyCRM holds, every operation both ways, signed `amount`, the payment's purpose in `description` (names people: admins only on any page); revision 0046
 - `silver.orders` - One row per order with `sales_type` materialised and the Kyiv `order_date`; what every tab reads
 - `gold.daily_revenue` - Pre-aggregated daily revenue; `source_id IS NULL` is the roll-up, because distinct buyer counts do not add up across sources
 - `app.order_versions` - The only record that an order ever changed; append-only, fed from what a write actually changed
@@ -310,14 +329,16 @@ meta ──── the store's own bookkeeping
 - `app.data_quality_runs` / `_issues` / `_diffs` - one row per check run plus its findings; the digest and `/api/health/data-quality` read these. A failed run writes a row too, with `error_message` set — never treat row-existence as "the check ran"
 - `app.order_backfill_misses` - ids KeyCRM cannot supply, or supplies without line items, so a repair job cannot loop on them forever. The two kinds are skipped differently (`core/pg_orders_read.py`): an id the gap scan found absent upstream is never asked for again (`order_id_gaps` excludes every ledgered id, whatever its age), while an order KeyCRM served without line items is re-fetched by the half-written repair once its `checked_at` is 30 days old (`MISS_RETRY_DAYS`), and each such re-fetch that comes back empty restamps it
 - `app.weekly_report_sends` / `app.traffic_report_sends` - one row per week delivered; what keeps a daily job to one message a week and makes a missed Monday recoverable
-- `app.promotion_versions` - every saved state of a planned promotion (revision 0039): the current state is the highest `version`, the state as of T the highest recorded at T or earlier; a promotion's id comes from the sequence `app.promotion_ids`. Append-only, one writer, `core/promotions.py` (see "Календарь акций")
+- `app.promotion_versions` - every saved state of a planned promotion (revision 0039): the current state is the highest `version`, the state as of T the highest recorded at T or earlier; a promotion's id comes from the sequence `app.promotion_ids`. Append-only, one writer, `core/promotions.py` (see "Календарь акций"). `source` is `form`, `form_from_sms`, or `sms_auto` (revision 0040: written by the server when an SMS send creates the promotion; the promotion is unconfirmed while its current version carries it)
+- `app.purchase_stops` - the goods the shop no longer buys (revision 0045): a product, or a whole brand by `brand_key` (casefolded and stripped, in Python), standing while `restored_at` is NULL. Never deleted: the history of the decisions. One writer, `core/purchase_stops.py` (see "The goods no longer bought")
 - `app.promotion_checkins` - the answers to the bot's Monday question; `none` is an answer and is kept. Written by the bot through its store port (`core.promo_asks.RECORD_NONE_SQL`)
 - `app.promotion_asks` - one row per ISO week the Monday question went out (`week_start`, its Monday): the ledger of the daily `promo_weekly_ask`
+- `app.ad_spend_daily` / `app.ad_accounts` - the ad spend imported from Meta (revision 0043): one row per (platform, account, campaign, day) in the account's currency, `campaign_id IS NULL` the account's own total (read one grain or the other, never their sum), and the accounts with the import's progress (`synced_from`..`synced_through`). `app` because Meta keeps 37 months and older spend exists here alone; one writer, `core/ad_spend.py`. `bronze.nbu_rates` - the NBU's rate per (currency, day) for them, `rate_date` earlier than `date` when carried forward; one writer, `core/nbu_rates.py` (see "Ad spend from Meta")
 - `app.dashboard_users`, `app.role_permissions` - Access (see "Which tabs one person may open"); `app.authorized_users`, `app.user_preferences` - the bot's
 - `app.sms_campaigns`, `app.sms_campaign_members`, `app.sms_dlr_events`, `app.marketing_optouts` - The SMS campaigns, their rosters, delivery reports and opt-outs
 - `app.alert_series` / `app.alert_events` - The alert journal
 - `app.offer_cost_daily`, `app.catalogue_versions`, `app.revenue_prediction_vintages`, `app.revenue_goal_history`, `app.order_channel_verdicts`, `app.expense_deletions`, `app.ga4_funnel` - The analysts' captures (revision 0036): what Postgres overwrites, kept as it was, each by one writer; `app.analytics_buyer_key` and the person key's three tables are created and written by nothing yet (see "The analysts' captures")
-- `meta.chain_watermarks` - Each chain's `last_sync_*` keys and its `owner:<table>` rows; `meta.mirror_state` - per-table write stamps, and each capture's `capture.<table>`; `meta.derivation_signal` / `meta.derivation_runs` - the derivation's request counter and journal
+- `meta.chain_watermarks` - Each chain's `last_sync_*` keys and its `owner:<table>` rows; `meta.mirror_state` - per-table write stamps, each capture's `capture.<table>`, and the Meta import's run under `app.ad_spend_daily`; `meta.derivation_signal` / `meta.derivation_runs` - the derivation's request counter and journal
 - History, written by nothing (OD-11): `app.sync_metadata`, `app.warehouse_refreshes` (~65k rows back to 2026-03-14, still the best forensic trail of the DuckDB warehouse), `app.reconciliation_log`
 
 ClickHouse holds a second copy of Silver and derives its own Gold from it
@@ -376,6 +397,60 @@ ssh <vps>                       # host and user: private notes
 cd /opt/key-api-bot
 docker compose pull && docker compose up -d
 ```
+
+### nginx's configuration lands with the deploy
+
+`nginx/` reaches nginx as a directory (`/etc/nginx/ks`), and every Python
+deploy runs `nginx -t`, then `nginx -s reload`, after `up -d` and before the
+health gate. An edit of `nginx.conf`, `security-headers.conf` or `error.html`
+is live once the deploy is green, with no restart. A file nginx rejects fails
+the deploy at `-t`, and nginx goes on serving what it has.
+
+Until 2026-11-29 those three files were single-file bind mounts. Such a mount
+keeps the inode it saw when the container was created, and `git reset --hard`
+replaces the file. The reload re-read the old file and reported success, and
+an edit waited for something to recreate nginx: #420's SMS send timeout was
+recreated in by hand. `nginx/entry.conf` is now the one file mounted alone, at
+`/etc/nginx/nginx.conf`. It only includes the configuration and never
+changes, so every `nginx -t` and `-s reload` needs no `-c`. No service may
+bind-mount a single file of the checkout
+(`tests/unit/test_nginx_config_reaches_nginx.py`).
+
+`worker_shutdown_timeout 330s` bounds the old worker each reload leaves: a
+WebSocket can hold one for hours. It is longer than any request is given (300
+s for the SMS send and the other slow endpoints), so a reload cuts only a
+WebSocket, which the page reconnects at once.
+
+What still recreates nginx is a change to its own service in
+`docker-compose.yml`, or a new `nginx:alpine` image pulled by `docker compose
+pull`. In a deploy, nginx is then down from its stop until web is healthy
+again, because it waits for web. That was 19 s on 2026-11-29, #421's own
+deploy, inside web's restart, and the browser got a refused connection
+instead of the error page. Recreated by hand with `--no-deps`, nginx takes up
+to Docker's 10 s stop timeout while the old one waits out its connections (12
+s that afternoon).
+
+### Other sites on this host
+
+nginx holds 80 and 443 for the whole host. Another app on the host that needs
+those ports brings its own server blocks in a folder of its own, under
+`/opt/nginx-sites/<app>/` on the host. That folder is mounted read-only at
+`/etc/nginx/sites` and included by `include /etc/nginx/sites/*/*.conf;` at the
+end of `http`.
+
+- **Not in this repository.** Those files are not this project's. Each app's
+  own installer writes its folder, certificates included, and reloads nginx.
+  No deploy here writes there, and nothing here depends on what is there.
+- **Separate by name.** nginx routes by name, so nothing addressed to
+  ksanalytics.duckdns.org reaches those servers.
+- **Never a subdomain of ksanalytics.duckdns.org.** A subdomain would be the
+  same site as the dashboard, whose session cookie is Lax.
+- **Checked by every `nginx -t`.** A broken file there fails a deploy at
+  `-t`, and nginx goes on serving what it has. It also turns the healthcheck
+  unhealthy until its app fixes it.
+
+`tests/unit/test_nginx_config_reaches_nginx.py` pins the mount and the include.
+Adding the mount recreated nginx once, in its own deploy.
 
 ### Before any rollback to an image from before step 14
 
@@ -475,7 +550,24 @@ only through that revision's own module, and an older migrate image has none.
    wrote. The promotions calendar's three tables and its sequence
    (0039) stay too: an image below 0039 has no calendar, no Monday question
    and no `planned_promotions`, and a [Немає] tapped meanwhile is refused by
-   a bot that does not know the button.
+   a bot that does not know the button. For an image between 0040's PR and
+   0041's, `… alembic downgrade 0040_promotion_source_sms_auto`; that one
+   also drops К2's shadow (0041: the thirteen `*_rust` tables and the Rust
+   worker's journal, which hold nothing the live tables do not). For one
+   between 0041's and 0042's, `… alembic downgrade 0041_k2_shadow`, which
+   revokes the worker's live grants and drops two columns of its journal
+   (0042, К2's live write): set every `executor:k2:*` switch back to
+   `python` first. For one between 0042's and 0043's, `… alembic downgrade
+   0042_k2_live`. In every case the ad spend imported from Meta (0043,
+   three tables) stays, an image below 0043 has no import and no
+   `/api/marketing/ad-spend`, and the next run of a 0043 image after the
+   roll forward pulls the days it missed, from where its last completed
+   pull stopped. For one between 0043's and 0044's, `… alembic downgrade
+   0043_ad_spend`. Every step down through 0044 drops the two functions
+   through which the worker keeps the catalogue's record and revokes its
+   grants on the catalogue's history (0044, the catalogue written live):
+   set `executor:k2:categories` and `executor:k2:products` back to
+   `python` first.
 2. **The images, at once**: tag the target as `latest` for web, bot and
    migrate — `…:rollback-step14`, or `docker pull …/keycrm-<image>:<VERSION>`
    for an earlier version by number, which every deploy pushes beside
@@ -489,7 +581,9 @@ stay old.** A retag's `up -d`, or a revert's deploy, recreates them, and they
 wait for `migrate` to complete successfully; the older migrate image's own
 `alembic upgrade head` exits 255 ("Can't locate revision identified by" the
 database's revision, `'0036_analytics_captures'`, `'0037_frozen_month_goals'`,
-`'0038_order_discounts'` or `'0039_promotions'`), so web and bot are left `Created`, not running
+`'0038_order_discounts'`, `'0039_promotions'`, `'0040_promotion_source_sms_auto'`,
+`'0041_k2_shadow'`, `'0042_k2_live'` or `'0043_ad_spend'`), so web and bot are
+left `Created`, not running
 (measured with Compose 2.23). A revert deployed first is the same outage for
 the whole CI build and deploy, and by then `latest` is the older migrate
 image, which cannot step down. The other order costs seconds: between steps
@@ -592,15 +686,24 @@ for (m, p), n in c.most_common(): print(n, m, p)'
 `external` and `slow` markers by default, so a bare `pytest` is the safe run —
 no paths to remember, nothing reaching the network.
 
-**Baseline as of 2026-11-19, with revision 0039 (the promotions calendar)
-and the store up: 9 378 passed, 26 skipped** — measured in Docker as CI runs
-it (Python 3.14 with `requirements-dev.lock`, a throwaway Postgres 17.2,
-`TZ=UTC`); the skips are ClickHouse (18), "root lists a directory" (5), no
-real gpg (2) and one TIMESTAMPTZ case. Any change that lowers the passing
-count is a regression until explained. (It was 9 045 on 2026-11-18, after the
-cleanup that deleted 1 300 tombstone cases — tests guarding the finished
-DuckDB exit — 10 344 just before it, 9 288 on 2026-11-05, 1 297 on 2026-08-14
-without a store, and 3 771 with one on 2026-09-08.)
+**Baseline as of 2026-11-28, after the test rewrite (the review of
+2026-11-18: its five batches and the brittle tests left outside its lists),
+with the store up: 9 370 passed, 62 skipped** — measured in Docker as CI runs it (Python 3.14 with `requirements-dev.lock`, a throwaway
+Postgres 17.2, `TZ=UTC`); the skips are ClickHouse (25), the Rust pilot's
+service (18, which `.github/workflows/rust-pilot.yml` runs), the Rust
+worker's K1 harness (11, which `rust/harness/k1-ch-sync.sh` runs), "root lists
+a directory" (5), no real gpg (2) and one TIMESTAMPTZ case. Any change that
+lowers the passing count is a regression until explained; a batch of the
+rewrite explains its own drop, since it replaces brittle tests with fewer
+behavioural ones. (It was 9 400 passed after batch 5 and #416; 9 406 passed
+and 60 skipped that morning, after batch 3, and 9 404 once batch 4 deleted two tests that read the frontend's
+source; 9 407 passed and 55 skipped on 2026-11-27, before batch 3; 9 341 then,
+after batch 2, and 9 470 just before that; 9 221 on
+2026-11-23, after batches 0 and 1; 9 378 on 2026-11-19, with revision 0039;
+9 045 on 2026-11-18, after the cleanup that deleted 1 300 tombstone cases —
+tests guarding the finished DuckDB exit — 10 344 just before it, 9 288 on
+2026-11-05, 1 297 on 2026-08-14 without a store, and 3 771 with one on
+2026-09-08.)
 
 **CI runs the suite against a real PostgreSQL** since 2026-09-08. Without one,
 every differential test — the ones proving DuckDB and Postgres answer the same
@@ -673,8 +776,9 @@ The other 1 117 are the baseline. Most of them are:
 - values the code knows are set and the checker cannot see;
 - third-party stubs.
 
-One is a latent defect in code nothing calls (`MeiliClient.get_stats` calls
-`.get` on a pydantic model).
+Two of those were a latent defect in code nothing called:
+`MeiliClient.get_stats` called `.get` on a pydantic model. The method was
+deleted on 2026-12-02.
 
 Run it the way CI does. The findings depend on the installed packages' own
 annotations, and the laptop's fastapi and pandas are not production's:
@@ -760,7 +864,259 @@ What does exist:
 - Customer insights (new vs returning, AOV trend)
 - MilestoneProgress with goal tracking and celebrations
 - ML revenue prediction (forecast bars for remaining month days)
+- The revenue trend's toggle «Постоянные и новые»: each sold bar split into returning and new customers
+- «Дозаказ» on /inventory: how long each good's stock lasts, what to order, the money at stake
+- The assortment matrices: the goods the shop earns on and the goods that bring it customers, by rule
 - Responsive design with mobile optimizations
+
+### The trend split into returning and new customers
+
+A toggle in the revenue chart's header, «Постоянные и новые» (requested by
+the owner, who chose variant A of the mockup, 2026-12-01). Off by
+default, and off the chart is exactly what it was: the split is not asked
+for. On, each sold day's
+bar (a month's, by month) is drawn in two parts, returning customers at the
+bottom (`#2563EB`) and new ones on top (`#eb6834`), with a 1.5 px gap of the
+card's colour between them; the legend's «Постоянные» and «Новые» replace the
+period's own entry, the tooltip says «Постоянные ₴X (Y %) · Новые ₴Z», and the
+header says «постоянные 71 % (год назад 69 %)». The forecast bars and last
+year's line are never split: a forecast split by returning share was tried on
+history and was not more accurate. The choice is remembered per viewer in
+`localStorage` (`ks_trend_customer_split`). While the split loads, or after
+it failed (a line says so), the bars stay whole. A sold day the split does not
+hold yet, because the trend was read after it, is drawn whole and the split is
+asked again once.
+
+**Who is returning** is Silver's rule (`silver_recompute_ctes`): a buyer whose
+earliest non-return order, on any source and of any sales type, is before the
+day. So returning is `buyer_id IS NOT NULL AND NOT is_new_customer`, Gold's
+`returning_customers` in money, and new is every other earning row: a first
+day's orders and an order with no buyer. A buyer whose first order was on
+Opencart, an internal shipment or a b2b order is returning on a retail order.
+One predicate and its complement, so the two parts add up to the slice.
+
+**It adds up to the trend's bar** under every filter, because the slice is
+`insights_filter_scope`, which picks the trend's measure by the trend's rule:
+the order lines and their value under a brand or a category, whole orders'
+`grand_total` otherwise, Gold's revenue over the same rows.
+`tests/integration/test_revenue_customer_split.py` holds `returning + new` to
+the trend's revenue on every date, by day and by month, for every filter the
+header sets. It reads Silver while the unfiltered trend reads Gold, so in the
+moment between their two rebuilds (separate transactions) a new order can be
+in one and not yet the other. The page's next read agrees. Colours are a
+pair of their own, `CUSTOMER_SPLIT_COLORS` (`utils/colors.ts`):
+`CUSTOMER_COLORS`' blue and purple are 0.4 ΔE apart to a deuteranope.
+
+### Restock: what to order (/inventory, «Дозаказ»)
+
+The owner's decision of 2026-12-07, after a mockup on real data: /inventory is
+two sections, each a path (`utils/inventoryTabs`) — «Дозаказ» at `/inventory`,
+where the tab opens, and «Обзор» at `/inventory/overview`, everything the tab
+held before, unchanged. `GET /api/stocks/alerts` (`gold.v_restock_alerts`)
+stays and the page does not read it: it divided by calendar days, so a good out
+of stock for most of the window read as slow, and it said nothing of money.
+
+- **The pace is over days in stock.** Availability (quantity − reserve, never
+  under 0) is rebuilt for every past day by walking back from
+  `app.sku_inventory_status` through `app.stock_movements`
+  (`RESTOCK_SQL`, `core/repositories/inventory.py`). A day with no stock and no
+  sale is left out, and so are the days of a planned promotion (the current
+  version in `app.promotion_versions`, not cancelled), units and days alike.
+  The window is the last 90 complete Kyiv days, or 180 when the 90 hold under
+  30 days in stock (sunscreen stays on 90); the denominator is never under 30
+  days. A history that does not add up (availability rebuilt under 0) falls
+  back on the calendar pace.
+- **Two paces.** Cover and the order use everything that leaves the warehouse
+  (every line that is not a return: wholesale, gifts, shipments to bloggers);
+  the money uses paid lines only (not a return, a revenue source, not
+  `internal`, price over ₴1).
+- **Statuses** (`core/restock.py`): `out` (no stock, a paid sale in the last 60
+  days), `urgent` (cover under the lead time), `soon` (under the lead time + 7
+  days' safety + 7 days to the next review), `ok`, and `long_out` (no stock and
+  no paid sale for 60 days or more; after a year without one it is not listed
+  at all). A good nobody paid for in the window is `ok` whatever its cover.
+  Among all goods a `long_out` one shows only when it sold in 3 of the last 12
+  months or more, earned ₴5 000 of profit a month or more, and is not a set
+  (`longOutShown`). The order is ceil(pace × (lead time + 30) − available); a
+  long-gone good has no pace, so its figures and its order are the average
+  month of the months it sold in, over the last twelve.
+- **Profit for the admin role only**, as in /margin's stock section: `gpMonth`
+  and `noCost` are null for anybody else, and a ticked `margin` tab does not
+  hand them over (`tests/integration/test_restock_permissions.py`).
+- **The page** (`RestockSection`, `RestockList`): five tiles, one a status,
+  each a filter; «Все | Дозаказать»; a table whose headers sort, money first,
+  the product pinned; on a phone two lines a product and a sort select; a row
+  opens its details in place. Among all goods the sunscreen waits in a fold of
+  its own. The CSV is the rows on screen.
+- **The assortment matrix** (the profit core, the traffic products) is a layer
+  the list draws over itself, joined by product id: `RestockSection` asks
+  `GET /api/assortment/matrix` (`useAssortmentMatrix`, kept an hour) and maps
+  the answer with `utils/restock.toRestockMatrix`. Chips above the tiles, each
+  counted by the products the list holds; every member listed; the rule's own
+  figures in a row's details, ending «по правилу матрицы» — its retail profit
+  (the admin role only), its months, its new customers and their share of all
+  new ones. While the matrix does not answer — a 404 before its endpoint is
+  served, a failure — the page lists all goods, as before it existed.
+  The rule and the answer: "The assortment matrices", below.
+- **Goods no longer bought** (the owner's «Кнопкой на странице», 2026-12-07;
+  the marks are "The goods no longer bought", below).
+  - `get_restock` reads the standing marks (`purchase_stops.STANDING_SQL`)
+    in the list's own `_inventory_batch`, on one connection. Marks that
+    cannot be read refuse the list with the tab's 503: without them a stopped
+    good would read as one to order.
+  - Each item carries `stop`, built by `restock.stop_reader`: the mark's id
+    (a product's own mark before its brand's), the brand when the mark is the
+    whole brand's, and the mark's Kyiv day. A stopped good keeps its status,
+    a fact of the shelf, and its `orderQty` is null.
+  - The page keeps stopped goods out of the tiles, «Дозаказать», the chips'
+    counts and the CSV. They wait in a fold «Сняты с закупки» at the bottom,
+    whatever the scope, their cover in grey.
+  - A row's details offer «Больше не закупаем» — «Только этот товар» or
+    «Весь бренд X» — to `inventory` edit, and «Вернуть» on a stopped one.
+    After either write the list and the matrix are asked again
+    (`useStopPurchase`, `useRestorePurchase`).
+- **Not watched**: nothing pages on it. A wrong pace is a wrong number on the
+  page.
+
+### The assortment matrices (/inventory, «Дозаказ»)
+
+The owner's request of 2026-12-07: watch stock and purchasing by what a good
+does for the shop — the goods it earns on and the goods that bring it
+customers are different lists. `GET /api/assortment/matrix`
+(`core/assortment_matrix.py`, tab `inventory`) says who is in which, and
+«Дозаказ» joins the answer to its rows by product id.
+
+- **The window** is the last six full Kyiv months, and retail is the sales
+  types `retail` and `offline`: wholesale arrives in large one-off orders and
+  would decide the shop's core.
+- **The profit core** (`profit_core`): the goods that together make 80% of
+  retail gross profit, from the top (the one that takes the share past 80% is
+  out); that sold at retail in every month they were in the catalogue but
+  two, and in three at least; in the catalogue three months or more, by
+  `first_seen_at`; and not sunscreen, which is seasonal and planned apart.
+  Profit is a line's amount less its quantity at today's average purchase
+  price of the product's offers, an offer at 0 left out. A good left out by
+  the other conditions still counts in the total: the share is of all the
+  shop earned on goods.
+- **The traffic matrix** (`traffic`): a new customer is one whose first
+  non-return retail or offline order falls in the window, a first order of
+  gifts only included. The goods of those first orders are ranked by how many
+  new customers each was in; a good is in when the ones ranked above it
+  reached under half of the new customers, and it brought new customers in
+  four of the six months, so a promotion's month is not traffic. A customer
+  whose first order held two goods is reached once. Sunscreen stays in this
+  one: it is traffic in season.
+- **In neither**: testers, gift certificates, ₴1 gifts, items marked not for
+  sale (`core.stock_margin.kind_of`, «не для продажу», «пробник»), a product
+  the catalogue no longer holds, and a good marked as no longer bought ("The
+  goods no longer bought", below). A marked good's profit is out of the
+  core's total too, and the new customers who came with it still count. **Names are judged in Python**: the
+  production database's ctype is C, where `~*`, `ILIKE` and `lower()` leave
+  Cyrillic as it is, and a pattern for «сонцезах» missed «Сонцезахисний» in a
+  hand-made list of the core. A test holds both queries free of name patterns.
+- **Computed on request, not stored**: two queries over months that are
+  over, nothing cached. With no table there are no manual pins, no history
+  and no exit rule (a member leaving only after two failing months in stock);
+  that is the second stage, a revision of its own, on the owner's yes. Until
+  then a good out of stock long enough to lose its profit leaves the core by
+  the rule.
+- **The answer** is the contract the page's `AssortmentMatrixResponse`
+  reads: `asOf`, `monthsOf` (6), `window` (`to` inclusive), `sizes`, and a
+  member per product with the figures its roles give, null for the rest,
+  never a missing key. The core gives `retailGpMonth` and `coreMonths` of
+  `coreMonthsOf`, the months it was in the catalogue, which the rule judges
+  it by; the traffic matrix gives `newCustomers`, `newShare` (of all the
+  window's new customers, 0..1) and `newMonths` of `monthsOf`.
+- **`retailGpMonth` is the admin role's only**, by the rule `gpMonth` on
+  `/api/stocks/restock` follows (`inventory._is_admin`): null for anybody
+  else.
+- Held by `tests/unit/test_assortment_matrix.py` (the rule and the route, on
+  invented rows) and `tests/integration/test_assortment_matrix_read.py` (the
+  two queries, on a live Postgres).
+
+### The goods no longer bought (/inventory, «Дозаказ»)
+
+On 2026-12-07 the owner, going through «Дозаказ», said which goods will not be
+bought again. Nothing could hold that: KeyCRM's `is_archived` is not landed,
+and archiving there is a decision for the whole CRM. He chose a mark on the
+page («Кнопкой на странице»): `app.purchase_stops` (revision 0045), written
+by `core/purchase_stops.py` alone.
+
+- **A mark is a product or a whole brand.** A brand mark covers every
+  product whose brand is the same casefolded and stripped (`brand_key`,
+  judged in Python for the C ctype's sake). A product's own mark comes before
+  its brand's (`Stops.of`). At most one standing mark per product and per
+  brand, held by two partial unique indexes; marking again answers the mark
+  that stands.
+- **Bringing a good back sets `restored_at`.** A row is never deleted, so the
+  table is the history of the decisions. Bound: a row per human decision,
+  dozens a year.
+- **A standing mark** takes the good out of both assortment matrices and, on
+  the page's side, out of «Дозаказ»'s order and tiles into a fold «Сняты с
+  закупки», from which it can be brought back.
+- **Who** marked a good is stored, never served: `stoppedByMe` only, as
+  /marketing's promotions answer. A product's mark carries the product's
+  name from `bronze.products`, so the page names a good long gone from its
+  list; a brand's mark has none. `view` on `inventory` lists the marks;
+  `edit` (editor and admin) makes and restores them.
+- **Its first rows are the owner's decisions** of that day, inserted by the
+  revision into an empty table only: the LALARECIPE Hemp Seed line (four
+  products and five testers), the Bakuchinol Eye Cream 20 + 20 ml, and the
+  brand Orgahue. The EMS Lift Pro eye cream is another product and stays.
+- **The downgrade keeps the table** (decision D2's reason: decisions nothing
+  can give back); `alembic downgrade 0044_k2_catalogue_live` moves the stamp.
+- Held by `tests/unit/test_purchase_stops.py` (the revision, the body, the
+  routes and the one writer) and `tests/integration/test_purchase_stops_pg.py`
+  (the indexes, two presses at once, the history, the first rows).
+
+### What the stock cost: the admin's only (/inventory, «Обзор»)
+
+The owner's decision of 2026-12-08 («Да, скрой»). «Дозаказ» already showed
+its profit to the admin role alone, while «Обзор», on the same tab, gave every
+account the tab is open to the purchase price, the margin and the profit of
+each product. By default that is every approved account
+(`ACCESS_PRESETS["standard"]`). Now every figure computed from
+`purchased_price` is the admin role's only, by the rule `gpMonth` follows:
+the admin role or an admin by id; a ticked `margin` tab hands nothing over.
+
+- **The server decides** (`core/stock_cost.py`). Four readers take a required
+  `shows_cost`, and the routes pass `_is_admin`:
+  - `/api/stocks/skus` and the items of `/api/stocks/analysis`: the purchase
+    price, the unit cost, the cost quality, the stock and the excess at cost,
+    the annual gross profit, GMROI and the two NPVs;
+  - `/api/stocks/analysis`: also each matrix cell's `costBasis`, the
+    concentration, the cost quality and the GMROI distribution whole, and the
+    liquidation's `costBasis` and `carryingCostSavedPerYear`;
+  - `/api/stocks/brand-rotation`: `costBasis`, `annualGrossProfit` and `gmroi`;
+  - `/api/stocks/turnover`: `currentStock.valueCost`.
+
+  For anybody else they are null, never a missing key.
+- **An order that follows cost is not kept either.** For anybody else the
+  products are ranked by `excessSaleValue` (the stock above 60 days of supply
+  at its price, a field every answer now carries), then by offer id. The
+  analysis keeps its 100 items after that ranking. The brands are ranked by
+  their stock at sale price, and their days to rotate are that stock over the
+  90-day pace: the admin's figure with the cost cancelled out.
+- **What stays for everybody**: stock, sales, the stock and its excess at sale
+  price, and the decision (hold, promote, liquidate), with the liquidation
+  queue's size and money at sale price. A decision is computed from cost too.
+  It is a recommendation, which the owner kept.
+- **The page draws what the answer carries, never the role**
+  (`utils/stockCost.ts`), so a label cannot sit over figures of the other kind.
+  Without the cost:
+  - no capital-at-risk panel;
+  - no cost or GMROI column;
+  - no margin or NPV in a row's details;
+  - no suggested discount or carrying saved, since the largest discount that
+    keeps a margin gives the margin away;
+  - the matrix and the dead-stock list measured at sale price;
+  - the CSV without those columns.
+- Held by `tests/unit/test_stock_cost.py` (the rule, and the four routes for
+  every role), `tests/integration/test_stock_cost_hidden_pg.py` and
+  `components/__tests__/StockOverviewCost.test.tsx` (the page on both answers).
+  The integration test asks each reader on a live Postgres, then changes every
+  purchase price by a different factor. Nothing anybody else is shown may
+  move, the decisions aside. A field added later is held the same way.
 
 ### Revenue Prediction (LightGBM)
 - Trains on ~780 days of historical daily revenue data from `gold_daily_revenue`
@@ -1017,12 +1373,153 @@ Telegram-id через запятую, пустой по умолчанию, к�
 `/api/revenue/forecast` отдаёт `planned_promotions` только тому, у кого есть
 её view, остальным — null (`web/routes/api/analytics.py`).
 
-**Фаза 2 — реклама** (расход из Meta по дням, план бюджета на месяц) не
-построена.
+**Фаза 2 — реклама**: расход из Meta по дням импортируется с ревизии 0043
+(«Ad spend from Meta» ниже), без экрана; план бюджета на месяц не построен.
 
 **Откат ниже 0039** — сдвиг штампа (`alembic downgrade 0038_order_discounts`
 образом migrate на 0039, см. «Rolling back below a revision»); таблицы и их
 строки остаются.
+
+### Ad spend from Meta (revision 0043)
+
+The owner wants to know what a new customer costs: new retail customers fell
+about 40 % since summer 2026, and nothing in this system knew the ad spend
+(`app.manual_expenses`, the ROAS card's hand-typed input, held zero rows). The
+owner chose «Импорт из Meta» on 2026-12-02. This is the backend: no screen
+yet. The chart of the cost per new customer comes after a mockup on real
+data.
+
+**What is stored.** Three tables (revision 0043). `app.ad_spend_daily` holds
+one row per (platform, ad account, campaign, day): the spend in the account's
+own currency, the currency code, impressions, clicks, the campaign's name, and
+`fetched_at`. `campaign_id IS NULL` is the account's own total for the day,
+asked of Meta at `level=account`. It counts archived and deleted campaigns,
+which the `level=campaign` breakdown leaves out (Meta's "Manage your ad
+object's status"), so it is never the sum of the campaign rows.
+`app.ad_accounts` holds Meta's facts about each account (name, currency,
+time zone, status) and the import's progress. `bronze.nbu_rates` holds the
+NBU's official rate per (currency, day). Nothing converted is stored: the
+reader multiplies each day by its rate, and the original currency and amount
+are never rewritten. `platform` is `meta` today, so TikTok or Google can join
+the same table later. The spend is in `app` because Meta keeps insights 37
+months (error 3018), after which these rows are the only copy; the rates are
+in `bronze` because the NBU answers any past date.
+
+**How it runs** (`core/ad_spend.py`, job `meta_ads_sync`, daily 06:10 Kyiv).
+Days are the ad account's own, in the time zone Meta dates its spend in, and
+today is never pulled. A first run for an account backfills from 2023-12-01,
+or from 37 months back if that is later, a calendar month at a time, oldest
+first, each month in one transaction with the account's progress. Every later
+run pulls again from the day after `synced_through`, or from 7 days back if
+that is earlier, because Meta revises recent spend. Inside those 7 days a row
+Meta no longer lists is deleted, unless Meta answered the range with no row
+at all, which deletes nothing: a glitch would otherwise lose the window's
+oldest day for good. Older rows are never touched. A range Meta
+finds too much (100/1487534, or a timeout) is halved and asked again, down to
+one day, which is the advice of Meta's "Limits and Best Practices" for
+synchronous calls; asynchronous report runs are not needed for one account's
+month. Then the NBU's rate is asked for each new day of a non-UAH account
+(`core/nbu_rates.py`). A day the NBU published nothing for gets the last rate
+published within 7 days before it, and the row names that day (`rate_date`).
+The answer says so too (`rates.carried_forward`), and the day is asked again
+for 30 days.
+
+**The client** (`core/meta_ads.py`) asks `GET /v27.0/act_<id>/insights`
+(`KS_META_API_VERSION` overrides the version) with `time_increment=1`,
+`limit=500`, following `paging.next`. The token goes only in the
+`Authorization: Bearer` header. A `paging.next` link is followed only on
+graph.facebook.com, with any `access_token` taken out of it. Every message
+Meta sends back is redacted before it becomes an exception, a log line or a
+stamp. With `KS_META_APP_SECRET` set, each request carries `appsecret_proof`.
+Throttling (4, 17, 32, 341, 613 and 80000 to 80014) backs off exponentially,
+5 s doubling to 120 s, at most 5 tries and 600 s of waiting a run. The wait is
+Meta's own estimate from `X-Business-Use-Case-Usage` when it sends one, and a
+wait over 5 minutes is given up until the next day. Usage past 75 % in any
+usage header slows the next request. An invalid or expired token, a missing
+`ads_read`, an unknown account, a retired version and a range past 37 months
+are each their own exception class, and none is retried.
+
+**What it costs.** For one account, a daily run makes 3 Meta requests: the
+account's facts, and the 7-day window at the two levels, one page each below
+70 campaigns a day. A USD account adds 1 NBU request per new day. The
+backfill makes about 75 Meta requests (37 months × 2, plus a page per 500
+rows), plus up to about 1 100 NBU requests for a USD account, within one run.
+Meta counts its ads_insights quota per ad account per hour.
+
+**What a failure looks like.** The run never raises. Its verdict is the row
+`app.ad_spend_daily` of `meta.mirror_state`: `failures_since_ok` counts the
+runs failed in a row, and `last_error` holds the class and a redacted message.
+One account failing does not stop the others, and the NBU failing keeps the
+spend and fails the run. `/api/health` publishes `meta_ads`: `configured`,
+`accounts`, `last_ok_age_s`, `last_attempt_age_s`, `failures_since_ok`,
+`last_error_class` (never the text) and `synced_through`. The block is
+`{"configured": false}` without a token or an account id, and null when
+Postgres cannot be read. The canary pages `meta_ads_sync_failing` (WARN) when
+two runs in a row have failed and the last success is more than a day old (or
+there has never been one), or when nothing has succeeded for three days. One
+day missed by a deploy costs nothing: the next run starts where the last one
+stopped.
+
+**The endpoint**, `GET /api/marketing/ad-spend` (tab `marketing`,
+`core/ad_spend_read.py`), takes `period` or `start_date`+`end_date` (the
+dashboard's `parse_period`, its validators and its range cap),
+`granularity=daily|monthly` and `by_campaign`. It answers only the days the
+import covers (`spend_from`..`spend_through`, cut to what every configured
+account covers), so the current month ends yesterday. A day without a row
+inside that span spent nothing. For each point it gives `spend_uah`, and per
+account `spend` in its currency and `spend_uah`. `new_customers` counts
+people by Silver's `is_new_customer`, the first of the four definitions of a
+first purchase above (retail, active sources, returns left out): the
+dashboard's own statement grouped by day, and a test holds each month to
+`/api/customers/insights`. `cost_per_new_customer` is spend in UAH over those
+people, null when there were none or a rate is missing. With `by_campaign`,
+each point also lists its campaigns and `unlisted`, the part of the account's
+total no listed campaign accounts for. The answer also carries `rates`
+(carried-forward and missing days) and `accounts` (time zone, status,
+coverage). Spend days are the account's own and order days Kyiv's, which are
+the same days when the account's time zone is Kyiv. It answers 503 "not
+configured" without a token while nothing is imported, and 503 "not imported
+yet" with one. Stored spend is served without a token, with `configured:
+false`. A failed read is a 503 naming `ad_spend`.
+
+**The ROAS card is unchanged.** `/api/traffic/roas` still divides by the
+hand-typed `app.manual_expenses` (category `marketing`, by platform). To read
+this source later, it should take Meta's spend from the account totals
+(`campaign_id IS NULL`), converted through `core.ad_spend_read`. It should
+ignore the hand-typed facebook and instagram rows for the days the import
+covers, or they would count twice. Keep the hand-typed rows for platforms
+nothing imports, and say which source each figure came from. That is the
+owner's decision, together with the chart's mockup.
+
+**To turn it on** (the owner, in Meta Business Settings; no value of it goes
+into the repository):
+
+1. Users → System users → Add: a system user with the *employee* role
+   (Meta advises against working through the admin one).
+2. Accounts → Ad accounts → the shop's account → Assign people → that system
+   user, with **View performance** (the `ANALYZE` task, "run reports").
+3. The system user → Generate new token → the business's app → the
+   permission `ads_read` → expiry **Never**. (Meta calls 60-day tokens the
+   safer practice. This import has no refresh, so a 60-day token would stop
+   it on day 61.)
+4. On the host, back up `.env` first, as "Copies of `.env`" above says, and
+   keep it mode 600. Then add to `/opt/key-api-bot/.env`:
+   `KS_META_ACCESS_TOKEN=<token>` and `KS_META_AD_ACCOUNT_IDS=<ad account id>`
+   (comma-separated for several; `act_` is optional). Optionally add
+   `KS_META_APP_SECRET=<app secret>`, after which Meta can be told to require
+   the proof (the app's Advanced settings, "Require app secret").
+5. `docker compose up -d web`. A changed `.env` needs the container
+   recreated, which `up -d` does. Then either wait for 06:10 or have an admin
+   call `POST /api/jobs/meta_ads_sync/trigger`. The backfill runs in that
+   first run. Check `/api/health` → `meta_ads`, then
+   `/api/marketing/ad-spend?period=last_month&granularity=monthly`.
+
+**Not verified until a real token exists**: whether the account's time zone
+is Kyiv, and how far back the account actually has spend. Also unverified
+against this account, though each is documented by Meta: how many campaign
+pages a month makes, the exact codes Meta answers for a system user missing
+from the account, and whether `level=campaign` omits the shop's archived
+campaigns (the `unlisted` remainder will show it).
 
 ### Telegram Bot
 - Sales summary reports by source
@@ -1332,10 +1829,12 @@ any group (`SmsAudienceGroup`, at most `MAX_AUDIENCE_GROUPS` = 5).
   refused strictly (`extra="forbid"`, strict types, a 400 that names the
   group). A test holds the JSON form to the flat one: same keys, same bounds.
 - **One group selects what the audience selected before groups.**
-  `tests/sms_segments_legacy.py` freezes the query as it was on main at
-  5b4d1c61, and `test_sms_audience_groups_two_engines.py` runs it beside the
-  current one for every filter: the same rows, on PostgreSQL — and on DuckDB
-  too until step 14's S14-08 left Postgres the audience's only engine. On
+  The query as it was on main at 5b4d1c61 was run once on the fixture of
+  `test_sms_audience_groups_two_engines.py`, and its rows are the literal in
+  `tests/integration/golden/sms_audience_before_groups.json`; that test holds
+  the current query to them for every filter: the same rows, on PostgreSQL —
+  and beside the old query on DuckDB too until step 14's S14-08 left Postgres
+  the audience's only engine. On
   production on 2026-10-17, group B alone through both: zero rows different.
 - **A group's window is its own.** `scored` reads everyone inside the widest
   window and a narrower group carries `recency <= ?` in its own flag, so a
@@ -1433,6 +1932,43 @@ On production on 2026-10-17, the new code's own SQL beside plain SQL: «2+ с
   people's own requests, one rejection can be a temporary block, and the rule
   can change without a clean-up. On production on 2026-10-18 it removed 17 of
   18 104 people from "all buyers".
+
+**«Кроме тех, кто…»: exclusions** (owner's request, 2026-11-30: «исключить
+купивших за период и другие фильтры»). Groups only OR, so until then the one
+exclusion was the follow-up's "bought since the first campaign".
+
+- **The block.** It sits under the groups: up to three rules
+  (`MAX_EXCLUSION_RULES`), each one sentence. A number any rule names gets no
+  SMS and is in neither arm.
+- **Two kinds of rule.**
+  - **bought** — «Купил(а) [бренд / категорию / промокод] [в канале] [за
+    период]». Content and period are one order line's. It counts every sales
+    type on revenue sources, never a return or cancellation: the follow-up's
+    rule.
+  - **sms** — «Получил(а) SMS за последние N дней | в кампании X». It counts
+    a sent campaign's target members whose message the gateway took; a
+    control never counts.
+- **By number, after the dedupe.** A number is named when any buyer record
+  with the same last nine digits matches. The rule is applied in `screened`,
+  after the one-SMS-per-phone dedupe (`core/sql_dialect.py`). So every
+  remaining number keeps the record that won it and its arm
+  (`assign_arm` hashes the buyer). A per-buyer flag before the dedupe would
+  promote a sibling with another arm. That is what the shared-number tests in
+  `tests/integration/test_sms_exclusions.py` refuse.
+- **Why every sales type.** Groups still count only the campaign's sales
+  type. Measured on 2026-11-30 on the Black Friday audience (9 305 numbers):
+  "bought since 26.11" removed 449 numbers, 405 of them targets. Seven of those
+  bought only in the offline store, which a retail-only rule would have
+  missed.
+- **Transport.** `exclude` is a JSON array, refused strictly like `or_groups`
+  (`exclude[i]: …`). It is accepted by the preview, the CSV and the freeze,
+  and refused beside `follow_up_of`. Without it the SQL, the response and the
+  frozen criteria are byte-identical to before.
+- **What comes back.** With rules, the response adds a funnel stage
+  `notExcluded` and `exclusions[]` (`matched`, `removed`, `removedTarget`,
+  `onlyHere`). The frozen `criteria.exclude` records each rule with
+  `resolved` dates, so a campaign says which days it excluded.
+- **When it is decided.** Exclusions are evaluated at freeze, not at send.
 
 ### Where a sign-in returns (`next`)
 
@@ -1788,7 +2324,12 @@ through `/message/status.json`. What replaced that:
 
 - **Batches and timeouts.** `RECIPIENTS_PER_REQUEST` is 1 000. A send request
   waits `send_timeout` (120 s), and every other gateway call waits 20 s.
-  nginx gives the send path 300 s.
+  The send and its "send the rest" get 300 s in nginx and in the app's own
+  request timeout (`web.middleware.SLOW_ENDPOINT_PATTERNS`). Until 2026-11-29
+  the app cut both at 30 s, because their paths carry the campaign's name and
+  `SLOW_ENDPOINTS` holds exact paths. So a roster above ~6 500 was answered 504
+  mid-send while every batch still went out (the Black Friday follow-up of
+  8 178 took 42 s).
 - **Each batch on record at once.** It is written as soon as it lands
   (`record_sms_send(final=False)`). The final write fills only what is still
   empty, so a delivery report that landed in between keeps its status.
@@ -1854,7 +2395,15 @@ languages.
 the same day — a "last day" push. As an ordinary campaign it would re-draw a
 control and message part of the first one's. So `follow_up_of=X` on the
 preview and the freeze makes the roster exactly X's target members whose
-message was accepted, less current opt-outs, `holdout_pct` forced to 0. X must
+message was accepted, less current opt-outs and anyone who has bought since X
+went out, `holdout_pct` forced to 0. "Bought" is X's results' own rule for a
+purchase (either the member's record or one on the same last nine digits of
+the phone, not a return, an active source, at or after the send), so whom the
+follow-up leaves out is whom X's results count as converted (owner's decision
+2026-11-29; `excludesBoughtSinceRoot` in the frozen criteria, and the funnel's
+last stage is `notBought`). "Accepted" is a message id, or `delivery_status =
+'Accepted'` without one, which only a repair writes: 782 members of
+black-friday-2026-11-26, whose ids were never matched back. X must
 be sent and not itself a follow-up (followers point at the root). Any audience
 parameter beside it is a 400, not ignored. The link is `"followUpOf"` inside
 the stored `criteria` JSON — no column, so no revision — read in Python, not
@@ -1876,7 +2425,20 @@ whole reason the group is read from the source now.
 
 ### Expense API Limitation
 - Order expenses available via `include=expenses`
-- Global expenses (Facebook, taxes) NOT available via KeyCRM API
+- Global expenses (Facebook, taxes), the payment journal, supplier receipts and
+  write-offs are NOT available via KeyCRM API (its whole OpenAPI document,
+  `docs.keycrm.app/api.yaml`, read 2026-12-08)
+- **The bank statement is**: `GET /payments/external-transactions` serves every
+  operation of the bank accounts connected to KeyCRM, both ways, from
+  2023-12-01, with the payment's purpose as text and no expense article. The
+  hourly `bank_statement_sync` keeps it in `bronze.bank_transactions`
+  (revision 0046, `core/bank_statement.py`). `filter[created_between]` (UTC)
+  is its one date filter; any other filter is a 400. KeyCRM allows 20
+  requests a minute per key, shared with the order sync and the shop's bot,
+  so the job waits 6 s between requests and asks at most 60 a run: the
+  history lands over about a dozen runs, read a UTC
+  month of `created_at` at a time, with no cursor — the counts per month are
+  the progress
 
 ### Scheduled checks and when they run (Europe/Kyiv)
 
@@ -1889,13 +2451,227 @@ whole reason the group is read from the source now.
 | `dq_mirror_landing` | 07:30 | Postgres alone and ClickHouse against it, tolerance zero: the UTM verdicts' completeness, Gold's two grains, the order-version archive's liveness, the buyers' completeness, ClickHouse's Silver round trip and Gold, its archive. Reconciliation A against DuckDB went in step 14's S14-12 |
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
 | `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
+| `bank_statement_sync` | every 1 h at :23, not 05:23 | The bank statement KeyCRM holds into `bronze.bank_transactions`: the last 7 days again, the totals compared, months that differ re-read (≤ 60 requests, 6 s apart); canary `bank_statement_sync_failing` (WARN) |
+| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
+| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
+| `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |
+| `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0043). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
 | `traffic_report` | daily 09:45 | last complete week's attribution to the admins — sends once, then quiet |
+| `store_report` | daily 10:00 | the offline store's last complete week to the admins and `KS_STORE_REPORT_RECIPIENTS` — sends once, then quiet; its row in `weekly_report_sends` is sales type `offline` |
 | `bot_memory_watch` | every 30 min (bot) | бот сторожит свои 512 МБ тем же evaluator'ом; предыдущий сэмпл — в `data/memory-bot-last.json` (OOM-счётчик ядра сбрасывается при recreate) |
+
+**Who executes a job: Python, or a Rust process — and one run at a time**
+(K0 of the Rust plan, `core/job_lease.py`). Every job above can be handed
+to a Rust worker on its own, and no job runs in two processes at once.
+
+- **The switch** is a row of `meta.chain_watermarks`, key
+  `executor:<job_id>`: exactly `rust` (byte for byte, no trimming or case)
+  and the job is Rust's; anything else, no row included, and it is
+  Python's. No row exists until somebody switches a job, so until then
+  every job runs here as before. Read by both sides before every run,
+  written only by `scripts/job_executor.py`:
+  `docker exec keycrm-web python /app/scripts/job_executor.py set ch_sync rust`,
+  and back with `… set ch_sync python` — no deploy, no restart, the next
+  tick reads it; `… show` lists every job, its switch and who holds its
+  lease. The CLI refuses a job the scheduler does not register.
+- **The lease** is `pg_try_advisory_lock(key)`, session-level, taken by
+  whoever the switch names just before a run and released after it. Not
+  granted is `skipped`, not an error, and the next tick asks again. The key
+  is the bigint whose hex is `6b734a4c` and then the first eight hex digits
+  of sha256(job id) (`lease_key`; `ch_sync` is 7742613876423907721), a
+  prefix no other advisory key here uses. Python holds its leases on one
+  session of its own (`application_name` `ks-web-jobs`), never a pooled
+  connection; a session's locks are re-entrant, so two runs of one job
+  inside web — a catch-up beside its scheduled twin, a lever beside the
+  minute tick — both hold it, as both ran before. `_heavy_job_lock` and the
+  order it keeps are untouched: the lease is taken before the job's body.
+- **Every way into a job's body goes through it**: its schedule, a
+  catch-up, a first-run delay, `POST /api/jobs/{id}/trigger` (one wrapper,
+  `_add_job`'s), and the two admin doors that call a job's method
+  themselves — `/api/warehouse/refresh` and `/rebuild-silver`
+  (`pg_warehouse_derive`) and `/api/reconcile` (`dq_reconciliation`) —
+  which answer 409 rather than run beside another process or a Rust-owned
+  job. `dq_mirror_landing`'s ClickHouse comparison, which ships Silver and
+  derives Gold into `ch_sync`'s tables, holds `ch_sync`'s lease for the
+  ship and the comparison whoever the switch names (`claim_job_lease`, the
+  lease alone; five tries 30 s apart, never a wait), and a lease still held
+  ships nothing and files `gold_values_unwatched` naming the holder. Not
+  fenced, and K2's to fence with the order tables: the sync doors that run
+  the same work through `sync_service` (`/api/sync/resync`,
+  `/refresh-statuses`, the buyer syncs). Names with a `:` are left to the
+  Rust worker's own leases (`ch_sync:shadow`); no scheduler job carries one.
+- **When Postgres cannot be asked** a job runs in Python without a lease,
+  as before, except one this process last saw switched to Rust, which stays
+  skipped; one WARNING says so, and one INFO when it answers again. A lease
+  whose session ended during the run is an ERROR at its release.
+- **Each skip is one line in the log**: INFO for Rust's turn, WARNING for a
+  lease held elsewhere, naming the holder.
+- **`KS_JOB_LEASES=off`** (in `.env`, then `up -d web`) turns all of it
+  off — no switch read, no lease — and must never be used while a job is
+  switched to Rust. So must a rollback of web to an image from before K0:
+  switch every job back to `python` first.
+- **`ch_sync` is the Rust worker's since 2026-12-02 21:34 UTC**
+  (`executor:ch_sync` = `rust`; the way back is `… set ch_sync python`,
+  and Python's next hourly tick ships). The worker ships `silver.orders`,
+  `gold.daily_revenue` and `history.order_versions` at :47 past every hour.
+  `dq_mirror_landing`'s ClickHouse comparison still ships a copy of its own
+  at 07:30 before it compares, so it judges Python's derivation and never
+  the worker's. The worker's copy is judged at night by
+  `rust_shadow_check`, which reads the live copy against Postgres whenever
+  the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
+- **К2's shadow** (revision 0041, the Rust plan's К2 step 3). While
+  `KS_WORKER_SHADOW` lists `k2` (web and the worker read the same `.env`),
+  every call of a К2 writer — the eight `upsert_*` and the buyers step's
+  answers from KeyCRM — is journalled before it writes (`core/k2_journal.py`:
+  `meta.k2_journal`, each payload once in `meta.k2_payloads` by its sha256),
+  and the worker replays the journal every minute into the thirteen `*_rust`
+  tables (`ks-worker k2-replay`, lease `k2:shadow`). Journalling never fails
+  or slows a write past 5 s; a batch it loses is counted on
+  `meta.mirror_state['rust_shadow.k2.journal']`, and it stops at 10 000
+  unreplayed batches or 1 GiB of bodies. `python -m core.rust_k2_shadow seed`
+  (in web, once, after the variable is set) copies the live tables into the
+  shadows under the writers' leases; nothing is replayed before it.
+  `rust_k2_shadow_check` holds the same leases, lets the worker catch up and
+  compares every pair and the movements since the seed; after a judged night
+  it deletes what the previous night compared. The admin's sync of every
+  buyer and the UTM comment restore write outside the journal: a run of
+  either during the shadow shows up as a difference, and is cured by a seed.
+- **К2's live write** (revision 0042, К2 step 4). Fetching from KeyCRM and
+  the sync's schedule stay Python's until К5; what moves is the write, one
+  landing at a time. A landing is switched by a person, live, with nothing
+  deployed: `docker exec keycrm-web python /app/scripts/job_executor.py set
+  k2:<landing> rust`, and back with `python` (the row `executor:k2:<landing>`
+  of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
+  refuses a landing the worker does not write live
+  (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
+  `products`, `offers`, `stocks`, `orders` and `buyers`, all eight of К2's
+  landings since chain 4's buyers). A switched
+  writer journals its batch `live` and waits up to 30 s; the worker's live
+  loop (`k2_live.rs`, in `run`) looks every second and claims the oldest live
+  batch younger than 30 s
+  (`claimed_at`), re-reads the switch and the revision, checks the chain's
+  owner rows instead of claiming them, writes it as Python's writer does and
+  stamps its answer, which Python returns as its own. A catalogue write
+  (revision 0044) keeps chain 6's record of its write instants, the row
+  `writes:<table>`, through two SECURITY DEFINER functions that run Python's
+  own record statements on that row alone and only the worker's login may
+  call (`meta.k2_catalogue_record_open`/`_close`, `k2_catalogue.rs`); after
+  a products write commits, the worker keeps the catalogue's history,
+  `app.catalogue_versions`, as Python does and by the same
+  `KS_ANALYTICS_CAPTURES` (`catalogue_versions.rs`), and a history that
+  fails is stamped on its row and said at ERROR, never refusing the batch.
+  The inventory chain's two (`landing/offers.rs`, `landing/stocks.rs`)
+  check all six of its owner rows, as each of Python's two writes claims
+  all six, and a stocks write names its movements from the live allocator,
+  `app.stock_movements_id_seq`, after Python's floor puts it above every
+  stored id: one writer of `app.stock_movements` at a time, and the
+  landing's switch says which. Revision 0042's grants cover both; nothing
+  is added. Switch `stocks` before `offers`, or both in one sitting: the
+  stocks shadow reads the offers' shadow for each movement's product, a
+  switched landing's shadow is fed no longer, and with `offers` alone
+  switched an offer new since would show at night as
+  `rust_k2_movements_differ`, a difference of the shadow and not of the
+  live tables.
+  The orders (chain 3, `landing/orders/live.rs`) are handed over at the one
+  call every order step makes, `core.sync_service.land_orders`: the minute's
+  window, the full sync's chunks, the 05:15 refresh and the repairs by id,
+  under the locks they already hold. The worker runs Python's transaction
+  statement for statement: the read before the latch (an idle batch answers
+  from it, no owner row looked at), the 60 s statement timeout, chain 3's
+  four owner rows checked, the decision under lock, the stale expenses
+  deleted and kept in `app.expense_deletions` with their stamp (by
+  `KS_ANALYTICS_CAPTURES`), the expenses written, the headers, a version of
+  every header that moved archived in `app.order_versions` by Python's own
+  statement, the lines, the watermarks and the derivation's mark in a
+  savepoint inside a savepoint. Its answer is `UpsertResult` and the
+  expenses in their state, read back as the writer's own return
+  (`pg_orders_write.result_of_live_answer`); its refused orders are under
+  `refused_orders`, never `refused`, the protocol's word. It leaves to Python
+  a batch holding an order Python refuses (the repairs ledger Python's words
+  for it in `app.order_backfill_misses`), a value Postgres refuses (Python
+  writes it order by order) and a capture that fails. Revision 0042's grants
+  cover it; nothing is added. Orders are switched only after seven clean
+  nights of their shadow, and never before the owner's yes.
+  The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the
+  buyers step's write, `core.sync_service.land_buyers`, and only there: the
+  admin's sync of every buyer is not journalled and stays Python's. The
+  worker runs `upsert_buyers`' transaction for each portion of 500: the 30 s
+  statement timeout, chain 4's three owner rows checked, the buyers upserted
+  in id order and each one's contacts deleted and written again, the
+  derivation's mark in a savepoint inside a savepoint, then the verdicts in
+  a savepoint of their own. Each verdict is decided by the gender
+  classifier's Rust copy and written by Python's own statement: beside the
+  name it was decided from, never over a human's decision, never a rewrite
+  of an equal verdict, stamped once for the batch by the worker's UTC clock.
+  A Postgres error there marks the portion's verdicts stale
+  (`rules_version = 0`) for the hourly `derive_gender_pg`, which stays
+  Python's. A portion Postgres refuses with a data error is written again
+  buyer by buyer. The write waits 10 s for its connection and has 120 s
+  from it, Python's two limits. Its answer is `upsert_buyers`' return and the
+  ids it skipped, `{"buyers", "skipped"}`, read back as the writer's own
+  (`pg_buyers_write.result_of_live_answer`), so `BuyersRefused` and the
+  watermark are what Python's write makes them. It leaves to Python a batch
+  its shadow refuses or cannot say, one holding a `-0.0`, a classifier whose
+  tables the build cannot use, and any failure but a data error, a lock the
+  worker's login gives up after its 5 s included. Revision 0042's grants
+  cover it; nothing is added. Buyers are switched only after seven clean
+  nights of their shadow, and never before the owner's yes.
+  Python writes the batch
+  itself when the worker refuses it (`answer.reason`: `write`, `owner`,
+  `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
+  has not claimed it in 30 s (taken back; then Python asks nobody for 5
+  minutes). Each is said at ERROR, counted on
+  `meta.mirror_state['rust_k2.live']`, and named by the night as
+  `rust_k2_live_fallback` (WARN, digest). A claimed batch never answered
+  raises in the writer after 120 s more, as a failed write does. The night
+  skips a switched landing's shadows. The worker may write no
+  `meta.chain_watermarks` row (no `executor:` switch is its to write). The
+  loop takes the worker's own pool and opens no connection of its own: the
+  login `ks_rust_worker` has four, the pool's two (`KS_PG_POOL_MAX`) and the
+  run's lease's one. #444 gave it a pool of two beside them, and from its
+  deploy on 2026-12-05 the shadow's replay could not connect
+  (`too many connections for role`) until the fix;
+  `tests/unit/test_rust_worker_connections.py` adds them up.
+- **The gender classifier's Rust copy** (`rust/crates/ks-worker/src/gender.rs`,
+  the owner's decision of 2026-12-05). Once `buyers` is switched, chain 4's
+  live write decides each buyer's verdict with it in its own transaction, as
+  Python's `upsert_buyers` does, so `core.gender.classify` has a second copy;
+  the hourly `derive_gender_pg` keeps Python's, and so does every batch the
+  worker leaves to Python. Beside the live write, two commands call it:
+  `ks-worker gender --names FILE` (a JSON list of names in, the four stored
+  values of each out) and `ks-worker gender-check`, which decides again,
+  read-only, on one connection, as the worker's login, every stored verdict of
+  the current `RULES_VERSION` that a human did not set, and prints the
+  differences by kind and the buyers' ids, never a name (exit 0 all alike, 1 a
+  difference, 2 it could not run). Built and tested; not yet run on
+  production. The copy's tables are Python's: `tests/rust_gender_contract.py`
+  exports the sets `core.gender` folds, its endings and character classes,
+  and what CPython 3.14 does to the text — NFC, `lower()` with its final
+  sigma, `\d`, measured from the interpreter, because the
+  `unicode-normalization` crate is Unicode 18, the toolchain's `to_lowercase`
+  17 and Python 3.14's database 16.0.0 — into
+  `rust/contract/gender_tables.json`, which the worker embeds, and writes the
+  contract `rust/contract/gender.json` (every line of the classifier reached,
+  every dictionary entry, Python's verdict for each) that `cargo test` holds
+  the copy to. **A change to `core/gender.py`, `core/gender_data.py` or
+  `RULES_VERSION` regenerates both files in the same change** (`python
+  tests/rust_gender_contract.py`, on Python 3.14), or
+  `tests/unit/test_rust_gender_contract.py` fails. A change to
+  `core/gender.py`'s code also moves the digest the Rust copy pins
+  (`PORTED_FROM`), and a bump of `RULES_VERSION` the constant beside it, so
+  `cargo test` fails until the Rust copy is ported to match. The K2 job sends
+  200 000 names drawn from a fixed seed through both copies on every pull
+  request, tolerance zero, and runs the check against seeded verdicts. The
+  3.14 patch moves under CI (`setup-python`) and production
+  (`python:3.14-slim`) alike, so the drift test measures the tables again on
+  every run. The Hangul syllables stay out of them, left to the arithmetic
+  CPython and `text.rs` both apply: 3.14.2 reports no decomposition for a
+  syllable and 3.14.10 its jamo, while NFC answers alike.
 
 **`freshness_orders` judges when the order step last wrote, not the
 watermark's value** (2026-10-29). `last_sync_orders` holds KeyCRM's newest
@@ -2053,8 +2829,8 @@ draws a missing glyph as `.notdef` in silence, so `_text`/`_len` split a
 string on `brand.FALLBACK_CHARS` and draw those characters from DejaVu at
 the same size; where DejaVu *is* the primary face the run is the same file
 and the output is identical, which is why it is unconditional rather than a
-branch. `tests/unit/test_brand_fonts.py` computes the gap from the shipped
-files and fails if `FALLBACK_CHARS` drifts either way. The brand book itself
+branch. `tests/unit/test_brand_fonts.py` reads the shipped files and fails
+if any character a picture draws lands in a face without its glyph. The brand book itself
 is outside the repo; see the memory note `reference_brand_book`.
 
 **The shop bot's voice rules apply to what the report says**, where they
@@ -2165,8 +2941,9 @@ production, so the first delivery is Monday 2026-09-14.
 This was the **only** `chat_ids` override in the repository that can widen an
 audience rather than narrow one until the Monday question about promotions
 (revision 0039) joined it on the same terms — `KS_PROMO_ASK_RECIPIENTS`, a
-list a human typed, empty by default; `tests/unit/test_alert_recipients.py`
-names both at the site of the guard.
+list a human typed, empty by default — and then the store report
+(`KS_STORE_REPORT_RECIPIENTS`, below); `tests/unit/test_alert_recipients.py`
+names all three at the site of the guard.
 
 Same shape as the sales report otherwise: last complete Monday–Sunday week, a
 daily tick against its own ledger (`traffic_report_sends` — its own table,
@@ -2175,6 +2952,77 @@ not one), the rich form with plain text under it, campaigns ranked by hryvnia
 moved rather than by percent, and one picture — the sales report's channel
 chart fed platform totals, so the two reports do not grow two visual
 languages for one idea.
+
+### The third weekly message: the offline store
+
+`core/store_report.py`, job `store_report`, daily 10:00 Kyiv. The sales
+report is the online shop's (`retail`); the store (KeyCRM source 7, sales
+type `offline`) was in no weekly message. Its first weeks showed which
+numbers move it, and the report carries those rather than the online
+report's (owner's decision, 2026-12-07):
+
+- **The receipt**: revenue, receipts, the average receipt, **items per
+  receipt** and the **share of one-item receipts**, beside the week before.
+  The products most often bought alone (two receipts or more) are listed
+  open, the week's best sellers under a fold.
+- **A phone on the receipt** (`buyer_id` present): a receipt without a buyer
+  cannot be written to again, so the share is a habit at the till.
+- **New and returning are people**: Silver's `is_new_customer`, and a buyer
+  whose first paid day in the store came before the receipt's day.
+- **Margin at today's purchase price**, as /margin takes it (one price per
+  SKU, `MAX(purchased_price)`), on what was paid: each order's costed lines
+  carry their share of its paid total, so a receipt's discount lowers the
+  margin. Lines without a purchase price are left out of it.
+- **By day and by time of day** (`HOUR_BLOCKS`: before 12, 12–16, 16–19,
+  19 and later, in Kyiv), because that is how shifts are set.
+
+**A free order is not a receipt.** Goods out and nothing paid would be a ₴0
+receipt with several items and move every average. It is a certificate
+redeemed (its money counted when it was sold, the owner's 2026-11-14 rule
+for retail) or goods given away, and nothing in the data tells the two
+apart, so the line of its own says both (how many, the goods' value) and
+nothing else counts them. A gift certificate's own line is left out of the
+two product lists — it is money, sold alone by nature — and its receipt
+counts everywhere else.
+
+**It looks like the sales report, because the owner said the first one did
+not** (2026-12-07). Same order, same tags, same pictures:
+- the card;
+- three sentences in a blockquote: the verdict and revenue, then why it
+  moved, with the lever in bold;
+- the numbers beside last week's;
+- why revenue moved;
+- by day;
+- then the store's own: by time of day and the two product lists;
+- how to read it, and the dashboard button.
+
+The card is the sales report's card (`_draw_header`, `_draw_headline`,
+`_stat_cell`, `_draw_marks`), with receipts, the average receipt and items
+per receipt in its three cells. The waterfall and the days chart are the
+sales report's renderers, handed the store's week through
+`core.store_report.weekly_view` (receipts for orders); the waterfall takes
+`words` so it says "receipts". The hours chart is the days chart's
+`render_grouped_bars`. All of it lives in `core/store_report_image.py`, and
+none of it draws on its own.
+
+The verdict (z against the store's own weeks, `fetch_weekly_series`) appears
+once there are six of them, as in the sales report.
+
+The job is the sales report's: the last complete Monday–Sunday week, a daily
+tick, the readiness gate on Gold, a refused read deferring to tomorrow, and
+the same ladder — the rich form, then the card with the plain report as its
+caption, then plain text. It obeys the same rollback switch,
+`KS_WEEKLY_REPORT_RICH=0`. **Its ledger is the sales report's**,
+`weekly_report_sends` under sales type `offline` — the table is keyed by
+sales type and the store is one, so no revision and no shared row with
+`retail`. A week with no receipts is neither sent nor recorded.
+
+**The audience is the traffic report's rule**: the admins and
+`KS_STORE_REPORT_RECIPIENTS`, a comma-separated list of Telegram ids a human
+typed, empty by default. The store's director is the obvious reader, and
+adding them is a line in `.env`, never derived from dashboard permissions.
+Language as everywhere: Ukrainian unless the reader is an admin or chose
+otherwise.
 
 ### The conversation must always be re-enterable
 `/report`, `/search` and `/settings` — and the reply-keyboard buttons standing
@@ -2838,7 +3686,7 @@ migration now stops both in one place instead.
 
 **Deploying it needs all three images, migrate first.** `REQUIRED_REVISION`
 moved to `0010_order_versions` at the time and `require_revision` raises on any
-mismatch, ahead or behind. It is `0039_promotions` today, and every
+mismatch, ahead or behind. It is `0043_ad_spend` today, and every
 revision since has inherited the same rule: rebuild and push `keycrm-migrate`
 alongside `keycrm-web`, and let `docker wait ks-migrate` finish first. The bot
 checks it too, but only in `initialise()`, so a running bot survives the
@@ -3634,8 +4482,9 @@ COUNT(*) FROM ( ... )` без имени производной таблицы; 
 двери зовут `reparse_router` без стора — `parse_full` для reclassify и CLI,
 `parse_incremental_locked` для остальных, — блок `utm_parse` и канарейка
 `utm_parse_mode_invalid` ушли, строка «→» находок `pg_order_utm_*` — та, что
-была при `postgres`. Обходы дверей — `tests/unit/test_utm_parse_doors.py`;
-разбор держится литерала того, что DuckDB писал на золотых фикстурах
+была при `postgres`. Двери проверены по поведению в
+`tests/unit/test_utm_parse_doors.py`: `/refresh`, `/reclassify` и CLI над
+Postgres, с отказом на усечённой бронзе; разбор держится литерала того, что DuckDB писал на золотых фикстурах
 (`tests/integration/golden/utm_parse.json`). Ниже — история.
 
 **Перепарсинг UTM обязан отгружаться сам.** Три админских эндпоинта и
@@ -4015,8 +4864,9 @@ buyers step skip the tick with the watermark held, the assistant's tools
 return `data_unavailable`, and a job's result names
 `{"reason": "read_unavailable", "surface"}`.
 `tests/unit/test_read_fallback_consumers.py` derives where every refusal
-stops, and `tests/unit/test_read_fallback_sites.py` holds every engine call
-of a router inside a `try` whose handler is exactly that `raise`.
+stops, and the route sweep in `tests/unit/test_read_fallback_http.py`
+(`TestEveryRoute`) holds every GET route of a tab that reads a store, and the
+goal page's writes, to that 503 when the engine fails, never a 500.
 
 Until step 14 a failure was answered from DuckDB and counted
 (`read_fallbacks`), and `KS_READ_FALLBACK=off` (production from 2026-10-09)
@@ -4485,4 +5335,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-11-20 (the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

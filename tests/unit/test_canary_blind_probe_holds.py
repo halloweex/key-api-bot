@@ -20,8 +20,7 @@ import pytest
 
 from bot import canary
 from bot.canary import (
-    BLOCK_KEY_PREFIXES, JUDGED_WITHOUT_PAYLOAD, defer_flaky, format_alert,
-    run_canary, unjudged_keys,
+    BLOCK_KEY_PREFIXES, run_canary, unjudged_keys,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,19 +52,24 @@ DELIVERED = ["dq_stale:mirror_landing", "mirror_failing:bronze.orders",
 
 
 class TestTheHeldSet:
-    def test_no_payload_holds_everything_judged_from_one(self):
-        """Mutation: drop the `delivered` loop — none of these is held."""
-        held = unjudged_keys(None, delivered=DELIVERED)
-        for key in DELIVERED:
-            assert (key in held) == (key not in JUDGED_WITHOUT_PAYLOAD), key
+    def test_no_payload_holds_every_delivered_key_but_the_probes_own(self):
+        """No answer: only the request's outcome and the TLS probe are judged.
+        Mutation: drop the `delivered` loop — none of these is held."""
+        held = set(unjudged_keys(None, delivered=DELIVERED))
+        assert held & set(DELIVERED) == set(DELIVERED) - {
+            "health_unreachable", "cert_expiring"}
 
-    @pytest.mark.parametrize("block,prefixes", BLOCK_KEY_PREFIXES)
-    def test_a_missing_block_holds_its_families_only(self, block, prefixes):
+    @pytest.mark.parametrize("block, held", [
+        ("data_quality", {"dq_stale:mirror_landing"}),
+        ("mirrors", {"mirror_failing:bronze.orders"}),
+        ("alerting", {"alerting_transport_failing"}),
+        ("derivation", {"derivation_marks_failing"}),
+        ("write_chains", {"report_ledger_pending"}),
+    ])
+    def test_a_missing_block_holds_its_own_delivered_keys_only(self, block, held):
         payload = _ok()
         payload[block] = None
-        held = unjudged_keys(payload, delivered=DELIVERED)
-        for key in DELIVERED:
-            assert (key in held) == key.startswith(prefixes), (block, key)
+        assert set(unjudged_keys(payload, delivered=DELIVERED)) & set(DELIVERED) == held
 
     def test_a_whole_payload_holds_nothing_new(self):
         assert unjudged_keys(_ok(), delivered=DELIVERED) == unjudged_keys(_ok())
@@ -131,8 +135,9 @@ class TestThroughTheJob:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("second", ["blip", "null-blocks"])
     async def test_a_blind_probe_neither_resolves_nor_repages(self, second):
-        """The reviewer's three probes, through `canary_job`'s own logic: a
-        standing page, a blind probe, the same page again."""
+        """The reviewer's three probes, through `canary_job` itself: a
+        standing page, a blind probe, the same page again. Mutation: drop
+        `*result.unjudged_keys` from the job's resolve."""
         import core.alerting as alerting
 
         gate = alerting.AlertGate(state_path=None)
@@ -146,29 +151,32 @@ class TestThroughTheJob:
         partial["data_quality"] = None
         partial["mirrors"] = None
         probes = [_ok(31 * 3600), None if second == "blip" else partial, _ok(31 * 3600)]
-        previous: set = set()
+        answers = iter(probes)
+
+        async def probe(url):
+            """The real `run_canary` (imported above, before the patch), on a
+            dashboard that answers the next of `probes`; None is no answer."""
+            answer = next(answers)
+
+            def handler(request):
+                if answer is None:
+                    raise httpx.ConnectError("refused")
+                return httpx.Response(200, json=answer)
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await run_canary(url, client=client)
+
         with patch.object(alerting, "_gate", gate), \
              patch("bot.main.send_admin_message", new=send), \
              patch("core.alert_archive.write_resolved_now", new=AsyncMock(return_value=True)), \
              patch("core.alert_archive.record_fired", return_value=None), \
-             patch.object(canary, "check_cert_expiry", new=AsyncMock(return_value=(90, None))):
-            for answer in probes:
-                def handler(request, answer=answer):
-                    if answer is None:
-                        raise httpx.ConnectError("refused")
-                    return httpx.Response(200, json=answer)
-
-                result = await run_canary(
-                    "http://dash.invalid",
-                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-                defer, previous = defer_flaky(list(result.failure_keys), previous)
-                if result.failures and not defer:
-                    keys = list(result.failure_keys)
-                    await alerting.raise_alert(
-                        format_alert(result, "http://dash.invalid"), conditions=keys,
-                        bucket="canary:" + ",".join(sorted(keys)), group="canary")
-                await alerting.resolve_group(
-                    "canary", still_firing=[*result.failure_keys, *result.unjudged_keys])
+             patch("core.alert_escalator.escalate_due", new=AsyncMock()), \
+             patch.object(canary, "check_cert_expiry", new=AsyncMock(return_value=(90, None))), \
+             patch.object(canary, "DASHBOARD_URL", "http://dash.invalid"), \
+             patch.object(canary, "canary_prev_failures", set()), \
+             patch.object(canary, "run_canary", new=probe):
+            for _ in probes:
+                await canary.canary_job(None)
 
         resolved = [t for t in sent if t.startswith("✅")]
         assert not any("dq_stale:mirror_landing" in t for t in resolved), resolved

@@ -361,6 +361,112 @@ _STRINGS: Dict[str, Dict[str, str]] = {
     "weekday.5": {EN: "Sat", UK: "Сб", RU: "Сб"},
     "weekday.6": {EN: "Sun", UK: "Нд", RU: "Вс"},
 
+    # ── The weekly store report (core/store_report.py) ──
+    # The sales report's form in the store's words: "receipts" where it says
+    # "orders". Its other words (the verdict, the comparisons, the column
+    # heads) are the sales report's own keys.
+    "store.title": {EN: "Store report", UK: "Звіт магазину", RU: "Отчёт магазина"},
+    "store.summary_basket": {
+        EN: "{items} items per receipt against {was}; one item only on {single}% of receipts, a phone number on {phone}%.",
+        UK: "У чеку {items} товару проти {was}; один товар у {single}% чеків, телефон записано у {phone}%.",
+        RU: "В чеке {items} товара против {was}; один товар в {single}% чеков, телефон записан в {phone}%.",
+    },
+    "store.summary_basket_first": {
+        EN: "{items} items per receipt; one item only on {single}% of receipts, a phone number on {phone}%.",
+        UK: "У чеку {items} товару; один товар у {single}% чеків, телефон записано у {phone}%.",
+        RU: "В чеке {items} товара; один товар в {single}% чеков, телефон записан в {phone}%.",
+    },
+    "store.lever_receipts_down": {EN: "there were fewer receipts", UK: "чеків стало менше", RU: "чеков стало меньше"},
+    "store.lever_receipts_up": {EN: "there were more receipts", UK: "чеків стало більше", RU: "чеков стало больше"},
+    "store.lever_receipt_down": {EN: "the average receipt fell", UK: "середній чек знизився", RU: "средний чек снизился"},
+    "store.lever_receipt_up": {EN: "the average receipt rose", UK: "середній чек зріс", RU: "средний чек вырос"},
+    "store.why_lever_receipts": {
+        EN: "Mainly, {lever}, and the average receipt barely moved.",
+        UK: "Головне: {lever}, середній чек змінився слабко.",
+        RU: "Главное: {lever}, средний чек изменился слабо.",
+    },
+    "store.why_lever_receipt": {
+        EN: "Mainly, {lever}, and the number of receipts barely moved.",
+        UK: "Головне: {lever}, кількість чеків змінилася слабко.",
+        RU: "Главное: {lever}, число чеков изменилось слабо.",
+    },
+    "store.why_both": {
+        EN: "Both the number of receipts and the average receipt moved.",
+        UK: "Зрушили і кількість чеків, і середній чек.",
+        RU: "Сдвинулись и число чеков, и средний чек.",
+    },
+    "store.effect_receipts_down": {EN: "fewer receipts", UK: "менше чеків", RU: "меньше чеков"},
+    "store.effect_receipts_up": {EN: "more receipts", UK: "більше чеків", RU: "больше чеков"},
+    "store.effect_receipt_down": {EN: "lower average receipt", UK: "нижчий середній чек", RU: "ниже средний чек"},
+    "store.effect_receipt_up": {EN: "higher average receipt", UK: "вищий середній чек", RU: "выше средний чек"},
+    "store.row.revenue": {EN: "Revenue", UK: "Виручка", RU: "Выручка"},
+    "store.row.receipts": {EN: "Receipts", UK: "Чеки", RU: "Чеки"},
+    "store.row.avg_receipt": {EN: "Average receipt", UK: "Середній чек", RU: "Средний чек"},
+    "store.row.items": {EN: "Items per receipt", UK: "Товарів у чеку", RU: "Товаров в чеке"},
+    "store.row.single": {EN: "One-item receipts", UK: "Чеки з 1 товаром", RU: "Чеки с 1 товаром"},
+    "store.row.phone": {EN: "With a phone number", UK: "З телефоном", RU: "С телефоном"},
+    "store.row.new": {EN: "New customers", UK: "Нові клієнти", RU: "Новые клиенты"},
+    "store.row.returning": {EN: "Came back", UK: "Прийшли вдруге", RU: "Пришли повторно"},
+    "store.row.margin": {EN: "Margin", UK: "Маржа", RU: "Маржа"},
+    "store.row.discount": {EN: "Discount", UK: "Знижка", RU: "Скидка"},
+    # Percentage points: a share that moved from 50% to 53% moved 3 of them.
+    "store.pp": {EN: "pp", UK: "в.п.", RU: "п.п."},
+    "store.free": {
+        EN: "Without payment at the till (a certificate redeemed or a gift): {count} orders, {value} at receipt prices. Not counted above.",
+        UK: "Без оплати на касі (сертифікат або подарунок): {count} замовл. на {value} за цінами. У цифрах вище не враховано.",
+        RU: "Без оплаты на кассе (сертификат или подарок): {count} заказ. на {value} по ценам. В цифрах выше не учтено.",
+    },
+    "store.fig_days": {
+        EN: "This week in dark against the same weekday last week; receipts under each day",
+        UK: "Цей тиждень темним проти того ж дня минулого тижня; під днем: чеки",
+        RU: "Эта неделя тёмным против того же дня прошлой; под днём: чеки",
+    },
+    "store.by_hour": {EN: "By time of day", UK: "За часом дня", RU: "По времени дня"},
+    "store.fig_hours": {
+        EN: "Revenue by time of day: this week in dark, last week pale; receipts under each",
+        UK: "Виручка за часом дня: цей тиждень темним, минулий світлим; під кожним: чеки",
+        RU: "Выручка по времени дня: эта неделя тёмным, прошлая светлым; под каждым: чеки",
+    },
+    "store.table_hours": {EN: "Time-of-day table", UK: "Таблиця за часом дня", RU: "Таблица по времени дня"},
+    # The four blocks of `core.store_report.HOUR_BLOCKS`, in its order.
+    "store.block.0": {EN: "before 12", UK: "до 12:00", RU: "до 12:00"},
+    "store.block.1": {EN: "12–16", UK: "12–16", RU: "12–16"},
+    "store.block.2": {EN: "16–19", UK: "16–19", RU: "16–19"},
+    "store.block.3": {EN: "after 19", UK: "після 19:00", RU: "после 19:00"},
+    "store.col_receipts": {EN: "receipts", UK: "чеки", RU: "чеки"},
+    "store.top": {EN: "Best sellers", UK: "Хіти тижня", RU: "Хиты недели"},
+    "store.pcs": {EN: "pcs", UK: "шт.", RU: "шт."},
+    "store.singles": {
+        EN: "Most often bought on their own",
+        UK: "Найчастіше купують одним товаром",
+        RU: "Чаще всего покупают одним товаром",
+    },
+    "store.singles_note": {
+        EN: "How many receipts held this product alone.",
+        UK: "Скільки чеків, де цей товар був єдиним.",
+        RU: "Сколько чеков, где этот товар был единственным.",
+    },
+    "store.howto_split": {
+        EN: "So a change splits into “more or fewer receipts” and “a bigger or smaller average receipt” with nothing left over. The part behind ≥ 60% is marked.",
+        UK: "Тому зміна ділиться на «більше чи менше чеків» і «більший чи менший середній чек» без залишку. Виділено те, що дає ≥ 60%.",
+        RU: "Поэтому изменение делится на «чеков больше или меньше» и «средний чек больше или меньше» без остатка. Выделено то, что даёт ≥ 60%.",
+    },
+    "store.howto_free": {
+        EN: "An order with goods and nothing paid (a certificate redeemed or a gift) is not a receipt: it is stated on its own line and counted nowhere else.",
+        UK: "Замовлення з товаром без оплати (погашений сертифікат або подарунок) не є чеком: воно окремим рядком і більше ніде не враховане.",
+        RU: "Заказ с товаром без оплаты (погашенный сертификат или подарок) — не чек: он отдельной строкой и больше нигде не учтён.",
+    },
+    "store.howto_margin": {
+        EN: "Margin at today's purchase prices, after the discount on the receipt; products without a purchase price are left out of it.",
+        UK: "Маржа за сьогоднішніми закупівельними цінами, після знижки на чек; товари без закупівельної ціни в неї не входять.",
+        RU: "Маржа по сегодняшним закупочным ценам, после скидки на чек; товары без закупочной цены в неё не входят.",
+    },
+    "store.howto_people": {
+        EN: "New customers and those who came back are people, not receipts; a gift certificate is not in the product lists.",
+        UK: "Нові клієнти й ті, хто прийшов удруге, — це люди, а не чеки; подарунковий сертифікат не входить у списки товарів.",
+        RU: "Новые клиенты и пришедшие повторно — это люди, а не чеки; подарочный сертификат не входит в списки товаров.",
+    },
+
     # ── The weekly traffic report ──
     "traffic.title": {
         EN: "Traffic report",
@@ -455,6 +561,9 @@ _STRINGS: Dict[str, Dict[str, str]] = {
     },
     "card.orders": {EN: "ORDERS", UK: "ЗАМОВЛЕННЯ", RU: "ЗАКАЗЫ"},
     "card.avg_check": {EN: "AVG CHECK", UK: "СЕРЕД. ЧЕК", RU: "СРЕД. ЧЕК"},
+    # The store report's card (core/store_report_image.py).
+    "card.receipts": {EN: "RECEIPTS", UK: "ЧЕКИ", RU: "ЧЕКИ"},
+    "card.items": {EN: "ITEMS PER RECEIPT", UK: "ТОВАРІВ У ЧЕКУ", RU: "ТОВАРОВ В ЧЕКЕ"},
     "card.new_repeat": {
         EN: "NEW / REPEAT",
         UK: "НОВІ / ПОВТОРНІ",
@@ -1219,6 +1328,84 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         UK: "Не вдалося записати відповідь, спробуйте ще раз",
         RU: "Не удалось записать ответ, попробуйте ещё раз",
     },
+
+    # ── A promotion recorded from an SMS send (`core/promo_from_sms.py`) ──
+    # `{campaign}` is escaped for HTML before it is put in; `{dates}` is
+    # `promo_sms.days` or `promo_sms.one_day`, `{discount}` is
+    # `promo_sms.discount` or `promo_sms.no_discount`, already in the
+    # reader's language. A tap the bot cannot place answers with
+    # `promo_ask.*`'s refusals, which say the same in both places.
+    "promo_sms.recorded": {
+        EN: "The SMS campaign “{campaign}” went out. I recorded it as a promotion: "
+            "{dates}, {discount}, the whole store. Is that right?",
+        UK: "Розсилка «{campaign}» пішла. Записав її як акцію: "
+            "{dates}, {discount}, весь магазин. Вірно?",
+        RU: "Рассылка «{campaign}» ушла. Записал её как акцию: "
+            "{dates}, {discount}, весь магазин. Верно?",
+    },
+    # `{first}` is a day alone when both days are in one month («с 26 по 30
+    # ноября»), a day and its month otherwise («с 30 ноября по 2 декабря»).
+    "promo_sms.days": {
+        EN: "{first}–{last}",
+        UK: "з {first} по {last}",
+        RU: "с {first} по {last}",
+    },
+    "promo_sms.one_day": {
+        EN: "one day, {day}",
+        UK: "один день — {day}",
+        RU: "один день — {day}",
+    },
+    # Non-breaking before the sign, so «50 %» never wraps in a narrow bubble.
+    "promo_sms.discount": {
+        EN: "up to {pct} % off",
+        UK: "знижка до {pct} %",
+        RU: "скидка до {pct} %",
+    },
+    "promo_sms.no_discount": {
+        EN: "no discount stated",
+        UK: "знижку не вказано",
+        RU: "скидка не указана",
+    },
+    "promo_sms.btn_confirm": {EN: "Correct", UK: "Вірно", RU: "Верно"},
+    "promo_sms.btn_edit": {EN: "Edit", UK: "Змінити", RU: "Изменить"},
+    "promo_sms.btn_dismiss": {EN: "Not a promo", UK: "Не акція", RU: "Не акция"},
+    "promo_sms.confirmed": {
+        EN: "Done: the promotion is in the calendar.",
+        UK: "Готово: акція в календарі.",
+        RU: "Готово: акция в календаре.",
+    },
+    "promo_sms.dismissed": {
+        EN: "Removed from the calendar.",
+        UK: "Прибрав з календаря.",
+        RU: "Убрал из календаря.",
+    },
+    "promo_sms.already_confirmed": {
+        EN: "Already confirmed: the promotion is in the calendar.",
+        UK: "Вже підтверджено: акція в календарі.",
+        RU: "Уже подтверждена: акция в календаре.",
+    },
+    "promo_sms.already_dismissed": {
+        EN: "Already removed from the calendar.",
+        UK: "Вже прибрано з календаря.",
+        RU: "Уже убрана из календаря.",
+    },
+
+    # ── A month after a day number: the genitive ──
+    # «26 листопада», «30 ноября». `month.*` above is the nominative, for a
+    # label standing alone; a date takes this. The SMS promotion's message
+    # writes its days with it, and its parser reads «до 30 листопада» by it.
+    "date.month_gen.1": {EN: "January", UK: "січня", RU: "января"},
+    "date.month_gen.2": {EN: "February", UK: "лютого", RU: "февраля"},
+    "date.month_gen.3": {EN: "March", UK: "березня", RU: "марта"},
+    "date.month_gen.4": {EN: "April", UK: "квітня", RU: "апреля"},
+    "date.month_gen.5": {EN: "May", UK: "травня", RU: "мая"},
+    "date.month_gen.6": {EN: "June", UK: "червня", RU: "июня"},
+    "date.month_gen.7": {EN: "July", UK: "липня", RU: "июля"},
+    "date.month_gen.8": {EN: "August", UK: "серпня", RU: "августа"},
+    "date.month_gen.9": {EN: "September", UK: "вересня", RU: "сентября"},
+    "date.month_gen.10": {EN: "October", UK: "жовтня", RU: "октября"},
+    "date.month_gen.11": {EN: "November", UK: "листопада", RU: "ноября"},
+    "date.month_gen.12": {EN: "December", UK: "грудня", RU: "декабря"},
 }
 
 

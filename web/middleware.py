@@ -8,6 +8,7 @@ Provides:
 - Request timeout protection
 """
 import asyncio
+import re
 import time
 from typing import Any, Callable, Mapping
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -42,6 +43,23 @@ SLOW_ENDPOINTS = {
     "/api/revenue/forecast/tune",
     "/api/traffic/reclassify",
 }
+
+# Paths that carry a name and still need the long timeout. An SMS campaign's
+# send and its "send the rest" run inside the request, about 4.5 s per 1 000
+# recipients (measured 2026-11-26), so a roster above ~6 500 outlived the 30 s
+# here: answered 504 mid-send while every batch still went out, and the dialog
+# said the send had failed (found 2026-11-27, before the Black Friday
+# follow-up of ~8 200). nginx gives the same two paths 300 s (nginx/nginx.conf).
+SLOW_ENDPOINT_PATTERNS = (
+    re.compile(r"^/api/customers/sms-campaigns/[^/]+/send(-rest)?$"),
+)
+
+
+def request_timeout_for(path: str) -> float:
+    """The seconds `RequestTimeoutMiddleware` gives a request to `path`."""
+    if path in SLOW_ENDPOINTS or any(p.match(path) for p in SLOW_ENDPOINT_PATTERNS):
+        return SLOW_ENDPOINT_TIMEOUT
+    return DEFAULT_REQUEST_TIMEOUT
 
 
 UNMATCHED_METRIC_KEY = "<unmatched>"
@@ -204,11 +222,7 @@ class RequestTimeoutMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         path = request.url.path
 
-        # Determine timeout based on endpoint
-        if path in SLOW_ENDPOINTS:
-            timeout = SLOW_ENDPOINT_TIMEOUT
-        else:
-            timeout = DEFAULT_REQUEST_TIMEOUT
+        timeout = request_timeout_for(path)
 
         # Skip timeout for health checks and static files
         if path.startswith("/static") or path in ("/api/health", "/health", "/"):

@@ -12,11 +12,12 @@ SQL — that a system with no moved chain asks Postgres nothing at all, that
 every threshold sits where the module says it does rather than one row either
 side of it, and that the integrity job judges these beside the Postgres twins,
 so a DuckDB half that raises loses none of them and holds back no page.
+Chain 3's expense orphans are the exception, read over the test Postgres
+here (`TestChain3Orders`), the handover dated by the chain's owner row.
 """
 from __future__ import annotations
 
 import ast
-import asyncio
 import inspect
 import os
 import textwrap
@@ -28,6 +29,7 @@ import pytest
 import pytest_asyncio
 
 from core import chain_latch, pg_chain_invariants as inv
+from tests.integration.pg_tab_seed import DSN, needs_postgres, seed, tab_in_postgres
 
 UTC_NOW = datetime(2026, 9, 18, 12, 0, tzinfo=timezone.utc)
 
@@ -222,26 +224,30 @@ class TestChain8Expenses:
         assert facts.expenses.latched_at is None
 
     @pytest.mark.asyncio
-    async def test_an_unreachable_postgres_is_one_warn(self, production):
+    @pytest.mark.parametrize("fails", ["get_pool", "require_revision", "acquire"])
+    async def test_a_postgres_it_cannot_reach_is_one_warn_not_a_raise(
+        self, production, fails,
+    ):
+        """Unreachable, at another revision (web deployed ahead of migrate),
+        or a pool exhausted past `acquire(timeout=)`: the run says once that
+        it is blind. An exception let out would take the integrity scan's
+        persistence with it; the acquire's TimeoutError, let out, handed the
+        scan `None`, read as a job that forgot its pre-read."""
         from core.data_quality import Severity
+        from core.pg import SchemaVersionError
 
-        with patch("core.pg.require_revision",
-                   new=AsyncMock(side_effect=RuntimeError("SchemaVersionError"))):
-            facts = await inv.read_facts(pool=_Pool(_Recorder()))
-        issues = inv.check_chain_invariants(facts)
-        assert [(i.check_name, i.severity) for i in issues] == [
-            (inv.UNWATCHED, Severity.WARN)]
-
-    @pytest.mark.asyncio
-    async def test_a_pool_that_times_out_is_blindness_not_a_raise(self, production):
-        """`pool.acquire(timeout=)` raises TimeoutError. Let out, the scan got
-        `None` and reported a job that forgot its pre-read — a code defect
-        named for an exhausted pool."""
-        with patch("core.pg.require_revision", new=AsyncMock()):
-            facts = await inv.read_facts(pool=_Pool(raises=TimeoutError()))
-        assert facts.whole is not None and "TimeoutError" in facts.whole.reason
-        assert "without a pre-read" not in (
-            inv.check_chain_invariants(facts)[0].description)
+        pool = _Pool(raises=TimeoutError()) if fails == "acquire" else _Pool(_Recorder())
+        get_pool = (AsyncMock(side_effect=OSError("connection refused"))
+                    if fails == "get_pool" else AsyncMock(return_value=pool))
+        revision = (AsyncMock(side_effect=SchemaVersionError("at 0038, code wants 0039"))
+                    if fails == "require_revision" else AsyncMock())
+        with patch("core.pg.get_pool", new=get_pool), \
+             patch("core.pg.require_revision", new=revision):
+            facts = await inv.read_facts()
+        assert facts.whole is not None
+        assert [(i.check_name, i.severity, i.table_name)
+                for i in inv.check_chain_invariants(facts)] == [
+            ("chain_invariants_unwatched", Severity.WARN, "(write chains)")]
 
 
 class TestTheAllocatorIsReadAsPostgresHandsItOut:
@@ -407,36 +413,67 @@ class TestChain4Buyers:
     (DuckDB's column is NOT NULL, so the copy-back could not carry it back),
     and every buyer's phone and email in its contact list."""
 
-    @pytest.fixture
-    def flagged(self, monkeypatch):
-        _watch_only(monkeypatch, "pg_buyers_write")
-        monkeypatch.setenv("KS_PG_DSN", "postgresql://nobody@127.0.0.1:1/none")
-
+    @needs_postgres
     @pytest.mark.asyncio
-    async def test_before_the_first_write_it_reads_no_orphans(self, flagged):
-        conn = _Recorder()
-        with patch("core.pg.require_revision", new=AsyncMock()):
-            facts = await inv.read_facts(pool=_Pool(conn))
-        assert facts.watched == ("pg_buyers_write",) and facts.whole is None
-        assert isinstance(facts.buyers, inv.Buyers)
-        assert facts.buyers.latched_at is None
-        assert facts.expenses is None and facts.goals is None
-        read = "\n".join(conn.sql)
-        assert "FROM bronze.buyers" in read and "bronze.buyer_contacts" in read
-        assert "WITH orphans" not in read
-        for other in ("manual_expenses", "stock_movements", "revenue_goals",
-                      "expense_types"):
-            assert other not in read, other
-        assert inv.check_chain_invariants(facts) == []
+    async def test_an_orphan_is_judged_from_the_handover_on(self, monkeypatch):
+        """Chain 4's tables on the test Postgres: a buyer with its contact, a
+        contact whose buyer is not held and a verdict whose buyer is not held.
+        Before the chain's first write (no owner row) none is judged: the
+        verdicts arrive by the hourly replace and the buyers by the per-tick
+        mirror. From the handover on both are one CRITICAL, by the buyer ids.
+        Mutation: read the orphans before the handover, or count only
+        contacts."""
+        from core import pg_buyers_write
+        from core.data_quality import Severity
 
-    @pytest.mark.asyncio
-    async def test_after_the_first_write_it_reads_them_with_the_stamp(self, flagged):
-        _latch("pg_buyers_write")
-        conn = _Recorder()
-        with patch("core.pg.require_revision", new=AsyncMock()):
-            facts = await inv.read_facts(pool=_Pool(conn))
-        assert facts.buyers.latched_at == UTC_NOW
-        assert "WITH orphans" in "\n".join(conn.sql)
+        now = datetime.now(timezone.utc)
+
+        async def populate(conn, _pool):
+            await seed(conn, buyers=[(1, "Buyer One", "380960000001")])
+            await conn.executemany(
+                "INSERT INTO bronze.buyer_contacts (buyer_id, contact_type, value)"
+                " VALUES ($1, 'phone', $2)",
+                [(1, "380960000001"), (9, "380960000009")])
+            await conn.execute(
+                "INSERT INTO app.buyer_gender (buyer_id, method, rules_version)"
+                " VALUES (7, 'name', 1)")
+
+        async def orphans(pool):
+            facts = await inv.read_facts(pool=pool)
+            return [(i.severity, i.count, tuple(i.sample_ids))
+                    for i in inv.check_chain_invariants(facts)
+                    if i.check_name == inv.BUYER_ORPHANS]
+
+        owner_keys = [chain_latch.OWNER_PREFIX + t for t in pg_buyers_write.CHAIN_TABLES]
+        monkeypatch.setattr(inv, "watched_chains",
+                            lambda: {"pg_buyers_write": None})
+        async with tab_in_postgres(DSN, monkeypatch, populate) as pool:
+            async with pool.acquire() as conn:
+                held = await conn.fetch(
+                    "SELECT key, value, updated_at FROM meta.chain_watermarks"
+                    " WHERE key = ANY($1)", owner_keys)
+                await conn.execute(
+                    "DELETE FROM meta.chain_watermarks WHERE key = ANY($1)", owner_keys)
+            try:
+                before = await orphans(pool)
+                async with pool.acquire() as conn:     # the chain's first write
+                    await conn.execute(
+                        "INSERT INTO meta.chain_watermarks (key, value, updated_at)"
+                        " VALUES ($1, $2, now())", owner_keys[0],
+                        (now - timedelta(days=3)).isoformat())
+                after = await orphans(pool)
+            finally:
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "DELETE FROM meta.chain_watermarks WHERE key = ANY($1)", owner_keys)
+                    await conn.executemany(
+                        "INSERT INTO meta.chain_watermarks (key, value, updated_at)"
+                        " VALUES ($1, $2, $3)", [tuple(r) for r in held])
+                    await conn.execute("DELETE FROM bronze.buyer_contacts")
+                    await conn.execute("DELETE FROM app.buyer_gender")
+
+        assert before == []
+        assert after == [(Severity.CRITICAL, 2, (7, 9))]
 
     @staticmethod
     def _facts(latched_at=None, **kw):
@@ -521,31 +558,64 @@ class TestChain3Orders:
     backfill-miss ledger (Postgres has no default there, and the half-written
     repair's 30-day `NOT EXISTS` cannot compare a NULL)."""
 
-    @pytest.fixture
-    def flagged(self, monkeypatch):
-        _watch_only(monkeypatch, "pg_orders_write")
-        monkeypatch.setenv("KS_PG_DSN", "postgresql://nobody@127.0.0.1:1/none")
-
+    @needs_postgres
     @pytest.mark.asyncio
-    async def test_before_the_first_write_it_reads_no_orphans(self, flagged):
-        conn = _Recorder()
-        with patch("core.pg.require_revision", new=AsyncMock()):
-            facts = await inv.read_facts(pool=_Pool(conn))
-        assert facts.watched == ("pg_orders_write",) and facts.whole is None
-        assert isinstance(facts.orders, inv.Orders) and facts.orders.latched_at is None
-        read = "\n".join(conn.sql)
-        assert "app.order_backfill_misses" in read
-        assert "AS orphans" not in read
-        assert inv.check_chain_invariants(facts) == []
+    async def test_an_orphaned_expense_is_judged_from_the_handover_on(self, monkeypatch):
+        """Chain 3's tables on the test Postgres: an expense whose order is
+        held, one whose order is not and that landed two days ago, and one
+        that landed an hour ago and whose order is not held yet. Before the
+        chain's first write — no owner row — none is judged: the per-tick
+        mirrors landed an expense and its order in different transactions
+        then. From the handover on, the old orphan alone is a WARN, by its id;
+        the hour-old one is still in flight. Mutation: read the orphans before
+        the handover, or judge them at 0 days."""
+        from core import pg_orders_write
+        from core.data_quality import Severity
 
-    @pytest.mark.asyncio
-    async def test_after_the_first_write_it_reads_them_with_the_stamp(self, flagged):
-        _latch("pg_orders_write")
-        conn = _Recorder()
-        with patch("core.pg.require_revision", new=AsyncMock()):
-            facts = await inv.read_facts(pool=_Pool(conn))
-        assert facts.orders.latched_at == UTC_NOW
-        assert "AS orphans" in "\n".join(conn.sql)
+        now = datetime.now(timezone.utc)
+
+        async def populate(conn, _pool):
+            await seed(conn, orders=[(101, 1, 1, 100.0, now - timedelta(days=3),
+                                      None, None, None)])
+            await conn.executemany(
+                "INSERT INTO bronze.expenses (id, order_id, amount, mirrored_at)"
+                " VALUES ($1, $2, $3, $4)",
+                [(11, 101, 10.0, now - timedelta(days=2)),     # its order is held
+                 (12, 990, 20.0, now - timedelta(days=2)),     # an orphan
+                 (13, 991, 30.0, now - timedelta(hours=1))])   # still in flight
+
+        async def orphans(pool):
+            facts = await inv.read_facts(pool=pool)
+            return [(i.severity, i.count, tuple(i.sample_ids), i.table_name)
+                    for i in inv.check_chain_invariants(facts)
+                    if i.check_name == inv.EXPENSE_ORPHANS]
+
+        owner_keys = [chain_latch.OWNER_PREFIX + t for t in pg_orders_write.CHAIN_TABLES]
+        async with tab_in_postgres(DSN, monkeypatch, populate) as pool:
+            async with pool.acquire() as conn:
+                held = await conn.fetch(
+                    "SELECT key, value, updated_at FROM meta.chain_watermarks"
+                    " WHERE key = ANY($1)", owner_keys)
+                await conn.execute(
+                    "DELETE FROM meta.chain_watermarks WHERE key = ANY($1)", owner_keys)
+            try:
+                before = await orphans(pool)
+                async with pool.acquire() as conn:     # the chain's first write
+                    await conn.execute(
+                        "INSERT INTO meta.chain_watermarks (key, value, updated_at)"
+                        " VALUES ($1, $2, now())", chain_latch.OWNER_PREFIX + "bronze.orders",
+                        (now - timedelta(days=3)).isoformat())
+                after = await orphans(pool)
+            finally:
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "DELETE FROM meta.chain_watermarks WHERE key = ANY($1)", owner_keys)
+                    await conn.executemany(
+                        "INSERT INTO meta.chain_watermarks (key, value, updated_at)"
+                        " VALUES ($1, $2, $3)", [tuple(r) for r in held])
+
+        assert before == []
+        assert after == [(Severity.WARN, 1, (12,), "bronze.expenses")]
 
     @staticmethod
     def _facts(latched_at=None, null_checked=0, **kw):
@@ -573,11 +643,6 @@ class TestChain3Orders:
         assert issue.check_name == inv.COLUMN_NULL
         assert issue.severity is Severity.CRITICAL and issue.count == 3
         assert issue.table_name == "app.order_backfill_misses"
-
-    def test_the_orphan_window_is_a_day(self):
-        """Mutation: judge at 0 days — an order refused this tick and
-        re-offered by the next is not a defect yet."""
-        assert "interval '1 day'" in inv._EXPENSE_ORPHANS_SQL
 
     def test_an_unreadable_orders_group_is_blindness_not_silence(self):
         facts = inv.Facts(watched=("pg_orders_write",), now=UTC_NOW,
@@ -822,18 +887,23 @@ class TestTheWatermarks:
         self, monkeypatch,
     ):
         """Chain 1 watched, so its two keys are read. An empty tuple from a
-        failed read looked exactly like a chain with no sync keys at all."""
+        failed read looked exactly like a chain with no sync keys at all.
+        The watermark read alone fails: the owner rows, read from the same
+        table first since step 14's S14-11, answer, and so does chain 1's
+        group."""
         _watch_only(monkeypatch, "pg_inventory_write")
         monkeypatch.setenv("KS_PG_DSN", "postgresql://nobody@127.0.0.1:1/none")
-        # The watermark read alone (`key = ANY`): the owner rows, read from
-        # the same table first since step 14's S14-11, answer.
-        conn = _Recorder(fail_on="key = ANY")
+
+        async def unreadable(*_a, **_k):
+            raise RuntimeError("permission denied for table chain_watermarks")
+
+        monkeypatch.setattr(inv, "_read_watermarks", unreadable)
         with patch("core.pg.require_revision", new=AsyncMock()):
-            facts = await inv.read_facts(pool=_Pool(conn))
+            facts = await inv.read_facts(pool=_Pool(_Recorder()))
         assert isinstance(facts.inventory, inv.Inventory)
         issues = inv.check_chain_invariants(facts)
-        assert [i.check_name for i in issues] == [inv.UNWATCHED]
-        assert "meta.chain_watermarks unreadable" in issues[0].description
+        assert [(i.check_name, i.table_name) for i in issues] == [
+            ("chain_invariants_unwatched", "meta.chain_watermarks")]
 
 
 class TestTheWiring:
@@ -863,26 +933,17 @@ class TestTheWiring:
             n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
         assert not named & {"check_chain_invariants", "judge", "pg_chain_invariants"}
 
-    def test_every_condition_carries_the_prefix_and_nothing_else_on_the_layer_does(self):
-        """The job resolves these by `only_prefix=PREFIX` when its DuckDB half
-        failed, so a DuckDB-half or twin condition under the same prefix would
-        be announced cleared by a run that never looked at it."""
-        import pathlib
+    def test_the_prefix_names_these_conditions_and_no_other(self):
+        """The job resolves these by `only_prefix=PREFIX` when the scan beside
+        them failed, so any other condition under the same prefix would be
+        announced cleared by a run that never looked at it. The registry is
+        every condition an alert can carry."""
+        from core.alerting import REGISTRY
 
-        for name in inv.CONDITIONS + (inv.UNWATCHED,):
-            assert name.startswith(inv.PREFIX), name
-        root = pathlib.Path(__file__).resolve().parents[2]
-        others = set()
-        for path in ("core/data_quality.py", "core/pg_warehouse_dq.py"):
-            for node in ast.walk(ast.parse((root / path).read_text())):
-                if isinstance(node, ast.keyword) and node.arg == "check_name" \
-                        and isinstance(node.value, ast.Constant):
-                    others.add(node.value.value)
-        from core import pg_warehouse_dq
-
-        others |= set(pg_warehouse_dq.UNWATCHED_NAMES.values())
-        others.add(pg_warehouse_dq.WHOLE_UNWATCHED)
-        assert others and not {n for n in others if n.startswith(inv.PREFIX)}
+        ours = set(inv.CONDITIONS) | {inv.UNWATCHED}
+        assert all(name.startswith(inv.PREFIX) for name in ours)
+        under_the_prefix = {key for key in REGISTRY if key.startswith(inv.PREFIX)}
+        assert under_the_prefix and under_the_prefix <= ours
 
     def test_the_window_follows_the_continuity_check(self):
         from core.data_quality import INVENTORY_CONTINUITY_WINDOW_DAYS
@@ -1020,17 +1081,6 @@ class TestTheLatchStamp:
 
     def test_a_naive_stamp_is_utc_because_that_is_what_the_marker_writes(self):
         assert inv._stamp("2026-09-18T12:00:00") == UTC_NOW
-
-
-def test_read_facts_never_raises_on_an_unreachable_store(monkeypatch):
-    """A blind run must say so; an exception here would take the whole
-    integrity scan's persistence with it."""
-    monkeypatch.setenv("KS_WRITE_EXPENSES", "postgres")
-    monkeypatch.setenv("KS_PG_DSN", "postgresql://nobody@127.0.0.1:1/none")
-    with patch("core.pg.get_pool", new=AsyncMock(side_effect=OSError("refused"))):
-        facts = asyncio.run(inv.read_facts())
-    assert facts.whole is not None and "refused" in facts.whole.reason
-    assert [i.check_name for i in inv.check_chain_invariants(facts)] == [inv.UNWATCHED]
 
 
 class TestTheLatchsTwoCopies:

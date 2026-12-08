@@ -5,6 +5,7 @@ export {
   useSummary,
   useReturns,
   useRevenueTrend,
+  useRevenueCustomerSplit,
   useMaxForecastDate,
   useMonthForecastOutlook,
   // Sales
@@ -52,6 +53,10 @@ export {
   useBrandRotation,
   useSkuRotation,
   useRestockAlerts,
+  useRestock,
+  useAssortmentMatrix,
+  useStopPurchase,
+  useRestorePurchase,
   useInventoryTurnover,
   useAbcSkus,
   // Traffic Analytics
@@ -79,6 +84,7 @@ export {
   useSavePromotion,
   useCancelPromotion,
   useRestorePromotion,
+  useConfirmPromotion,
 } from './useApi'
 
 // Shared chart hooks

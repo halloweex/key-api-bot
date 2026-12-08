@@ -2412,6 +2412,30 @@ async def alert_action_callback(update, context) -> None:
 # question is gone from the chat. Approval is asked here instead, and refused
 # with an alert that leaves the message as it is.
 
+async def _promo_tap_refused(query: Any, user_id: int, lang: str) -> bool:
+    """Whether a tap on a message about promotions is refused — answered
+    with an alert that leaves the message as it is — because the tapper is
+    not approved, or is approved and not among those the message is sent to
+    (the admins and `KS_PROMO_ASK_RECIPIENTS`): a forwarded message. One
+    rule for the Monday question and the question after an SMS send."""
+    from core.promo_asks import addressees
+
+    if not is_admin(user_id):
+        status = database.get_user_auth_status(user_id)
+        if not status or status.get("status") != database.STATUS_APPROVED:
+            logger.info("Promotions answer from %s, whose access is not approved", user_id)
+            await query.answer(t("promo_ask.not_approved", lang), show_alert=True)
+            return True
+        # What `@authorized` does for an approved person: a tap is activity.
+        database.update_last_activity(user_id)
+
+    if user_id not in addressees(ADMIN_USER_IDS):
+        # Approved, but not somebody this was sent to: a forwarded message.
+        await query.answer(t("promo_ask.not_recipient", lang), show_alert=True)
+        return True
+    return False
+
+
 async def promo_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """A recipient answered the Monday question with [Немає] or [Інших немає]."""
     import html as _html
@@ -2419,7 +2443,7 @@ async def promo_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     from telegram import Message
 
     from core.bot_store import get_bot_store
-    from core.promo_asks import addressees, parse_callback, recorded_line
+    from core.promo_asks import parse_callback, recorded_line
 
     query = update.callback_query
     if query is None:
@@ -2427,18 +2451,7 @@ async def promo_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     lang = _lang(update)
     user_id = query.from_user.id
 
-    if not is_admin(user_id):
-        status = database.get_user_auth_status(user_id)
-        if not status or status.get("status") != database.STATUS_APPROVED:
-            logger.info("Promotions answer from %s, whose access is not approved", user_id)
-            await query.answer(t("promo_ask.not_approved", lang), show_alert=True)
-            return
-        # What `@authorized` does for an approved person: a tap is activity.
-        database.update_last_activity(user_id)
-
-    if user_id not in addressees(ADMIN_USER_IDS):
-        # Approved, but not somebody this was sent to: a forwarded message.
-        await query.answer(t("promo_ask.not_recipient", lang), show_alert=True)
+    if await _promo_tap_refused(query, user_id, lang):
         return
 
     answer = parse_callback(query.data or "")
@@ -2487,3 +2500,82 @@ async def promo_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await query.edit_message_reply_markup(reply_markup=None)
         except Exception as inner:
             logger.debug("Could not clear the promotions keyboard: %s", inner)
+
+
+# ── The question after an SMS send ──────────────────────────────────────────
+#
+# `psms:ok:<id>` and `psms:no:<id>` (`core/promo_from_sms.py`): a recipient
+# tapped [Верно] or [Не акция] under the message saying which promotion the
+# server recorded from a campaign it just sent. [Змінити] opens the dashboard
+# and never reaches the bot. Authorised as the Monday question is
+# (`_promo_tap_refused`), and written through the same port, whose Postgres
+# adapter runs `core.promotions`' one writer on its own connection. A tap on
+# a promotion somebody already confirmed, edited or cancelled changes nothing
+# and says what it is.
+
+async def promo_sms_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A recipient answered the message about a promotion recorded from an
+    SMS send with [Верно] or [Не акция]."""
+    import html as _html
+
+    from telegram import Message
+
+    from core.bot_store import get_bot_store
+    from core.promo_from_sms import CONFIRM, MISSING, parse_callback, tap_line
+
+    query = update.callback_query
+    if query is None:
+        return
+    lang = _lang(update)
+    user_id = query.from_user.id
+
+    if await _promo_tap_refused(query, user_id, lang):
+        return
+
+    parsed = parse_callback(query.data or "")
+    if parsed is None:
+        logger.warning("Unknown SMS promotion answer %r from %s", query.data, user_id)
+        await query.answer(t("promo_ask.unknown", lang), show_alert=True)
+        return
+    action, promotion_id = parsed
+
+    asks = getattr(get_bot_store(), "promo_asks", None)
+    if asks is None or not asks.available():
+        await query.answer(t("promo_ask.unavailable", lang), show_alert=True)
+        return
+
+    try:
+        if action == CONFIRM:
+            tap = asks.confirm_from_sms(promotion_id=promotion_id, by_user_id=user_id)
+        else:
+            tap = asks.dismiss_from_sms(promotion_id=promotion_id, by_user_id=user_id)
+    except Exception:
+        logger.exception("Could not record the SMS promotion answer %s for %s",
+                         action, promotion_id)
+        await query.answer(t("promo_ask.failed", lang), show_alert=True)
+        return
+
+    if tap is None or tap.state == MISSING:
+        logger.warning("SMS promotion answer for promotion %s, which is not there", promotion_id)
+        await query.answer(t("promo_ask.unknown", lang), show_alert=True)
+        return
+
+    line = tap_line(lang, tap)
+    logger.info("SMS promotion %s: %s by %s — %s%s", promotion_id, action, user_id,
+                tap.state, "" if tap.changed else " already")
+    await query.answer(line)
+
+    # As the Monday question: the message stays with its answer under it,
+    # and the keyboard goes — the promotion is decided, by this tap or an
+    # earlier one, and the page is where it changes from here.
+    try:
+        message = query.message
+        original = message.text_html if isinstance(message, Message) and message.text else None
+        text = f"{original}\n\n✅ {_html.escape(line)}" if original else f"✅ {_html.escape(line)}"
+        await query.edit_message_text(text, parse_mode="HTML", reply_markup=None)
+    except Exception as exc:
+        logger.debug("Could not edit the SMS promotion question: %s", exc)
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception as inner:
+            logger.debug("Could not clear the SMS promotion keyboard: %s", inner)

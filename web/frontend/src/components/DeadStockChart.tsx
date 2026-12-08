@@ -6,15 +6,12 @@ import { MetricCard } from './MetricCard'
 import { useInventoryAnalysis, useStockActions } from '../hooks'
 import { formatNumber, formatCurrency } from '../utils/formatters'
 import { categoryLabel } from '../utils/categoryLabel'
+import { analysisShowsCost, capitalAtRisk, cellMoney, excessOf, type CapitalAtRisk } from '../utils/stockCost'
 import type {
   InventoryAnalysisItem,
   QuadrantMatrix,
   AbcClass,
   VelocityTier,
-  CostQuality,
-  Concentration,
-  LiquidationSummary,
-  GmroiDistribution,
 } from '../types/api'
 
 // ─── Component ───────────────────────────────────────────────────────────────
@@ -24,6 +21,10 @@ function DeadStockChartComponent() {
   const { data, isLoading, error } = useInventoryAnalysis()
   const { data: actions } = useStockActions()
   const [activeTab, setActiveTab] = useState<'summary' | 'matrix' | 'aging' | 'items' | 'actions'>('summary')
+  // What the stock cost is the admin's only: anybody else's answer carries
+  // none of it, and this block measures its money at sale price instead.
+  const showsCost = data ? analysisShowsCost(data) : false
+  const capital = data ? capitalAtRisk(data) : null
 
   return (
     <ChartContainer
@@ -33,20 +34,30 @@ function DeadStockChartComponent() {
           <div className="space-y-3 max-w-md">
             <div className="space-y-1">
               <p className="text-xs text-slate-300 font-semibold">Что считаем</p>
-              <p className="text-[11px] text-slate-300">
-                <strong className="text-blue-300">Cost basis</strong> — реально замороженный кэш (units × purchased_price).
-                Если purchased_price нет, fallback на portfolio cost ratio (помечено `~est`).
-              </p>
-              <p className="text-[11px] text-slate-300">
-                <strong className="text-blue-300">Excess capital</strong> — стоимость остатков сверх 60-дневного оптимального запаса (cost basis).
-              </p>
+              {showsCost ? (
+                <>
+                  <p className="text-[11px] text-slate-300">
+                    <strong className="text-blue-300">Cost basis</strong> — реально замороженный кэш (units × purchased_price).
+                    Если purchased_price нет, fallback на portfolio cost ratio (помечено `~est`).
+                  </p>
+                  <p className="text-[11px] text-slate-300">
+                    <strong className="text-blue-300">Excess capital</strong> — стоимость остатков сверх 60-дневного оптимального запаса (cost basis).
+                  </p>
+                </>
+              ) : (
+                <p className="text-[11px] text-slate-300">
+                  <strong className="text-blue-300">Excess</strong> — остатки сверх 60-дневного запаса по цене продажи.
+                </p>
+              )}
               <p className="text-[11px] text-slate-300">
                 <strong className="text-blue-300">DOS</strong> — days of supply, на сколько дней хватит остатков при темпе продаж за 90 дней.
               </p>
-              <p className="text-[11px] text-slate-300">
-                <strong className="text-blue-300">GMROI</strong> — annualized gross profit / cost basis.
-                {' '}&lt;100% = SKU теряет деньги на хранении. Бенчмарк cosmetics 200–400%.
-              </p>
+              {showsCost && (
+                <p className="text-[11px] text-slate-300">
+                  <strong className="text-blue-300">GMROI</strong> — annualized gross profit / cost basis.
+                  {' '}&lt;100% = SKU теряет деньги на хранении. Бенчмарк cosmetics 200–400%.
+                </p>
+              )}
             </div>
 
             <div className="space-y-1 border-t border-slate-700 pt-2">
@@ -135,13 +146,8 @@ function DeadStockChartComponent() {
             />
           </div>
 
-          {/* Capital-at-risk: cost-basis frozen capital + liquidation P&L */}
-          <CapitalAtRiskPanel
-            concentration={data.concentration}
-            costQuality={data.costQuality}
-            liquidation={data.liquidationSummary}
-            gmroi={data.gmroiDistribution}
-          />
+          {/* Capital-at-risk: cost-basis frozen capital + liquidation P&L. The admin's only. */}
+          {capital && <CapitalAtRiskPanel {...capital} />}
 
           {/* Tabs */}
           <div className="flex gap-1 border-b border-slate-200 overflow-x-auto">
@@ -165,9 +171,9 @@ function DeadStockChartComponent() {
           {/* Tab Content */}
           <div className="min-h-[200px]">
             {activeTab === 'summary' && <SummaryTab data={data} />}
-            {activeTab === 'matrix' && <MatrixTab matrix={data.quadrantMatrix} />}
+            {activeTab === 'matrix' && <MatrixTab matrix={data.quadrantMatrix} showsCost={showsCost} />}
             {activeTab === 'aging' && <AgingTab buckets={data.agingBuckets} />}
-            {activeTab === 'items' && <ItemsTab items={data.items} />}
+            {activeTab === 'items' && <ItemsTab items={data.items} showsCost={showsCost} />}
             {activeTab === 'actions' && <ActionsTab actions={actions || []} />}
           </div>
         </div>
@@ -178,14 +184,7 @@ function DeadStockChartComponent() {
 
 // ─── Capital-at-Risk panel ───────────────────────────────────────────────────
 
-interface CapitalAtRiskPanelProps {
-  concentration: Concentration
-  costQuality: CostQuality
-  liquidation: LiquidationSummary
-  gmroi: GmroiDistribution
-}
-
-function CapitalAtRiskPanel({ concentration, costQuality, liquidation, gmroi }: CapitalAtRiskPanelProps) {
+function CapitalAtRiskPanel({ concentration, costQuality, liquidation, gmroi }: CapitalAtRisk) {
   const liqGain = liquidation.recoveryAtDiscount - liquidation.costBasis
   const top20Share = concentration.top20.share * 100
   const fallbackPct = 100 - costQuality.actualPct
@@ -451,6 +450,9 @@ function AgingTab({ buckets }: AgingTabProps) {
 
 interface ItemsTabProps {
   items: InventoryAnalysisItem[]
+  /** The admin's answer: the stock at cost and GMROI. Anybody else's is
+   *  drawn at sale price, without GMROI. */
+  showsCost: boolean
 }
 
 const TIER_BG: Record<VelocityTier, string> = {
@@ -469,7 +471,7 @@ const DECISION_BADGE: Record<'HOLD' | 'PROMO' | 'LIQUIDATE', string> = {
   LIQUIDATE: 'bg-red-100 text-red-700',
 }
 
-function ItemsTab({ items }: ItemsTabProps) {
+function ItemsTab({ items, showsCost }: ItemsTabProps) {
   const { t } = useTranslation()
 
   if (items.length === 0) {
@@ -484,17 +486,25 @@ function ItemsTab({ items }: ItemsTabProps) {
     <div className="space-y-1 max-h-72 overflow-y-auto text-sm">
       {/* Header row */}
       <div className="grid grid-cols-12 gap-2 text-[10px] uppercase tracking-wide text-slate-400 px-2 pb-1 border-b border-slate-100 sticky top-0 bg-white">
-        <div className="col-span-5">SKU / Brand</div>
+        <div className={showsCost ? 'col-span-5' : 'col-span-6'}>SKU / Brand</div>
         <div className="col-span-1 text-right" title="Доступные единицы (units − reserved)">Units</div>
-        <div className="col-span-2 text-right" title="Замороженный капитал по себестоимости (units × purchased_price). Под cost basis — excess сверх 60-дневной нормы.">
-          Cost ₴
-        </div>
+        {showsCost ? (
+          <div className="col-span-2 text-right" title="Замороженный капитал по себестоимости (units × purchased_price). Под cost basis — excess сверх 60-дневной нормы.">
+            Cost ₴
+          </div>
+        ) : (
+          <div className="col-span-2 text-right" title="Остаток по цене продажи (units × price). Под ним — excess сверх 60-дневной нормы.">
+            Retail ₴
+          </div>
+        )}
         <div className="col-span-1 text-right" title="Days of supply: на сколько дней хватит остатков при темпе продаж за 90 дней">
           DOS
         </div>
-        <div className="col-span-1 text-right" title="Annualized gross profit / cost basis. Бенчмарк 200-400% для cosmetics. <100% = убыточно при carrying cost 25%.">
-          GMROI
-        </div>
+        {showsCost && (
+          <div className="col-span-1 text-right" title="Annualized gross profit / cost basis. Бенчмарк 200-400% для cosmetics. <100% = убыточно при carrying cost 25%.">
+            GMROI
+          </div>
+        )}
         <div className="col-span-2 text-right" title="HOLD: hold-NPV выше · PROMO: нужно подтолкнуть · LIQUIDATE: NPV(liq @ -50%) > NPV(hold)">
           Decision
         </div>
@@ -514,7 +524,7 @@ function ItemsTab({ items }: ItemsTabProps) {
             key={item.offerId}
             className={`grid grid-cols-12 gap-2 items-center py-1.5 px-2 rounded ${TIER_BG[tier]}`}
           >
-            <div className="col-span-5 min-w-0">
+            <div className={`${showsCost ? 'col-span-5' : 'col-span-6'} min-w-0`}>
               <div className="truncate text-slate-700" title={item.name || item.sku}>
                 {item.name || item.sku}
               </div>
@@ -544,17 +554,19 @@ function ItemsTab({ items }: ItemsTabProps) {
               {formatNumber(item.units)}
             </div>
             <div className="col-span-2 text-right font-medium text-slate-800 tabular-nums">
-              {formatCurrency(item.costBasis)}
+              {formatCurrency(showsCost ? item.costBasis ?? 0 : item.saleValue)}
               <div className="text-[10px] text-slate-400">
-                excess {formatCurrency(item.excessCapitalCost)}
+                excess {formatCurrency(excessOf(item))}
               </div>
             </div>
             <div className="col-span-1 text-right text-slate-600 tabular-nums">
               {item.daysOfSupply != null ? `${item.daysOfSupply}d` : '—'}
             </div>
-            <div className={`col-span-1 text-right font-medium tabular-nums ${gmroiColor}`}>
-              {gmroiPct != null ? `${gmroiPct}%` : '—'}
-            </div>
+            {showsCost && (
+              <div className={`col-span-1 text-right font-medium tabular-nums ${gmroiColor}`}>
+                {gmroiPct != null ? `${gmroiPct}%` : '—'}
+              </div>
+            )}
             <div className="col-span-2 text-right">
               <span className={`text-[11px] font-semibold px-2 py-0.5 rounded ${DECISION_BADGE[decision]}`}>
                 {decision}
@@ -574,14 +586,17 @@ const ABC_CLASSES: AbcClass[] = ['A', 'B', 'C']
 
 interface MatrixTabProps {
   matrix: QuadrantMatrix
+  /** The admin's answer: each cell's stock at cost. Anybody else's is drawn
+   *  at sale price. */
+  showsCost: boolean
 }
 
-function MatrixTab({ matrix }: MatrixTabProps) {
-  // Find max cost basis for color scaling
+function MatrixTab({ matrix, showsCost }: MatrixTabProps) {
+  // Find the largest cell for color scaling
   let maxCost = 0
   for (const abc of ABC_CLASSES) {
     for (const tier of VELOCITY_TIERS) {
-      maxCost = Math.max(maxCost, matrix[abc][tier].costBasis)
+      maxCost = Math.max(maxCost, cellMoney(matrix[abc][tier]))
     }
   }
 
@@ -607,15 +622,15 @@ function MatrixTab({ matrix }: MatrixTabProps) {
 
   // Row totals
   const rowTotal = (abc: AbcClass) =>
-    VELOCITY_TIERS.reduce((sum, t) => sum + matrix[abc][t].costBasis, 0)
+    VELOCITY_TIERS.reduce((sum, t) => sum + cellMoney(matrix[abc][t]), 0)
   const colTotal = (tier: VelocityTier) =>
-    ABC_CLASSES.reduce((sum, a) => sum + matrix[a][tier].costBasis, 0)
+    ABC_CLASSES.reduce((sum, a) => sum + cellMoney(matrix[a][tier]), 0)
   const grandTotal = ABC_CLASSES.reduce((s, a) => s + rowTotal(a), 0)
 
   return (
     <div className="space-y-3">
       <div className="text-xs text-slate-500">
-        Где осел капитал по cost basis. Цель — минимизировать <span className="text-red-600 font-medium">правый-нижний угол</span> (C·frozen) и нарастить <span className="text-emerald-600 font-medium">A·hot/healthy</span>.
+        Где осел капитал {showsCost ? 'по cost basis' : 'по цене продажи'}. Цель — минимизировать <span className="text-red-600 font-medium">правый-нижний угол</span> (C·frozen) и нарастить <span className="text-emerald-600 font-medium">A·hot/healthy</span>.
       </div>
 
       <div className="overflow-x-auto">
@@ -640,10 +655,10 @@ function MatrixTab({ matrix }: MatrixTabProps) {
                   return (
                     <td
                       key={tier}
-                      className={`p-1 text-right tabular-nums rounded ${cellColor(tier, cell.costBasis)}`}
+                      className={`p-1 text-right tabular-nums rounded ${cellColor(tier, cellMoney(cell))}`}
                       title={`${cell.skuCount} SKU · ${formatNumber(cell.units)} units · 90d rev ${formatCurrency(cell.revenue90d)}`}
                     >
-                      <div className="font-medium">{formatCurrency(cell.costBasis)}</div>
+                      <div className="font-medium">{formatCurrency(cellMoney(cell))}</div>
                       <div className="text-[10px] opacity-70">{cell.skuCount} SKU</div>
                     </td>
                   )

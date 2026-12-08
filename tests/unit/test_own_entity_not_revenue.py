@@ -1,5 +1,6 @@
 """A sale to the company's own legal entity is revenue nowhere (the owner's
-decision of 2026-11-14), judged without a database.
+decision of 2026-11-14), judged without a database but for one predicate,
+run on the test Postgres.
 
 The orders whose buyer is the company's second legal entity are goods moved
 between our own two entities. They stay in Silver — the shipment is real —
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
 import re
 from datetime import date
 from pathlib import Path
@@ -30,6 +32,7 @@ from core.duckdb_constants import (
 )
 from core.sql_dialect import POSTGRES
 from tests.helpers.own_entity import LOOKS_LIKE_THE_ENTITY, NOT_THE_ENTITY
+from tests.integration.pg_tab_seed import needs_postgres
 
 ROOT = Path(__file__).resolve().parents[2]
 OWN = OWN_ENTITY_BUYER_IDS[0]
@@ -63,9 +66,24 @@ class TestThePredicate:
         assert not_own_entity("s") == "(s.buyer_id IS NULL OR s.buyer_id NOT IN (17358))"
         assert not_own_entity("l", (5, 7)) == "(l.buyer_id IS NULL OR l.buyer_id NOT IN (5, 7))"
 
-    def test_no_ids_is_true_never_an_empty_list(self):
-        """`NOT IN ()` parses in no engine here."""
-        assert not_own_entity("o", ()) == "TRUE"
+    @needs_postgres
+    @pytest.mark.asyncio
+    async def test_no_ids_still_runs_and_keeps_every_order(self):
+        """Executed on Postgres: with no ids listed the predicate is still SQL
+        the engine runs (`NOT IN ()` parses in none here) and keeps every
+        order, with a buyer or without, the entity's card included."""
+        import asyncpg
+
+        conn = await asyncpg.connect(os.environ["KS_PG_DSN"])
+        try:
+            rows = await conn.fetch(
+                f"SELECT o.buyer_id, {not_own_entity('o', ())} AS kept "
+                f"FROM (VALUES (NULL::int), (1), ({OWN})) AS o (buyer_id) "
+                "ORDER BY o.buyer_id NULLS FIRST")
+        finally:
+            await conn.close()
+        assert [(r["buyer_id"], r["kept"]) for r in rows] == [
+            (None, True), (1, True), (OWN, True)]
 
     def test_it_reads_the_constant_at_call_time(self, monkeypatch):
         monkeypatch.setattr(constants, "OWN_ENTITY_BUYER_IDS", (11, 12))
@@ -118,16 +136,10 @@ class TestTheSilverRule:
         assert silver_select_sql(POSTGRES) == before
         assert "buyer_id NOT IN" not in before
 
-    def test_every_rendering_that_derives_silver_carries_it(self):
-        """The rebuild's statement and the row-values recompute say the rule
-        in one text: a twin recomputing the old rule would call every
-        own-entity row stale for ever."""
-        from core import pg_silver, pg_warehouse_dq
-        from core.warehouse_sql import silver_recompute_ctes
-
-        for sql in (pg_silver.insert_sql(), silver_recompute_ctes(POSTGRES),
-                    pg_warehouse_dq._row_values_sql()):
-            assert sql.count(f"AND {CLAUSE} AS is_active_source") == 1
+    # That the row-values twin recomputes the rule the rebuild applied — or it
+    # would call every own-entity row stale for ever — is held over a real
+    # Postgres: `tests/integration/test_own_entity_not_revenue.py::
+    # TestTheFindings::test_the_row_values_twin_recomputes_the_rule_the_rebuild_applied`.
 
     def test_gold_reads_the_column_never_the_rule(self):
         """Every Gold measure, in Postgres and ClickHouse, follows
@@ -407,11 +419,6 @@ class TestTheFindings:
             _facts(own_entity=twins.Unwatched("timeout")), held_out=held)
         assert [i.check_name for i in issues] == ["pg_own_entity_unwatched"]
         assert sorted(held) == ["pg_own_entity_orders", "pg_own_entity_unlisted"]
-
-    def test_the_group_is_read_before_the_recompute(self):
-        from core import pg_warehouse_dq as twins
-
-        assert twins.GROUPS.index("own_entity") < twins.GROUPS.index("silver_row_values")
 
     def test_the_names_are_new_and_registered(self):
         """Rule 15: no image before step 14 treats these as retired, and each

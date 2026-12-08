@@ -15,6 +15,10 @@ import type { Promotion } from '../types/api'
 // goes, on what, where it is announced. With `marketing` edit it can be
 // changed, cancelled or restored; every change is a new version, and once
 // there is more than one, «Історія змін» says them in words.
+//
+// One the server recorded itself when an SMS campaign went out
+// (`source === 'sms_auto'`) is unconfirmed: it says so, and offers «Вірно»
+// (confirm as it stands), «Змінити» and «Не акція» (cancel it).
 
 /** How many names of a scope are said before «ще N». */
 const ITEMS_SHOWN = 3
@@ -28,6 +32,8 @@ interface PromotionItemProps {
   /** Its cancel or restore is on its way. */
   busy?: boolean
   onEdit: (promotion: Promotion) => void
+  /** «Вірно» on an unconfirmed promotion. */
+  onConfirm: (promotion: Promotion) => void
   onCancel: (promotion: Promotion) => void
   onRestore: (promotion: Promotion) => void
 }
@@ -38,6 +44,7 @@ export const PromotionItem = memo(function PromotionItem({
   canEdit,
   busy = false,
   onEdit,
+  onConfirm,
   onCancel,
   onRestore,
 }: PromotionItemProps) {
@@ -45,6 +52,7 @@ export const PromotionItem = memo(function PromotionItem({
   const [historyOpen, setHistoryOpen] = useState(false)
   const history = usePromotionVersions(p.id, historyOpen)
   const cancelled = p.status === 'cancelled'
+  const unconfirmed = p.source === 'sms_auto' && !cancelled
 
   const items = p.scope_items.length > ITEMS_SHOWN
     ? `${p.scope_items.slice(0, ITEMS_SHOWN).join(', ')} ${t('promo.moreItems', { count: p.scope_items.length - ITEMS_SHOWN })}`
@@ -78,15 +86,23 @@ export const PromotionItem = memo(function PromotionItem({
           <p className="text-xs text-slate-500">{t('promo.fromSms', { name: p.sms_campaign })}</p>
         )}
         {p.note && <p className="text-xs text-slate-500 break-words">{p.note}</p>}
+        {unconfirmed && (
+          <p className="text-xs font-medium text-amber-700">{t('promo.unconfirmed')}</p>
+        )}
 
         {(canEdit || p.version > 1) && (
           <Wrapper dir="row" gap="xs" align="center" wrap>
+            {canEdit && unconfirmed && (
+              <Button size="sm" variant="primary" disabled={busy} onClick={() => onConfirm(p)}>
+                {t('promo.confirm')}
+              </Button>
+            )}
             {canEdit && !cancelled && (
               <Button size="sm" variant="secondary" onClick={() => onEdit(p)}>{t('promo.edit')}</Button>
             )}
             {canEdit && !cancelled && (
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => onCancel(p)}>
-                {t('promo.cancel')}
+                {unconfirmed ? t('promo.notPromo') : t('promo.cancel')}
               </Button>
             )}
             {canEdit && cancelled && (

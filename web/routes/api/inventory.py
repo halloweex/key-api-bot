@@ -1,9 +1,11 @@
-"""Stock summary, average, trend, analysis, actions, alerts endpoints."""
+"""Stock summary, average, trend, analysis, actions, alerts and restock endpoints."""
 import logging
 
 from fastapi import APIRouter, Query, Request, Depends
 
-from web.routes.auth import require_admin
+from core import restock
+from core.permissions import is_hardcoded_admin
+from web.routes.auth import get_current_user, require_admin
 from ._deps import limiter, get_store
 
 router = APIRouter()
@@ -60,13 +62,16 @@ async def get_inventory_analysis(
     liquidation_discount: float = Query(0.50, ge=0.20, le=0.80,
                                         description="Discount used in liquidation NPV calculation"),
 ):
-    """Comprehensive inventory analysis with cost basis, GMROI, NPV decision."""
+    """Comprehensive inventory analysis with cost basis, GMROI, NPV decision.
+
+    The cost is the admin role's only (`core.stock_cost`)."""
     store = await get_store()
     summary = await store.get_inventory_summary_v2()
     deep = await store.get_dead_stock_deep(
         limit=100,
         carrying_rate=carrying_rate,
         liquidation_discount=liquidation_discount,
+        shows_cost=await _shows_cost(request),
     )
 
     return {
@@ -117,7 +122,9 @@ async def get_inventory_turnover(
     buffer_days: int = Query(5, ge=0, le=30, description="Extra buffer days (customs, logistics)"),
     max_acceptable_days: int = Query(60, ge=30, le=365, description="Max acceptable stock days (yellow/red boundary)"),
 ):
-    """Get inventory turnover KPIs, ABC analysis, and excess stock metrics."""
+    """Get inventory turnover KPIs, ABC analysis, and excess stock metrics.
+
+    The stock at cost is the admin role's only (`core.stock_cost`)."""
     store = await get_store()
     return await store.get_inventory_turnover(
         days,
@@ -125,6 +132,7 @@ async def get_inventory_turnover(
         safety_multiplier=safety_multiplier,
         buffer_days=buffer_days,
         max_acceptable_days=max_acceptable_days,
+        shows_cost=await _shows_cost(request),
     )
 
 
@@ -137,12 +145,14 @@ async def get_all_skus(
 ):
     """All SKUs with cost basis, GMROI, NPV decision — for SKU rotation table.
 
-    Client-side filters/sorts. Same params as /stocks/analysis.
+    Client-side filters/sorts. Same params as /stocks/analysis. The cost is
+    the admin role's only (`core.stock_cost`).
     """
     store = await get_store()
     return await store.get_all_skus_deep(
         carrying_rate=carrying_rate,
         liquidation_discount=liquidation_discount,
+        shows_cost=await _shows_cost(request),
     )
 
 
@@ -152,9 +162,12 @@ async def get_brand_rotation(
     request: Request,
     min_skus: int = Query(1, ge=1, le=20, description="Minimum SKUs per brand to include"),
 ):
-    """Per-brand rotation scorecard: rotation_days, GMROI, frozen capital share."""
+    """Per-brand rotation scorecard: rotation_days, GMROI, frozen capital share.
+
+    The cost and the profit are the admin role's only (`core.stock_cost`)."""
     store = await get_store()
-    return await store.get_brand_rotation(min_skus=min_skus)
+    return await store.get_brand_rotation(
+        min_skus=min_skus, shows_cost=await _shows_cost(request))
 
 
 @router.get("/stocks/abc/{abc_class}")
@@ -187,3 +200,39 @@ async def get_stock_alerts(request: Request):
     """Get low stock alerts for items that need restocking."""
     store = await get_store()
     return await store.get_restock_alerts(limit=50)
+
+
+def _is_admin(user: dict) -> bool:
+    """The admin role, or an admin by id (`ADMIN_USER_IDS`)."""
+    user_id = user.get("user_id")
+    return user.get("role") == "admin" or (user_id is not None and is_hardcoded_admin(user_id))
+
+
+async def _shows_cost(request: Request) -> bool:
+    """Whether this request is answered with what the stock cost: the admin
+    role's only, as `gpMonth` on «Дозаказ», whatever tabs are ticked
+    (`core.stock_cost`). The session is resolved once a request."""
+    return _is_admin(await get_current_user(request) or {})
+
+
+@router.get("/stocks/restock")
+@limiter.limit("30/minute")
+async def get_restock(
+    request: Request,
+    lead_time: int = Query(restock.DEFAULT_LEAD_TIME, ge=1, le=restock.MAX_LEAD_TIME,
+                           description="Supplier lead time in days"),
+):
+    """«Дозаказ»: how long each product's stock lasts, what to order, and the
+    money at stake (`core.restock`). The profit is the admin role's only, as
+    on `/api/stock-margin`: beside the price it gives away the purchase
+    price; anyone else gets the revenue and `gpMonth: null`.
+
+    The tab's gate is the router's include; the user is read here only to
+    know whether to show the profit (the session is resolved once a
+    request).
+
+    A product marked «больше не закупаем» (`core.purchase_stops`) carries its
+    mark and has no order; the store reads the marks with the list."""
+    user = await get_current_user(request) or {}
+    store = await get_store()
+    return await store.get_restock(lead_time, shows_profit=_is_admin(user))

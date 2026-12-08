@@ -73,4 +73,32 @@ export const OneGroup: Story = { args: { data: ONE_GROUP } }
 /** Two groups ORed: the arm is "anyone in any of the 2 groups". */
 export const TwoGroups: Story = { args: { data: TWO_GROUPS } }
 
+/**
+ * With exclusions: the numbers are counted after them, the funnel ends with
+ * «Не исключены», and the rules list each one with the dates the server
+ * resolved it to — the dates the campaign is frozen with. Open «Условия
+ * отбора» to see both.
+ */
+export const WithExclusions: Story = {
+  args: {
+    data: {
+      ...TWO_GROUPS,
+      criteria: {
+        ...TWO_GROUPS.criteria,
+        exclude: [
+          { kind: 'bought', period_days: 7, resolved: { from: '2026-11-23', to: '2026-11-30' } },
+          { kind: 'sms', campaign: 'black-friday-2026-11-26' },
+        ],
+      },
+      exclusions: [
+        { rule: 1, matched: 690, removed: 575, removedTarget: 520, onlyHere: 126 },
+        { rule: 2, matched: 3_910, removed: 3_120, removedTarget: 2_808, onlyHere: 2_671 },
+      ],
+      funnel: [...FUNNEL, { stage: 'notExcluded', remaining: 892 }],
+      segments: [{ ...SEGMENT, total: 892, target: 803, holdout: 89 }],
+      totals: { customers: 892, target: 803, holdout: 89 },
+    },
+  },
+}
+
 export const Loading: Story = { args: { isLoading: true } }

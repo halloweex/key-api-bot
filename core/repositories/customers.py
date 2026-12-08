@@ -8,9 +8,10 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Optional, Dict, Any, List, Sequence, Tuple, Union, cast
+from zoneinfo import ZoneInfo
 
 from core import read_fallback
-from core.duckdb_constants import brand_where
+from core.duckdb_constants import DISPLAY_TIMEZONE, brand_where
 from core.filters import by_month
 
 if TYPE_CHECKING:  # pragma: no cover — the annotation's name, no import cycle
@@ -640,6 +641,206 @@ def audience_group_fragments(
     }
 
 
+# ─── Exclusions ─────────────────────────────────────────────────────────────
+#
+# "Except whoever bought in the last seven days" (the owner, 2026-11-30). A
+# rule is one sentence naming a set of phone numbers, and a number any rule
+# names gets no SMS — in neither arm. Rules are not groups: there is no AND
+# between them and nothing nests. How they are applied, and why after the
+# one-SMS-per-phone dedupe, is `core.sql_dialect` (the exclusions' section).
+
+# How many rules one audience may carry. Each is a set the query builds and a
+# count the preview reports; three is what the page offers.
+MAX_EXCLUSION_RULES = 3
+
+# `bought` — a purchase, in any sales type, on a source that counts as
+# revenue, never a return; `sms` — a message a sent campaign's gateway took.
+EXCLUSION_KINDS = ("bought", "sms")
+
+_KYIV = ZoneInfo(DISPLAY_TIMEZONE)
+
+
+def kyiv_today() -> date:
+    """The day an exclusion's relative period is counted back from."""
+    return datetime.now(_KYIV).date()
+
+
+class SmsExclusionRefused(ValueError):
+    """An exclusion the store cannot apply as given — a campaign an `sms` rule
+    names that does not exist or has not been sent. The sentence names the
+    rule (`exclude[N]`, counted from 1), and the route answers it with a 400."""
+
+
+@dataclass(frozen=True)
+class SmsExclusionRule:
+    """One exclusion: the phone numbers it names get no SMS.
+
+    ``kind="bought"`` — a purchase under any record of the number: every
+    sales type, a source that counts as revenue, never a return or a
+    cancellation, which is the follow-up's rule for a purchase. Optionally in
+    a period (the last ``period_days`` days, by `today − order_date <= N` as
+    every relative time in the wizard reads, so N days is N + 1 calendar
+    days; or ``period_from`` / ``period_to``, each inclusive, either end
+    open), and optionally of a brand, a category's branch, a promocode, a
+    source — all of them one order line's, as a group's content filter is.
+
+    ``kind="sms"`` — a number a sent campaign's message reached: its target
+    arm, where the gateway took the message. Sent in the last ``days`` days
+    (by the Kyiv date of the send), or in the one ``campaign``.
+    """
+
+    kind: str
+    period_days: Optional[int] = None
+    period_from: Optional[date] = None
+    period_to: Optional[date] = None
+    brands: Sequence[str] = ()
+    category_ids: Sequence[int] = ()
+    promocode: Optional[str] = None
+    source_ids: Sequence[int] = ()
+    days: Optional[int] = None
+    campaign: Optional[str] = None
+
+    def __post_init__(self):
+        # The API refuses each of these with a 400 that names the rule; this
+        # is the same rule held where the SQL is built.
+        if self.kind not in EXCLUSION_KINDS:
+            raise ValueError(f"an exclusion is one of {', '.join(EXCLUSION_KINDS)}, "
+                             f"got {self.kind!r}")
+        purchase = (self.period_days, self.period_from, self.period_to,
+                    self.promocode, tuple(self.brands), tuple(self.category_ids),
+                    tuple(self.source_ids))
+        if self.kind == "bought":
+            if self.days is not None or self.campaign is not None:
+                raise ValueError("a purchase exclusion has no days or campaign")
+            if self.period_days is not None and (
+                    self.period_from is not None or self.period_to is not None):
+                raise ValueError("a period is the last N days or dates, not both")
+            if self.period_days is not None and self.period_days < 0:
+                raise ValueError("period_days must not be negative")
+            if self.period_from is not None and self.period_to is not None \
+                    and self.period_from > self.period_to:
+                raise ValueError("period_from must not exceed period_to")
+            return
+        if any(v not in (None, ()) for v in purchase):
+            raise ValueError("an SMS exclusion names no purchase")
+        if (self.days is None) == (self.campaign is None):
+            raise ValueError("an SMS exclusion is the last N days or one campaign, "
+                             "exactly one")
+        if self.days is not None and self.days < 0:
+            raise ValueError("days must not be negative")
+        if self.campaign is not None and not self.campaign:
+            raise ValueError("campaign must name a campaign")
+
+    def window(self, today: date) -> Tuple[Optional[date], Optional[date]]:
+        """A purchase rule's period as dates, each inclusive, None when open.
+
+        The last N days run from `today − N` to today: N + 1 calendar days."""
+        if self.period_days is not None:
+            return today - timedelta(days=self.period_days), today
+        return self.period_from, self.period_to
+
+    def since(self, today: date) -> Optional[date]:
+        """The first Kyiv day an `sms` rule of the last N days reaches back to."""
+        return None if self.days is None else today - timedelta(days=self.days)
+
+    def predicate(self, today: date) -> Tuple[str, List[Any]]:
+        """What narrows this rule's set, and its parameters.
+
+        Over the order line `xl` for a purchase, over the member `m` and its
+        campaign `c` for a message (`core.sql_dialect`'s exclusion
+        templates). A relative period is bound as the dates it resolves to,
+        so the dates frozen with a campaign (`as_dict`) are exactly the ones
+        its roster was chosen by. ``"TRUE"`` when nothing narrows it: a
+        purchase rule with no period and no content is any purchase, ever.
+        """
+        parts: List[str] = []
+        params: List[Any] = []
+        if self.kind == "sms":
+            if self.campaign is not None:
+                parts.append("c.campaign = ?")
+                params.append(self.campaign)
+            else:
+                parts.append(f"(c.sent_at AT TIME ZONE '{DISPLAY_TIMEZONE}')::date >= ?")
+                params.append(self.since(today))
+            return " AND ".join(parts), params
+
+        start, end = self.window(today)
+        if start is not None:
+            parts.append("xl.order_date >= ?")
+            params.append(start)
+        # The last N days end today, and nothing is ordered after today: only
+        # a written end date bounds the period from above.
+        if end is not None and self.period_days is None:
+            parts.append("xl.order_date <= ?")
+            params.append(end)
+        if self.brands:
+            parts.append(f"xl.brand IN ({', '.join('?' * len(self.brands))})")
+            params += list(self.brands)
+        if self.category_ids:
+            # The branch, as a group's category filter matches it.
+            placeholders = ", ".join("?" * len(self.category_ids))
+            parts.append(f"(xl.category_id IN ({placeholders}) "
+                         f"OR xl.parent_category_id IN ({placeholders}))")
+            params += list(self.category_ids) + list(self.category_ids)
+        if self.source_ids:
+            parts.append(f"xl.source_id IN ({', '.join('?' * len(self.source_ids))})")
+            params += list(self.source_ids)
+        if self.promocode:
+            parts.append("upper(xl.promocode) = upper(?)")
+            params.append(self.promocode.strip())
+        if not parts:
+            return "TRUE", []
+        return " AND ".join(parts), params
+
+    def as_dict(self, today: date, sent_at: Any = None) -> Dict[str, Any]:
+        """The rule as the API takes it, unset fields dropped, plus `resolved`.
+
+        Frozen with the campaign, so a reader months later sees the dates it
+        used rather than "the last 7 days" of a day nobody remembers: a
+        purchase rule's ``{"from", "to"}`` (null for an open end), an `sms`
+        rule's ``{"since"}`` for the last N days, or ``{"sentAt"}`` — when
+        the campaign it names went out — for one campaign.
+        """
+        out: Dict[str, Any] = {"kind": self.kind}
+        for key in ("period_days", "period_from", "period_to", "brands",
+                    "category_ids", "promocode", "source_ids", "days", "campaign"):
+            value = getattr(self, key)
+            if value in (None, (), [], ""):
+                continue
+            if isinstance(value, (list, tuple)):
+                out[key] = list(value)
+            elif isinstance(value, date):
+                out[key] = value.isoformat()
+            else:
+                out[key] = value
+        if self.kind == "bought":
+            start, end = self.window(today)
+            out["resolved"] = {"from": start.isoformat() if start else None,
+                               "to": end.isoformat() if end else None}
+        elif self.days is not None:
+            since = self.since(today)
+            out["resolved"] = {"since": since.isoformat() if since else None}
+        else:
+            out["resolved"] = {"sentAt": _iso(sent_at)}
+        return out
+
+
+def exclusion_fragments(
+    rules: Sequence[SmsExclusionRule], today: date,
+) -> Tuple[List[Tuple[str, str]], List[Any]]:
+    """Each rule as `(kind, predicate)` for `sms_segments_select`, and the
+    parameters of all of them in the order the rules are given."""
+    if len(rules) > MAX_EXCLUSION_RULES:
+        raise ValueError(f"an audience holds at most {MAX_EXCLUSION_RULES} exclusions")
+    rendered: List[Tuple[str, str]] = []
+    params: List[Any] = []
+    for rule in rules:
+        sql, rule_params = rule.predicate(today)
+        rendered.append((rule.kind, sql))
+        params += rule_params
+    return rendered, params
+
+
 def _load_json(raw: Any) -> Dict[str, Any]:
     """A stored JSON snapshot, or nothing. Never raises on a bad row."""
     if not raw:
@@ -1052,6 +1253,8 @@ def sms_segments_fragments(
     sales_type: str, tiers: Optional[Sequence[str]], grouping: str,
     vip_ltv: float, core_ltv: float, core_min_orders: int,
     reactivation_max_recency: int,
+    exclusions: Sequence[SmsExclusionRule] = (),
+    today: Optional[date] = None,
 ) -> tuple:
     """What `get_sms_segments` hands `sms_segments_select`, and its parameters.
 
@@ -1059,6 +1262,10 @@ def sms_segments_fragments(
     name of its line table — so a test can render exactly what the store
     executes on either engine and run it beside something else, which is how
     one group is held to the query as it stood before groups existed.
+
+    `exclusions` resolve their relative periods against `today` (Kyiv's,
+    when not given). Without any, the fragments and parameters are the ones
+    before exclusions existed — no `exclusions` key at all.
     """
     # Silver already classifies each order, so filter on the column
     # rather than re-deriving retail/b2b from manager_id here.
@@ -1094,7 +1301,7 @@ def sms_segments_fragments(
     audience = audience_group_fragments(
         groups, ltv_column, sales_type, order_lines,
     )
-    fragments = dict(
+    fragments: Dict[str, Any] = dict(
         ltv_column=ltv_column,
         sales_type_filter=sales_type_filter,
         tier_case=tier_case,
@@ -1107,13 +1314,17 @@ def sms_segments_fragments(
             if tiers else ""
         ),
     )
+    exclusion_params: List[Any] = []
+    if exclusions:
+        fragments["exclusions"], exclusion_params = exclusion_fragments(
+            exclusions, today if today is not None else kyiv_today())
 
     # Bound in textual order of the `?` placeholders: the line-items
     # filter, the period counts in `cust`, the level CASE, the widest
-    # window, each group's predicate in turn, then the level subset. The
-    # holdout split is not among them — it is `core.sms_holdout`, in
-    # Python, so that this store and Postgres cannot disagree about who
-    # was withheld.
+    # window, each group's predicate in turn, each exclusion's, then the
+    # level subset. The holdout split is not among them — it is
+    # `core.sms_holdout`, in Python, so that this store and Postgres cannot
+    # disagree about who was withheld.
     params: list = []
     if sales_type != "all":
         params.append(sales_type)
@@ -1121,6 +1332,7 @@ def sms_segments_fragments(
     params += [vip_ltv, core_min_orders, core_ltv, reactivation_max_recency]
     params.append(audience["window"])
     params += audience["group_params"]
+    params += exclusion_params
     if tiers:
         params += tiers
 
@@ -2413,7 +2625,9 @@ class CustomersMixin:
 
         Exactly ``root``'s target arm, restricted to the members whose message
         the gateway accepted, minus anyone who has opted out since — matched on
-        buyer and on phone, the same rule the segmentation applies. Nothing
+        buyer and on phone, the same rule the segmentation applies — and minus
+        anyone who has bought since ``root`` went out, matched the way
+        ``root``'s results match a purchase to a recipient. Nothing
         else: no window, no tiers, no filters, and no holdout of its own. A
         follow-up is the same campaign sent twice on purpose, so it is measured
         on ``root``'s control, which is why that control is never in this
@@ -2453,26 +2667,63 @@ class CustomersMixin:
                 "follow_up_of_follow_up", root=root, parent=parent,
             )
 
+        # `bought`: a purchase since the root went out, by the rule its
+        # results count one with (`get_sms_campaign_results`) — the member's
+        # own record and every record carrying the same last nine digits of
+        # the phone, a line of an order that is not a return, on a source
+        # that counts as revenue, ordered at or after the send. Up to now
+        # rather than within the results' window, because the follow-up goes
+        # out now. A reminder that the offer is ending is not news to
+        # somebody who has already taken it, and the owner asked for them to
+        # be left out (2026-11-29, the Black Friday follow-up).
         rows = await self._sms_run(
-            "WITH rejected_numbers AS (" + _REJECTED_NUMBERS_SQL + ")"
+            "WITH rejected_numbers AS (" + _REJECTED_NUMBERS_SQL + "),"
             """
+            linked AS (
+                SELECT m.buyer_id AS member_id, b.id AS buyer_id
+                FROM {members} m
+                JOIN {buyers} b
+                  ON right(regexp_replace(b.phone, '[^0-9]', '', 'g'), 9)
+                   = right(m.phone, 9)
+                WHERE m.campaign = ? AND m.assignment = 'target'
+                UNION  -- the member's own record, even with no usable phone
+                SELECT buyer_id, buyer_id FROM {members}
+                WHERE campaign = ? AND assignment = 'target'
+            ),
+            bought AS (
+                SELECT DISTINCT lk.member_id
+                FROM linked lk
+                JOIN {lines} ol ON ol.buyer_id = lk.buyer_id
+                WHERE NOT ol.is_return
+                  AND ol.is_active_source
+                  AND ol.ordered_at >= ?
+            )
             SELECT m.buyer_id, m.phone, m.tier, m.orders_at_export,
                    m.revenue_ltv_at_export, m.margin_ltv_at_export,
                    m.recency_at_export,
-                   m.message_id IS NOT NULL AS accepted,
+                   -- The gateway took it: it gave the message an id, or a
+                   -- repair recorded the member as accepted without one.
+                   -- black-friday-2026-11-26's first batch of 5 000 timed out
+                   -- on our side and was sent anyway, and 782 of its ids
+                   -- could not be matched back. Its results count those
+                   -- people as messaged, so a follow-up of it does too.
+                   (m.message_id IS NOT NULL
+                    OR m.delivery_status = 'Accepted') AS accepted,
                    NOT EXISTS (
                        SELECT 1 FROM {optouts} o
                        WHERE o.channel = 'sms'
                          AND (o.buyer_id = m.buyer_id OR o.phone = m.phone)
                    ) AS subscribed,
                    -- Joined, not asked with NOT EXISTS: see the audience query.
-                   r.rejected_phone IS NULL AS reachable
+                   r.rejected_phone IS NULL AS reachable,
+                   bt.member_id IS NULL AS not_bought
             FROM {members} m
             LEFT JOIN rejected_numbers r ON r.rejected_phone = m.phone
+            LEFT JOIN bought bt ON bt.member_id = m.buyer_id
             WHERE m.campaign = ? AND m.assignment = 'target'
             ORDER BY m.buyer_id
             """,
-            [root],
+            [root, root, sent_at, root],
         )
 
         root_targets = len(rows)
@@ -2480,12 +2731,13 @@ class CustomersMixin:
         subscribed = [r for r in accepted if r[8]]
         # The gateway rejected the number in two campaigns — this one may be
         # one of them: the audience leaves it out, and so does a follow-up.
-        kept = [r for r in subscribed if r[9]]
+        reachable = [r for r in subscribed if r[9]]
+        kept = [r for r in reachable if r[10]]
 
         tiers: Dict[str, Dict[str, Any]] = {}
         customers = []
         for (buyer_id, phone, tier, orders, revenue_ltv, margin_ltv, recency,
-             _accepted, _subscribed, _reachable) in kept:
+             _accepted, _subscribed, _reachable, _not_bought) in kept:
             ltv = revenue_ltv if ltv_basis == "revenue" else margin_ltv
             stats = tiers.setdefault(tier, {
                 "tier": tier, "total": 0, "target": 0, "holdout": 0,
@@ -2540,6 +2792,10 @@ class CustomersMixin:
             "criteria": {
                 FOLLOW_UP_KEY: root,
                 "rootSentAt": sent_at.isoformat(),
+                # Whoever bought since `rootSentAt` is not in this roster. A
+                # follow-up frozen before 2026-11-29 lacks the key, and its
+                # roster kept them.
+                "excludesBoughtSinceRoot": True,
                 "ltvBasis": ltv_basis,
                 "holdoutPct": 0,
             },
@@ -2547,7 +2803,8 @@ class CustomersMixin:
                 {"stage": "rootTarget", "remaining": root_targets},
                 {"stage": "accepted", "remaining": len(accepted)},
                 {"stage": "subscribed", "remaining": len(subscribed)},
-                {"stage": "reachable", "remaining": len(kept)},
+                {"stage": "reachable", "remaining": len(reachable)},
+                {"stage": "notBought", "remaining": len(kept)},
             ],
             "segments": segments,
             "totals": {"customers": len(kept), "target": len(kept), "holdout": 0},
@@ -2767,6 +3024,38 @@ class CustomersMixin:
             "sentAt": values[0].isoformat() if values[0] else None,
             "messageText": values[1],
             "messageParts": values[2],
+        }
+
+    async def get_sms_campaign_sent(self, campaign: str) -> Optional[Dict[str, Any]]:
+        """What the promotion a send records needs (`core.promo_from_sms`),
+        or None if the campaign is not frozen.
+
+        `sentAt` (an aware moment, None before a send), the text it went
+        with, the campaign it follows up (`followUpOf`, None for one of its
+        own) and how many of its messages the gateway accepted — read off the
+        roster as `get_sms_send_progress` counts them, so a send and the rest
+        sent after it count together.
+        """
+        row = await self._sms_run(
+            """
+            SELECT c.sent_at, c.message_text, c.criteria,
+                   (SELECT COUNT(*) FROM {members} m
+                     WHERE m.campaign = c.campaign
+                       AND (m.message_id IS NOT NULL
+                            OR m.delivery_status = 'Accepted')) AS accepted
+            FROM {campaigns} c
+            WHERE c.campaign = ?
+            """,
+            [campaign], mode="one",
+        )
+        if row is None:
+            return None
+        values = cast(Sequence[Any], row)
+        return {
+            "sentAt": values[0],
+            "messageText": values[1],
+            "followUpOf": follow_up_root(_load_json(values[2])),
+            "accepted": int(values[3] or 0),
         }
 
     async def claim_sms_resend(self, campaign: str) -> List[Dict[str, Any]]:
@@ -3384,6 +3673,7 @@ class CustomersMixin:
         include_customers: bool = False,
         limit: int = 20000,
         groups: Optional[Sequence["SmsAudienceGroup"]] = None,
+        exclusions: Optional[Sequence["SmsExclusionRule"]] = None,
     ) -> Dict[str, Any]:
         """
         Build RFM-based SMS campaign segments with a deterministic holdout group.
@@ -3451,6 +3741,18 @@ class CustomersMixin:
                 window and filters; everything else above applies to the
                 union. Unset means one group of ``max_recency_days`` and
                 ``filters``.
+            exclusions: Up to MAX_EXCLUSION_RULES rules, each naming phone
+                numbers that get no SMS (`SmsExclusionRule`). Applied to the
+                numbers the one-SMS-per-phone rule left, so every other
+                number keeps the record and the arm it has without them.
+                With any, `totals`, `segments`, `customers` and each group's
+                `recipients` are after them; the funnel gains `notExcluded`;
+                `exclusions` says per rule how many numbers it names in the
+                whole base (`matched`), how many of this audience it removes
+                (`removed`, `removedTarget` of them in the target arm) and how
+                many no other rule removes (`onlyHere`); and the criteria
+                carry them as `exclude`, each with the dates it resolved to.
+                Without any, the answer is the one before exclusions existed.
 
         Returns:
             Dict with per-tier summary, totals, the selection funnel (how many
@@ -3460,6 +3762,8 @@ class CustomersMixin:
         Raises:
             ValueError: If ltv_basis is not one of SMS_LTV_BASES, or groups
                 are given beside ``max_recency_days`` or ``filters``.
+            SmsExclusionRefused: An `sms` exclusion names a campaign that
+                does not exist or has not been sent.
         """
         if ltv_basis not in SMS_LTV_BASES:
             raise ValueError(
@@ -3497,6 +3801,15 @@ class CustomersMixin:
         # Kept under its own name: `tiers` is reused below for the per-arm sums.
         picked_levels = list(tiers or [])
 
+        exclusions = list(exclusions or ())
+        if len(exclusions) > MAX_EXCLUSION_RULES:
+            raise ValueError(f"an audience holds at most {MAX_EXCLUSION_RULES} exclusions")
+        # When each campaign an exclusion names went out — asked before the
+        # audience, so a campaign never sent is refused, not matched by nobody.
+        sent_at = await self._exclusion_campaigns(exclusions)
+        # One day for the rules' dates and for the dates frozen with them.
+        today = kyiv_today()
+
         # Postgres answers, and never by way of the store's own connection —
         # §34's invariant (the DuckDB branch went in step 14's S14-08).
         fragments, params, window = sms_segments_fragments(
@@ -3504,6 +3817,7 @@ class CustomersMixin:
             sales_type=sales_type, tiers=tiers, grouping=grouping,
             vip_ltv=vip_ltv, core_ltv=core_ltv, core_min_orders=core_min_orders,
             reactivation_max_recency=reactivation_max_recency,
+            exclusions=exclusions, today=today,
         )
 
         from core.pg_sms_read import fetch_segments, render
@@ -3515,9 +3829,19 @@ class CustomersMixin:
         # Per group: how many customers its own conditions matched (the
         # funnel's `filtered` stage, one group at a time), how many of the
         # audience are in it, and how many are in it and in no other.
-        matched = [0] * len(groups)
-        in_group = [0] * len(groups)
-        only_here = [0] * len(groups)
+        n_groups = len(groups)
+        matched = [0] * n_groups
+        in_group = [0] * n_groups
+        only_here = [0] * n_groups
+        # Per exclusion: the numbers it names in the whole base, and of this
+        # audience's numbers the ones it removes, those of them in the target
+        # arm, and those no other exclusion removes.
+        n_rules = len(exclusions)
+        rule_matched = [0] * n_rules
+        removed = [0] * n_rules
+        removed_target = [0] * n_rules
+        removed_alone = [0] * n_rules
+        removed_numbers = 0
         for row in rows:
             (buyer_id, full_name, phone, city, row_tier, orders, ltv, aov,
              revenue_ltv, margin_ltv, margin_pct, cost_coverage,
@@ -3527,9 +3851,31 @@ class CustomersMixin:
              f_eligible, group_mask, f_reachable) = row[:_SEGMENT_FIXED_COLUMNS]
             funnel_counts = (f_customers, f_in_window, f_filtered, f_tiered,
                              f_phone, f_subscribed, f_reachable, f_eligible)
-            matched = [int(v or 0) for v in row[_SEGMENT_FIXED_COLUMNS:]]
+            # After the fixed projection: one count per group, then — only
+            # with exclusions — the number's mask and one count per rule.
+            tail = row[_SEGMENT_FIXED_COLUMNS:]
+            matched = [int(v or 0) for v in tail[:n_groups]]
+            excluded_mask = 0
+            if n_rules:
+                excluded_mask = int(tail[n_groups] or 0)
+                rule_matched = [int(v or 0) for v in tail[n_groups + 1:n_groups + 1 + n_rules]]
             # The funnel row survives the RIGHT JOIN even when no customer does.
             if buyer_id is None:
+                continue
+
+            if excluded_mask:
+                # A number an exclusion names: in neither arm, nor in any
+                # figure below. The arm it would have had says how many
+                # messages the exclusions take from the target.
+                hits = [i for i in range(n_rules) if excluded_mask & (1 << i)]
+                is_target = assign_arm(buyer_id, campaign, holdout_pct) == "target"
+                for i in hits:
+                    removed[i] += 1
+                    if is_target:
+                        removed_target[i] += 1
+                if len(hits) == 1:
+                    removed_alone[hits[0]] += 1
+                removed_numbers += 1
                 continue
 
             # The mask is the phone's: every group that reaches this number
@@ -3604,7 +3950,7 @@ class CustomersMixin:
         total_customers = sum(s["total"] for s in summary)
         (f_customers, f_in_window, f_filtered, f_tiered, f_phone, f_subscribed,
          f_reachable, f_eligible) = funnel_counts
-        return {
+        result: Dict[str, Any] = {
             "campaign": campaign,
             "salesType": sales_type,
             "ltvBasis": ltv_basis,
@@ -3672,3 +4018,54 @@ class CustomersMixin:
             "customers": customers if include_customers else [],
             "truncated": include_customers and total_customers > limit,
         }
+        if not exclusions:
+            return result
+
+        # The stage after `uniquePhone`: its numbers less the ones the
+        # exclusions take out of this audience. Without a level subset that
+        # is every unique number no rule names; with one (`tier`), which the
+        # funnel has never applied, its drop is still exactly what the
+        # exclusions remove from the campaign.
+        result["funnel"].append({
+            "stage": "notExcluded",
+            "remaining": int(f_eligible or 0) - removed_numbers,
+        })
+        # Counted in numbers, as the groups are. `removed` overlap when a
+        # number is named by two rules; `onlyHere` is the part no other rule
+        # removes.
+        result["exclusions"] = [
+            {"rule": n, "matched": rule_matched[n - 1], "removed": removed[n - 1],
+             "removedTarget": removed_target[n - 1], "onlyHere": removed_alone[n - 1]}
+            for n in range(1, n_rules + 1)
+        ]
+        # Frozen with the campaign, each with the dates it resolved to today.
+        result["criteria"]["exclude"] = [
+            rule.as_dict(today, sent_at.get(rule.campaign) if rule.campaign else None)
+            for rule in exclusions
+        ]
+        return result
+
+    async def _exclusion_campaigns(
+        self, exclusions: Sequence["SmsExclusionRule"],
+    ) -> Dict[str, Any]:
+        """When each campaign an `sms` exclusion names was sent.
+
+        Raises `SmsExclusionRefused` naming the first rule whose campaign does
+        not exist or has no `sent_at`: matched as it stands such a rule would
+        name nobody, and a rule that silently removes no one reads, to whoever
+        set it, as a rule that worked.
+        """
+        names = sorted({r.campaign for r in exclusions if r.campaign is not None})
+        if not names:
+            return {}
+        rows = await self._sms_run(
+            "SELECT campaign, sent_at FROM {campaigns} WHERE campaign IN ("
+            + ", ".join("?" * len(names)) + ")",
+            names,
+        ) or []
+        sent = {name: when for name, when in rows if when is not None}
+        for n, rule in enumerate(exclusions, start=1):
+            if rule.campaign is not None and rule.campaign not in sent:
+                raise SmsExclusionRefused(
+                    f"exclude[{n}]: campaign {rule.campaign!r} has not been sent")
+        return sent

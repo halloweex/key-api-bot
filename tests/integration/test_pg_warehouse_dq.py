@@ -465,6 +465,9 @@ class TestTheRowValues:
             # The offline store, sold by a manager on no retail list: its own
             # sales type (the owner's decision of 2026-11-15), and revenue.
             await _landed(conn, r[17], source=7, manager=UNCLASSIFIED, buyer=97107, days_ago=5)
+            # The fair, staffed by a manager classified retail: the source
+            # decides, or the manager rule pulls the fair into retail.
+            await _landed(conn, r[18], source=5, manager=MANAGER, days_ago=6)
         await rebuild_silver(rv)
 
         # The verdict first: a rebuild that drifts from the rule is what this
@@ -476,8 +479,8 @@ class TestTheRowValues:
 
         async with rv.acquire() as conn:
             s = {row["id"]: row for row in await conn.fetch(
-                f"SELECT {SILVER_COLS} FROM silver.orders WHERE id = ANY($1::int[])", r[:18])}
-        assert len(s) == 18
+                f"SELECT {SILVER_COLS} FROM silver.orders WHERE id = ANY($1::int[])", r[:19])}
+        assert len(s) == 19
         assert {row["sales_type"] for row in s.values()} == set(KNOWN_SALES_TYPES)
         assert (s[r[10]]["sales_type"], s[r[11]]["sales_type"]) == ("retail", "internal")
         assert (s[r[12]]["sales_type"], s[r[13]]["sales_type"]) == ("retail", "internal")
@@ -501,6 +504,7 @@ class TestTheRowValues:
         assert s[r[15]]["is_new_customer"] and not s[r[16]]["is_new_customer"]
         assert (s[r[17]]["sales_type"], s[r[17]]["is_active_source"],
                 s[r[17]]["is_new_customer"]) == ("offline", True, True)
+        assert (s[r[18]]["sales_type"], s[r[18]]["is_active_source"]) == ("exhibition", True)
 
     @pytest.mark.asyncio
     async def test_an_old_rows_grand_total_changed_under_a_later_rebuild_is_critical_with_the_id(self, rv):
@@ -1165,6 +1169,10 @@ class TestTheLineItemTwinsThroughTheJob:
 # one more of its kind and nothing else moved, a clean row is nothing at all.
 
 LANDING = list(range(981001, 981060))
+# Every status KeyCRM serves: the nine measured against the live API on
+# 2026-08-09 (one real order each) and the seven the known list lacked until
+# then (3, 4, 8, 10, 11, 18, 24).
+KEYCRM_STATUSES = (1, 3, 4, 8, 9, 10, 11, 12, 15, 18, 19, 20, 21, 22, 23, 24)
 
 
 @pytest_asyncio.fixture
@@ -1242,6 +1250,19 @@ class TestTheLandingTwins:
             await _order(conn, LANDING[5], status=22, group=None)
         after = await _landing_facts(landing)
         assert after.order_landing == before.order_landing
+
+    @pytest.mark.asyncio
+    async def test_every_status_keycrm_serves_adds_nothing(self, landing):
+        """One order in each status KeyCRM serves, returns included: none is
+        counted against the status domain, and no other landing check moves.
+        Before 2026-08-09 an ordinary parcel awaiting pickup (24) was read as
+        an unknown status."""
+        before = await _landing_facts(landing)
+        async with landing.acquire() as conn:
+            for oid, status in zip(LANDING, KEYCRM_STATUSES):
+                await _order(conn, oid, status=status)
+        after = await _landing_facts(landing)
+        assert _delta(before, after) == {}
 
     @pytest.mark.asyncio
     async def test_an_order_without_line_items_warns_and_the_one_in_flight_does_not(self, landing):
