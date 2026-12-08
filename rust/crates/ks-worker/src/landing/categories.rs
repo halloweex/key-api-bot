@@ -33,11 +33,11 @@
 //! JSON that Python's `json` reads and serde_json does not: `NaN`,
 //! `Infinity`, a lone surrogate, nesting deeper than 128. Where a column
 //! would hold it, Python refuses the batch too. Anywhere else Python writes
-//! the batch, and here the file is refused. And `-0`, an integer to Python
-//! and a float to serde_json: Python stores 0 as an id or a parent, and this
-//! refuses the batch. Both are loud, neither writes a row Python does not,
-//! and the harness pins both. KeyCRM answers in JSON, and its ids are
-//! positive.
+//! the batch, and here the file is refused. Loud, never a row Python does
+//! not write, and the harness pins it. KeyCRM answers in JSON, and its ids
+//! are positive. `-0` is read as Python's `json` reads the text, the integer
+//! 0 (`Landing::ship_text`, К2 step 5a): both store 0 as an id or a
+//! parent.
 //!
 //! THE LIVE WRITE
 //!
@@ -353,9 +353,10 @@ async fn write(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Result<u
 }
 
 /// `_int_refusal`: null as `None`, an int inside int4 as itself, anything
-/// else refused. serde_json reads `-0` and an integer past u64 as floats:
-/// Python refuses the second as well, as out of range, and keeps the first
-/// as 0 (the module's docs).
+/// else refused. serde_json reads an integer past u64 as a float, which
+/// Python refuses as well, as out of range; a `-0.0` is a float to both.
+/// The text `-0` never reaches here: it is read as Python's 0 (the module's
+/// docs).
 fn int4(value: &Value) -> Result<Option<i32>, Reason> {
     match value {
         Value::Null => Ok(None),
@@ -447,7 +448,8 @@ mod tests {
 
     #[test]
     fn serde_json_reads_minus_zero_as_a_float() {
-        // The module's docs: Python keeps `-0` as the integer 0.
+        // The text `-0` is read as Python's 0 before it gets here; serde's
+        // own reading of it is a float, refused as one.
         let minus_zero: Value = serde_json::from_str("-0").unwrap();
         assert!(minus_zero.is_f64());
         assert_eq!(

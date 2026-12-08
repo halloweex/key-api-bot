@@ -48,10 +48,11 @@
 //! `Infinity`, a number past f64's range, a lone surrogate escape, nesting
 //! deeper than 128. Python reads such a batch, skips the row it cannot store
 //! and writes the rest. Here the file is refused, so the shadows keep what
-//! they had and a failure is counted. And `-0`, an integer to Python and a
-//! float to serde_json: Python stores a manager with id 0, and this skips
-//! the row. Both are loud, neither writes a row Python does not, and the
-//! harness pins both. KeyCRM answers in JSON, and its ids are positive.
+//! they had and a failure is counted. Loud, never a row Python does not
+//! write, and the harness pins it. KeyCRM answers in JSON, and its ids are
+//! positive. `-0` is read as Python's `json` reads the text, the integer 0
+//! (`Landing::ship_text`, К2 step 5a), so a manager with id 0 is stored on
+//! both sides; a `-0.0` is Python's float, refused as one.
 //!
 //! LEFT TO THE SWITCH
 //!
@@ -535,9 +536,9 @@ fn retail_seed(id: &Value) -> bool {
 }
 
 /// `_int_refusal` for a NOT NULL integer: an int, never a bool, inside
-/// int4. serde_json reads `-0` and an integer past u64 as floats: Python
-/// refuses the second as well, as out of range, and keeps the first as 0
-/// (the module's docs).
+/// int4. serde_json reads an integer past u64 as a float, which Python
+/// refuses as well, as out of range; a `-0.0` is a float to both. The text
+/// `-0` never reaches here: it is read as Python's 0 (the module's docs).
 fn int4(value: &Value) -> Result<i32, Reason> {
     match value {
         Value::Null => Err(Reason::Null),
@@ -600,9 +601,10 @@ mod tests {
 
     #[test]
     fn serde_json_reads_minus_zero_and_a_huge_integer_as_floats() {
-        // The module's docs: Python keeps `-0` as the integer 0, and refuses
-        // the huge one as out of range.
-        let minus_zero: Value = serde_json::from_str("-0").unwrap();
+        // `-0.0` is Python's float too; the text `-0` is read as Python's 0
+        // before it gets here (`Landing::ship_text`). The huge one Python
+        // refuses as out of range.
+        let minus_zero: Value = serde_json::from_str("-0.0").unwrap();
         assert!(minus_zero.is_f64());
         assert_eq!(
             reason(json!({ "id": minus_zero, "name": "x" })),
