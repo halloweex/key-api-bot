@@ -9,7 +9,7 @@
     "key_digest": "sha1",
     "mac_digest": "sha1"
   },
-  "required_revision": "0046_bank_transactions",
+  "required_revision": "0047_finance_payments",
   "public_api_paths": [
     "/api/health",
     "/api/webhooks/turbosms"

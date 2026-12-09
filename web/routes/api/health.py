@@ -404,6 +404,48 @@ async def _bank_statement_block() -> "dict | None":
         return data
 
 
+# The finance journal import's stamp, on the stats' TTL; only a successful read
+# is cached.
+_finance_journal_cache: dict = {"data": None, "expires_at": 0}
+_finance_journal_lock = asyncio.Lock()
+_FINANCE_JOURNAL_TIMEOUT_S = 5
+
+
+async def _finance_journal_block() -> "dict | None":
+    """The `finance_journal` block: whether the nightly import of KeyCRM's
+    payment journal can run, and, when it can, its stamp out of
+    `meta.mirror_state` (`core.finance_journal.health_state`): the ages of
+    the last success and the last attempt, the runs failed in a row, the last
+    error's CLASS (never its text: this endpoint is public, and the text may
+    quote an entry) and the rows held at the last success.
+    `{"configured": false}` without the robot's login or Postgres, read from
+    the environment and nothing else. None when Postgres cannot be read,
+    which the canary takes as "not judged" and holds its page on
+    (`BLOCK_KEY_PREFIXES`). Judged by the canary as
+    `finance_journal_sync_failing`."""
+    from core import finance_journal
+
+    if not finance_journal.configured():
+        return {"configured": False}
+    now = time.time()
+    async with _finance_journal_lock:
+        if (_finance_journal_cache["data"] is not None
+                and now < _finance_journal_cache["expires_at"]):
+            return _finance_journal_cache["data"]
+        try:
+            from core.pg import get_pool
+
+            state = await asyncio.wait_for(
+                finance_journal.health_state(await get_pool()), _FINANCE_JOURNAL_TIMEOUT_S)
+        except Exception as e:  # noqa: BLE001 — public endpoint: class only
+            logger.debug(f"Finance journal import state unavailable: {type(e).__name__}")
+            return None
+        data = {"configured": True, **state}
+        _finance_journal_cache["data"] = data
+        _finance_journal_cache["expires_at"] = now + _STATS_CACHE_TTL
+        return data
+
+
 def _backups() -> "dict | None":
     """The ages of what the host's backup scripts last proved
     (`core.backup_evidence`) — chain 3's flip evidence once, judged by the
@@ -593,6 +635,7 @@ async def health_check(request: Request):
         "backups": _backups(),
         "meta_ads": await _meta_ads_block(),
         "bank_statement": await _bank_statement_block(),
+        "finance_journal": await _finance_journal_block(),
     }
 
 
