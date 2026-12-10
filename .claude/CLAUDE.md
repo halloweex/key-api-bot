@@ -694,7 +694,7 @@ Three jobs of the web scheduler, every ten minutes on the clock
 |---|---|---|
 | `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 350 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`) |
 | `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, **off**) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
-| `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-23 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
+| `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-24 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
 
 - **Who is told**: `KS_CHECKOUT_ALERT_RECIPIENTS` alone, Telegram ids typed
   into `.env`, empty by default; while it is empty nothing is sent and the
@@ -716,6 +716,14 @@ Three jobs of the web scheduler, every ten minutes on the clock
   bots reached 6 813 product views without an add. From Ukraine the most
   views between two adds in those 61 days was 305. Detection takes 80-125
   daytime minutes, faster under heavier traffic.
+- **Why 240 minutes inside 09-24** (`bronze.orders`, 90 days to 2026-12-10,
+  2 517 site orders, the check simulated every ten minutes as the job runs):
+  240 minutes gave 7 incidents in 89 days, 210 gave 20, 300 one, 360 none.
+  KeyCRM lists a site order about 15 minutes after it is placed (31 at p99),
+  and the simulation waited for that. Orders come at 1.4-2.0 an hour from 09
+  to midnight, 23-24 as many as 09-10, so the last hour counts. An outage
+  that starts before 20:00 is told after 220-240 minutes; one that starts
+  later, the next morning.
 - **The probe's footprint**: one Shopify cart and one Chekly checkout a day
   (Chekly keeps one checkout per cart token), no contact details, never
   Chekly's `begin-checkout` (its server-side Meta and Google events), no

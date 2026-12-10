@@ -21,9 +21,15 @@ minutes, each with its own switch:
    day behind (that module's docstring has what was measured).
 3. **Site orders** (`checkout_orders_watch`, Postgres). No Shopify order
    (KeyCRM source 4) for `ORDERS_GAP_MINUTES` minutes counted inside
-   `ORDERS_HOURS` (09-23 Kyiv), so a night is not a gap. Judged only while
+   `ORDERS_HOURS` (09-24 Kyiv), so a night is not a gap. Judged only while
    the order sync is landing (`SYNC_FRESH_MINUTES`); a stopped sync is the
-   canary's to page.
+   canary's to page. Calibrated on 90 days of site orders to 2026-12-10,
+   simulated every ten minutes as the job runs and waiting for KeyCRM, which
+   lists a site order ~15 minutes after it is placed (31 at p99): 240
+   minutes gave 7 incidents in 89 days, 300 one, 360 none. Orders come at
+   1.4-2.0 an hour from 09 to midnight, 23-24 as many as 09-10, so the last
+   hour counts. An outage that starts before 20:00 is told after 220-240
+   minutes; one that starts later, the next morning.
 
 **Who is told: `KS_CHECKOUT_ALERT_RECIPIENTS`, and nobody else.** Not through
 `core.alerting.raise_alert`: the Gate sends to every admin, the escalator
@@ -112,7 +118,7 @@ CART_VIEWS = 350
 CART_MINUTES = 45
 PROBE_FAILURES = 2
 ORDERS_GAP_MINUTES = 240
-ORDERS_HOURS: Tuple[int, int] = (9, 23)
+ORDERS_HOURS: Tuple[int, int] = (9, 24)
 SYNC_FRESH_MINUTES = 20
 BLIND_MINUTES = 180
 
@@ -160,7 +166,7 @@ def _hours(name: str, default: Tuple[int, int]) -> Tuple[int, int]:
     except ValueError:
         start, end = -1, -1
     if not 0 <= start < end <= 24:
-        _warn_once(f"{name}={raw!r} is not hours like 9-23: "
+        _warn_once(f"{name}={raw!r} is not hours like 9-24: "
                    f"{default[0]}-{default[1]}, the default")
         return default
     return start, end

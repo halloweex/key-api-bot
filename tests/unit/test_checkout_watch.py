@@ -394,6 +394,10 @@ class TestActiveMinutes:
         assert cw.active_minutes(_at("2026-12-10 08:30"), _at("2026-12-10 12:15"),
                                  (9, 23)) == 195
 
+    def test_hours_to_midnight_count_the_last_hour(self):
+        assert cw.active_minutes(_at("2026-12-09 22:00"), _at("2026-12-10 10:00"),
+                                 (9, 24)) == 120 + 60
+
     def test_the_spring_night_is_an_hour_short_and_the_autumn_one_an_hour_long(self):
         assert cw.active_minutes(_at("2026-03-29 00:00"), _at("2026-03-30 00:00"),
                                  (0, 24)) == 23 * 60
@@ -424,6 +428,15 @@ class TestSiteOrders:
         assert verdict.status == cw.FAIL
         assert verdict.summary == "no site order for 4h 10m"
         assert verdict.details[0] == "last at 10:00"
+
+    def test_by_default_the_hour_before_midnight_counts(self):
+        # 23-24 brings as many site orders as 09-10 (90 days to 2026-12-10).
+        assert cw.ORDERS_HOURS == (9, 24)
+        verdict = cw.orders_verdict(
+            {"last_order_at": _at("2026-12-10 19:20"), "sync_at": _at("2026-12-10 23:29")},
+            {}, now=_at("2026-12-10 23:30"), gap_minutes=240, hours=cw.ORDERS_HOURS)
+        assert verdict.status == cw.FAIL
+        assert verdict.details[1] == "250 min of it in 09-24"
 
     def test_an_evening_order_and_a_quiet_night_is_not_a_failure_in_the_morning(self):
         verdict, _ = self._judge("2026-12-09 21:30", "2026-12-10 10:00")
