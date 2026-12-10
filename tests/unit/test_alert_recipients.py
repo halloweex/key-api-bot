@@ -194,16 +194,37 @@ class TestAlertsGoToAdminsOnly:
         empty by default, applied by `core.store_report.audience` — the
         store's director is the reader it exists for, and nobody is added by
         a rule. Held to the same dataflow as the promotions question.
+
+        The eleventh is the checkout watch (`core/checkout_watch.py`,
+        2026-12-10), and it narrows rather than widens: its technical alerts
+        about the site's cart and checkout go to `KS_CHECKOUT_ALERT_RECIPIENTS`
+        alone — a list a human typed, empty by default — and never to
+        `ADMIN_USER_IDS`, because an admin on that list must not receive
+        technical alerts (the owner's rule). That is why it cannot go through
+        `raise_alert`, whose Gate, escalator and digest all speak to every
+        admin. Its one send is `_send`, written to `recipients()`'s answer and
+        nobody else; `tests/unit/test_checkout_watch.py` holds the dataflow.
         """
         hits = []
         for path in ("core/scheduler.py", "core/store.py",
                      "core/alerting.py", "core/alert_escalator.py",
                      "core/alert_archive.py", "core/prediction_service.py",
                      "core/promo_asks.py", "core/promo_from_sms.py",
+                     "core/checkout_watch.py",
                      "bot/main.py", "bot/canary.py", "bot/memory_watch.py",
                      "web/routes/api/webhooks.py"):
             hits += [(path, *c) for c in _calls_with_chat_ids(path)]
-        assert len(hits) == 10, hits
+        assert len(hits) == 11, hits
+        (checkout,) = [hit for hit in hits if hit[0] == "core/checkout_watch.py"]
+        assert checkout[1] == "send_admin_message_http", checkout
+        tree = ast.parse((ROOT / "core/checkout_watch.py").read_text())
+        (sender,) = [fn for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
+                     and fn.lineno <= checkout[2] <= (fn.end_lineno or fn.lineno)]
+        assert sender.name == "_send"
+        (readers,) = [node for node in ast.walk(sender) if isinstance(node, ast.Assign)
+                      and [getattr(t, "id", None) for t in node.targets] == ["readers"]]
+        assert isinstance(readers.value, ast.Call) and getattr(
+            readers.value.func, "id", None) == "recipients"
         assert {name for _, name, _ in hits} == {
             "send_rich_message_http",
             "send_admin_photo_http",
@@ -259,7 +280,7 @@ class TestAlertsGoToAdminsOnly:
         would be one refactor away from paging two dozen phones."""
         for path in ("core/alerting.py", "core/alert_escalator.py",
                      "core/alert_archive.py", "core/telegram_alerts.py",
-                     "bot/canary.py"):
+                     "core/checkout_watch.py", "bot/canary.py"):
             src = (ROOT / path).read_text()
             assert "authorized_users" not in src, path
             assert "read_approved_user_ids" not in src, path
