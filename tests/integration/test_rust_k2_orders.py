@@ -351,6 +351,8 @@ BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
     *[(f"reads as Python: {label}", text, PLAIN, WRITES) for label, text in READ_AS_PYTHON],
     ("gap: discount_data past 2^63", _text([_order(73, discount_data={"a": 2 ** 64})]),
      PLAIN, GAP),
+    ("gap: discount_data with two keys that are one, beside an order to write",
+     _text([_order(84, discount_data={"a": 1, "a\x00": 2}), _order(85)]), PLAIN, GAP),
     ("gap: NaN where nothing reads it",
      '[{"id": 74, "source_id": 4, "status_id": 1, "ordered_at": "2026-02-01T10:00:00Z", '
      '"extra": NaN}]', PLAIN, GAP),

@@ -21,7 +21,8 @@ into `rust/contract/orders.json`:
   checks, the archive's capture and the label of a header that moved, and
   the capture of the deleted expenses with its state row and its timeout;
 * what `core.landing_rows.landed_orders` makes of every payload below, and
-  the column `order_refusal` and `product_refusal` refuse it on; what
+  why `order_refusal` and `product_refusal` refuse it, word for word: the
+  live write answers an order refused in those words (К2 step 5); what
   `expense_row` makes of every expense below, the column `expense_refusal`
   refuses it on and the cents it is compared in; `_keycrm_datetime`'s and
   `listed_expense_ids`' answers;
@@ -138,7 +139,9 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
     ("an id past int4", _with(id=2 ** 31), True, False),
     # An id past u64 is refused on both sides, but serde_json reads it as a
     # float, so its line ids are floats there: named in the module's docs,
-    # pinned by the harness.
+    # pinned by the harness. Its header is worded as Python's int.
+    ("an id past u64, headers only", _with(id=2 ** 64 + 5), False, False),
+    ("an id under i64, headers only", _with(id=-2 ** 63 - 1), False, False),
     ("a null source is refused", _with(source_id=None), True, False),
     ("no source is 0", _with(source_id=_DROP), True, False),
     ("a text source is refused", _with(source_id="4"), True, False),
@@ -187,6 +190,12 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
     ("a comment with NUL is refused", _with(manager_comment="a\x00b"), True, False),
     ("an empty promocode is none", _with(promocode=""), True, False),
     ("a promocode that is a number is refused", _with(promocode=10), True, False),
+    ("a promocode that is a list is refused", _with(promocode=["A"]), True, False),
+    ("a comment that is a float is refused", _with(manager_comment=1.5), True, False),
+    ("a comment that is an object is refused", _with(manager_comment={"a": 1}), True, False),
+    ("a source that is a list is refused", _with(source_id=[4]), True, False),
+    ("a source that is an object is refused", _with(source_id={"id": 4}), True, False),
+    ("a manager's id as true is refused", _with(manager={"id": True}), True, False),
     ("a promocode that is false is none", _with(promocode=False), True, False),
     # The discounts.
     ("discounts as text", _with(products_total="4085.00", total_discount=" 409 ",
@@ -254,7 +263,8 @@ CASES: List[Tuple[str, Any, bool, bool]] = [
 
 
 def _column(why: Optional[str]) -> Optional[str]:
-    """The column a refusal names: it leads every reason."""
+    """The column a refusal names: it leads every reason. An expense's
+    refusal is said only in the log, so the contract holds its column."""
     return re.match(r"[a-z_]+", why).group(0) if why else None
 
 
@@ -310,9 +320,8 @@ def _parsed(payload: Any, with_products: bool) -> Dict[str, Any]:
     return {
         "row": _row(row),
         "lines": [_line(p) for p in landed.products],
-        "refused": _column(order_refusal(row)),
-        "line_refused": None if line_refused is None else [line_refused[0],
-                                                          _column(line_refused[1])],
+        "refused": order_refusal(row),
+        "line_refused": None if line_refused is None else list(line_refused),
     }
 
 

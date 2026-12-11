@@ -1003,9 +1003,13 @@ async def upsert_orders_with_expenses(
 # what the writer returns under these keys. `orders` is the sync's own name
 # for `count` (`stats["orders"]`) and `expenses` the writer's second return.
 # The refused orders are `refused_orders`, never `refused`: that key is the
-# hand-over's word for a batch the worker leaves to Python. The worker leaves
-# every batch holding an order this writer refuses to Python, whose words
-# for it the repairs ledger, so from it that list is empty.
+# hand-over's word for a batch the worker leaves to Python. Since К2 step 5
+# an order this writer refuses costs that order alone there too: the worker
+# writes the rest and answers it `[id, why]`, in this module's words
+# (`_row_refusal`, `pg_numeric.refusal`) and, where this writer's are
+# CPython's exception text, its own behind the same `unparseable: ` or
+# `unparseable expenses: `. Nothing parses them: the repairs ledger them
+# behind `Postgres refused: ` (`SyncService.repair_orders`).
 LIVE_ANSWER_KEYS: Tuple[str, ...] = (
     "orders", "changed_ids", "skipped_unchanged", "failed", "deferred_to_full_sync",
     "refused_orders", "unparseable", "expenses_deleted", "expenses")
