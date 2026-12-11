@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.407
+
+- docs(cabinet): the robot only reads, whatever its user's rights
+- feat(stock): KeyCRM's stock movements other than sales, with their positions (revision 0048)
+- feat(rust-k2): step 5, an order refused costs that order alone
+
+
 ## 3.0.406
 
 - fix(checkout): site orders counted to midnight; 240 minutes calibrated on 90 days of orders
