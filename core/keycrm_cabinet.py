@@ -1,4 +1,4 @@
-"""KeyCRM's web cabinet API, read as a view-only robot user.
+"""KeyCRM's web cabinet API, read through the robot's session.
 
 KeyCRM's public API has no general expenses, no «Рух товарів» and no
 suppliers' orders: KeyCRM's support confirmed it on 2026-12-08 and named the
@@ -6,8 +6,10 @@ feature requests (FR-2169, FR-2955, FR-3089), with no dates. The web cabinet
 reads all of them from its own API, `https://<tenant>.api.keycrm.app`
 (`GET /finance/payments`, `GET /stocks/movements`, `GET /suppliers/{id}/orders`
 among 572 routes), with an employee's session. The owner chose, the same day,
-to read them through a KeyCRM user of their own with view rights only. This
-module is that user's session.
+to read them through a KeyCRM user's login kept on the server, the robot.
+This module is that user's session, and it only reads, whatever the user's
+rights in KeyCRM: it sends GET requests and the login's three calls, nothing
+else (`tests/unit/test_keycrm_cabinet.py` walks it for that).
 
 It is undocumented. KeyCRM can change it with any release of its cabinet, so
 everything here fails loudly, by class, and nothing guesses: a shape it does

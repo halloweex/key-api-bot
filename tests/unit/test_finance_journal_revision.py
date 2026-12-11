@@ -35,14 +35,16 @@ def _sql() -> str:
 
 
 class TestTheRevision:
-    def test_it_follows_0046_and_is_the_head_the_code_requires(self):
-        """Kills: 0047 hung off anything but 0046, or the pin left behind."""
+    def test_it_follows_0046_and_is_in_the_lineage_the_code_requires(self):
+        """Kills: 0047 hung off anything but 0046, or left out of the
+        lineage. It was the head until 0048, KeyCRM's stock movements, which
+        follows it (`tests/unit/test_goods_movements_revision.py`)."""
         from core import pg
 
         rev = _module()
         assert rev.revision == REV_ID and rev.down_revision == BEFORE
-        assert pg.REQUIRED_REVISION == REV_ID
-        assert [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)][-2:] == [BEFORE, REV_ID]
+        lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
+        assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
     def test_it_creates_the_one_table_idempotently(self):
         """Kills: a second table, the wrong schema, or the IF NOT EXISTS the

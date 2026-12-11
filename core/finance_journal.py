@@ -4,8 +4,8 @@ job `finance_journal_sync` (revision 0047).
 KeyCRM's public API has no general expenses (its support, 2026-12-08: the
 feature request FR-2169, with no date). The web cabinet keeps them in its
 payment journal, which answers an employee's session only; the owner chose
-that day to read it through a KeyCRM user of their own with view rights
-only, the robot (`core/keycrm_cabinet.py`). This job keeps the journal's four
+that day to read it through a KeyCRM user's session, the robot
+(`core/keycrm_cabinet.py`), which only reads. This job keeps the journal's four
 kinds no order carries in `bronze.finance_payments`, as the cabinet's own
 filter names them (`KINDS`): `global`, the general expenses and incomes;
 `source`, a sales channel's expenses; `balance_adjustment`; `transfer`. Not

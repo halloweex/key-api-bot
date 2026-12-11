@@ -5,8 +5,10 @@ Each test names the mutation it kills.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
+import pathlib
 from typing import Any, Dict, List
 
 import httpx
@@ -208,3 +210,88 @@ def test_it_is_configured_only_with_both_variables(monkeypatch):
     assert kc.configured() is False
     monkeypatch.setenv(kc.PASSWORD_ENV, PASSWORD)
     assert kc.configured() is True
+
+
+# ─── It only reads ───────────────────────────────────────────────────────────
+#
+# The robot's login is a KeyCRM user's, and what that user may do in KeyCRM is
+# KeyCRM's business: what keeps the robot to reading is this code. Read off
+# the source, so a write added anywhere on the way to the wire fails here.
+
+_TREES = ("core", "web", "bot", "scripts", "deploy")
+_ROOT = pathlib.Path(kc.__file__).resolve().parents[1]
+_HTTP_VERBS = {"request", "send", "stream", "get", "post", "put", "patch", "delete", "head",
+               "options"}
+
+
+def _session_tree() -> ast.Module:
+    return ast.parse(pathlib.Path(kc.__file__).read_text(encoding="utf-8"))
+
+
+def _imported(tree: ast.Module) -> set:
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return names
+
+
+def test_the_session_sends_gets_and_the_login_s_three_calls_and_nothing_else():
+    """Kills: a POST, a PUT or a DELETE added to the session, or a method
+    chosen at run time."""
+    sends = []
+    for node in ast.walk(_session_tree()):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_send" and len(node.args) >= 2):
+            method, path = node.args[0], node.args[1]
+            sends.append((method.value if isinstance(method, ast.Constant) else None,
+                          path.value if isinstance(path, ast.Constant) else "<a variable>"))
+    assert sends and all(method is not None for method, _ in sends)
+    assert {(m, p) for m, p in sends if m != "GET"} == {
+        ("POST", "/auth/login"), ("POST", "/auth/refresh"), ("POST", "/auth/logout")}
+    assert {m for m, _ in sends} == {"GET", "POST"}
+
+
+def test_only_the_session_s_send_reaches_the_wire():
+    """The walk above reads `_send`'s callers. Kills: a request made round
+    it, straight on the client."""
+    reaching = set()
+    for function in ast.walk(_session_tree()):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(function):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in _HTTP_VERBS
+                    and isinstance(node.func.value, ast.Attribute)
+                    and node.func.value.attr == "_http"):
+                reaching.add(function.name)
+    assert reaching == {"_send"}
+
+
+def test_its_users_read_through_its_public_reads_and_bring_no_client():
+    """The jobs use `get` and `pages`. Kills: a job reaching into `_send` or
+    `_http`, or posting with a client of its own. A new user is to be read
+    for the same, and added here."""
+    users = []
+    for tree_name in _TREES:
+        for path in sorted((_ROOT / tree_name).rglob("*.py")):
+            if path.name == "keycrm_cabinet.py":
+                continue
+            text = path.read_text(encoding="utf-8")
+            if "keycrm_cabinet" not in text:
+                continue
+            tree = ast.parse(text)
+            imported = _imported(tree)
+            if not any(name.endswith("keycrm_cabinet") for name in imported):
+                continue  # named in a comment only
+            where = path.relative_to(_ROOT).as_posix()
+            users.append(where)
+            touched = {node.attr for node in ast.walk(tree)
+                       if isinstance(node, ast.Attribute)} & {"_send", "_http"}
+            assert not touched, f"{where} reaches into the session: {sorted(touched)}"
+            assert not any(name.split(".")[0] in ("httpx", "requests", "aiohttp", "urllib")
+                           for name in imported), f"{where} brings an HTTP client"
+    assert users == ["core/finance_journal.py", "core/goods_movements.py"]

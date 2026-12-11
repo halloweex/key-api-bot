@@ -322,7 +322,8 @@ meta ──── the store's own bookkeeping
 - `bronze.products` / `bronze.categories` - The catalogue (hierarchical categories by parent_id); a product KeyCRM retires stays, never deleted
 - `bronze.expenses` / `bronze.expense_types` - Order-level expenses (delivery, commission, etc.)
 - `bronze.bank_transactions` - The bank statement KeyCRM holds, every operation both ways, signed `amount`, the payment's purpose in `description` (names people: admins only on any page); revision 0046
-- `bronze.finance_payments` - KeyCRM's payment journal, the entries no order carries (`kind`: `global` general expenses and incomes, `source`, `balance_adjustment`, `transfer`), each with its `expense_type_id`, read nightly by the view-only robot from the web cabinet (descriptions name people: admins only on any page); revision 0047
+- `bronze.finance_payments` - KeyCRM's payment journal, the entries no order carries (`kind`: `global` general expenses and incomes, `source`, `balance_adjustment`, `transfer`), each with its `expense_type_id`, read nightly by the robot from the web cabinet (descriptions name people: admins only on any page); revision 0047
+- `bronze.goods_movements` / `bronze.goods_movement_lines` - KeyCRM's stock movements other than sales (`event`: `edit`, `receipt`, `transfer`, `stocktaking` and the rest of «Рух товарів»), with each one's positions (`quantity` signed; `price` the document's own; `purchased_price` the offer's when read, not the movement day's), read nightly by the robot; never deleted, a movement KeyCRM stops listing keeps its row; revision 0048
 - `silver.orders` - One row per order with `sales_type` materialised and the Kyiv `order_date`; what every tab reads
 - `gold.daily_revenue` - Pre-aggregated daily revenue; `source_id IS NULL` is the roll-up, because distinct buyer counts do not add up across sources
 - `app.order_versions` - The only record that an order ever changed; append-only, fed from what a write actually changed
@@ -2500,9 +2501,11 @@ whole reason the group is read from the source now.
   general expenses (FR-2169), no «Рух товарів» (FR-2955) and no receipts with
   a purchase price (FR-3089), with no dates. The web cabinet reads all of them
   from its own API, `https://koreanstory.api.keycrm.app`, with an employee's
-  session, so a KeyCRM user with view rights only, the robot, logs in there:
-  `core/keycrm_cabinet.py` (`POST /auth/login`, a refresh on a 401, a logout
-  on close, 3 s between requests, at most 50 rows a page whatever is asked).
+  session, so the robot logs in there as a KeyCRM user whose login the server
+  keeps: `core/keycrm_cabinet.py` (`POST /auth/login`, a refresh on a 401, a
+  logout on close, 3 s between requests, at most 50 rows a page whatever is
+  asked). It only reads, whatever the user's rights in KeyCRM: GET requests
+  and the login's three calls, nothing else, and a test walks it for that.
   Its login is `KEYCRM_ROBOT_USERNAME` and `KEYCRM_ROBOT_PASSWORD` in `.env`,
   typed there by the owner, never in a log or a stamp. It is undocumented:
   what it cannot read fails loudly, by class.
@@ -2516,7 +2519,26 @@ whole reason the group is read from the source now.
   or back-dated at any time and nothing filters by change; a kind read whole
   whose ids add up to KeyCRM's total also loses what KeyCRM no longer lists,
   at most 5 % of it a night (`JournalShrank`: narrowed rights would add up
-  too). The stock movements and their positions are the robot's next table
+  too)
+- The nightly `goods_movements_sync` keeps KeyCRM's stock movements other
+  than sales in `bronze.goods_movements`, each one's positions in
+  `bronze.goods_movement_lines` (revision 0048, `core/goods_movements.py`):
+  manual edits, receipts, transfers, stocktakings and their cancellations,
+  as the cabinet's scalar `filters[event]` names them (its list form is
+  ignored and lists everything; an unknown kind answers nothing, so the run
+  counts all movements, the sales and the cancelled sales, and fails on a
+  kind it does not know). The list has no order a request can choose (every
+  `sort` ignored, `orderBy` a 500): it is by id, oldest first. Measured
+  2026-12-11: the cabinet's times carry no zone and are UTC; a position's
+  `quantity` is the signed change, and `in_fact = quantity_before +
+  quantity` always; its `price` is the document's purchase price in a
+  receipt and a stocktaking, the current retail price in a transfer, 0 in
+  this year's edits; its `purchased_price` is the offer's purchase price
+  when it was read, never the movement day's. A movement re-read with a
+  changed row owes its positions again; one KeyCRM stops listing keeps its
+  row (`last_seen_at` behind). The positions cost a request per movement,
+  newest first, at most 2 400 requests a night: the history since December
+  2023 (about 5 000) lands over the first three nights
 
 ### Scheduled checks and when they run (Europe/Kyiv)
 
@@ -2530,7 +2552,8 @@ whole reason the group is read from the source now.
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
 | `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
 | `bank_statement_sync` | every 1 h at :23, not 05:23 | The bank statement KeyCRM holds into `bronze.bank_transactions`: the last 7 days again, the totals compared, months that differ re-read (≤ 60 requests, 6 s apart); canary `bank_statement_sync_failing` (WARN) |
-| `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the view-only robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
+| `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
+| `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
 | `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
 | `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. With every landing switched (К2 step 5b) there is no shadow to compare: it holds nothing and journals a whole night with the live batches' findings, trimming the journal. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
 | `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |

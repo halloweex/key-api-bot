@@ -1134,8 +1134,9 @@ class BackgroundScheduler:
         # Job: KeyCRM's payment journal, the entries no order carries
         # (nightly at 02:20 Kyiv), revision 0047.
         #
-        # Every kind read whole through the view-only robot's session, three
-        # seconds a request, about six minutes (`core/finance_journal.py`).
+        # Every kind read whole through the robot's session, which only
+        # reads, three seconds a request, about six minutes
+        # (`core/finance_journal.py`).
         # Never raises: a failure is its stamp in `meta.mirror_state` and
         # `/api/health`'s `finance_journal` block.
         from core.finance_journal import RUN_AT as JOURNAL_RUN_AT
@@ -1147,6 +1148,27 @@ class BackgroundScheduler:
                          "order carries, into bronze.finance_payments"),
             func=self._run_finance_journal_sync,
             trigger=CronTrigger(hour=JOURNAL_RUN_AT.hour, minute=JOURNAL_RUN_AT.minute),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: KeyCRM's stock movements other than sales, with their
+        # positions (nightly at 02:50 Kyiv), revision 0048.
+        #
+        # Through the same robot, half an hour after the journal, so it never
+        # holds two sessions: about five minutes of movements, then the owed
+        # positions within 2 400 requests (`core/goods_movements.py`). Never
+        # raises: a failure is its stamp in `meta.mirror_state` and
+        # `/api/health`'s `goods_movements` block.
+        from core.goods_movements import RUN_AT as MOVEMENTS_RUN_AT
+
+        self._add_job(
+            job_id="goods_movements_sync",
+            name="Goods movements import",
+            description=("KeyCRM's stock movements other than sales, with their positions, "
+                         "into bronze.goods_movements and bronze.goods_movement_lines"),
+            func=self._run_goods_movements_sync,
+            trigger=CronTrigger(hour=MOVEMENTS_RUN_AT.hour, minute=MOVEMENTS_RUN_AT.minute),
             max_instances=1,
             coalesce=True,
         )
@@ -1600,6 +1622,18 @@ class BackgroundScheduler:
         Postgres fault is the import's stamp and its result's `error`. No
         heavy lock: it reads KeyCRM and writes only its own table."""
         from core.finance_journal import run_sync
+
+        with correlation_context():
+            return await run_sync()
+
+    async def _run_goods_movements_sync(self) -> Dict[str, Any]:
+        """KeyCRM's stock movements other than sales, with their positions
+        (revision 0048, `core/goods_movements.py`).
+
+        Never raises, as `_run_finance_journal_sync` does not: a cabinet or
+        Postgres fault is the import's stamp and its result's `error`. No
+        heavy lock: it reads KeyCRM and writes only its own tables."""
+        from core.goods_movements import run_sync
 
         with correlation_context():
             return await run_sync()
