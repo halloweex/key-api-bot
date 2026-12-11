@@ -940,11 +940,21 @@ async def test_the_worker_reaches_the_chains_watermarks_through_two_functions_al
 
 
 async def _live_answers(pool) -> List[Tuple[str, Any]]:
+    """Every live row's landing and answer, the marks of a batch left with the
+    worker (step 5b) taken out, as `_last_live` takes them."""
+    from core import k2_executor
+
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT landing, answer FROM meta.k2_journal WHERE live ORDER BY id")
-    return [(r["landing"], json.loads(r["answer"]) if isinstance(r["answer"], str)
-             else r["answer"]) for r in rows]
+    answers = []
+    for r in rows:
+        answer = json.loads(r["answer"]) if isinstance(r["answer"], str) else r["answer"]
+        if isinstance(answer, dict):
+            answer = {key: value for key, value in answer.items()
+                      if key not in (k2_executor.WAITS, k2_executor.LEFT)}
+        answers.append((r["landing"], answer))
+    return answers
 
 
 @pytest.mark.asyncio
