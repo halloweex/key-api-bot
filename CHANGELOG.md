@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.409
+
+- feat(k2): a stopped worker's claim is the next one's; a stop finishes its batch; orphans pruned
+- test(k2): the live answers read without a batch's step-5b marks
+- feat(k2): step 5b, the worker's write is the only one for six landings
+- wip(rust-k2): step 5b, the executor without a take-back (not done)
+
+
 ## 3.0.408
 
 
