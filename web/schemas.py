@@ -195,6 +195,24 @@ class HealthResponse(BaseModel):
             "canary as `finance_journal_sync_failing`."
         ),
     )
+    goods_movements: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "The nightly import of KeyCRM's stock movements other than sales, "
+            "with their positions, through the view-only robot (revision "
+            "0048, job `goods_movements_sync`). `{\"configured\": false}` "
+            "without `KEYCRM_ROBOT_USERNAME`, `KEYCRM_ROBOT_PASSWORD` or "
+            "`KS_PG_DSN`. Configured, also: `last_ok_age_s` and "
+            "`last_attempt_age_s` (seconds, null before the first), "
+            "`failures_since_ok` (runs failed in a row), `last_error_class` "
+            "(the class of the last failure, never its text), `rows` (the "
+            "movements held at the last successful run), `lines_owed` (the "
+            "movements whose positions are still to be read) and "
+            "`lines_refused` (those whose positions were refused). Null when "
+            "Postgres cannot be read. Judged by the canary as "
+            "`goods_movements_sync_failing`."
+        ),
+    )
     derivation: Optional[Dict[str, Any]] = Field(
         None,
         description=(
