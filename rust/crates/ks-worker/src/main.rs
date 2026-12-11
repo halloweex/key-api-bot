@@ -15,8 +15,17 @@
 //! ks-worker gender --names FILE
 //! ks-worker gender-check
 //! ks-worker utm --comments FILE
+//! ks-worker derive --target shadow [--force]
 //! ks-worker run
 //! ```
+//!
+//! `derive` is one run of the `pg_warehouse_derive` job into the shadow
+//! (`ks_worker::derive`, К3): the decision against the live signal and the
+//! shadow's own journal (`--force` derives regardless), Silver and Gold
+//! rebuilt into their `_rust` tables, validated, journalled, then the UTM
+//! parse of what changed. Its answer on stdout in Python's keys: a skip
+//! record, exit 0, or the run's result, exit 1 when the derivation or the
+//! parse failed. Nothing schedules it.
 //!
 //! `utm` parses the order comments in FILE, a JSON list of texts and nulls,
 //! as `core.utm_classify` does (`ks_worker::utm`, К3), and prints a list of
@@ -107,6 +116,7 @@ use ks_core::lease::{
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
+use ks_worker::derive;
 use ks_worker::gender::{self, Classifier};
 use ks_worker::k2_live;
 use ks_worker::k2_replay;
@@ -130,6 +140,7 @@ const USAGE: &str = "usage:
   ks-worker gender --names FILE
   ks-worker gender-check
   ks-worker utm --comments FILE
+  ks-worker derive --target shadow [--force]
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -440,6 +451,48 @@ fn dump(dir: &std::path::Path, recorder: &Recorder, alerts: &MemorySink) -> std:
     std::fs::write(dir.join("findings.jsonl"), findings)
 }
 
+/// `derive --target shadow [--force]`: one run of the job into the shadow.
+async fn derive_once(args: &[String]) -> ExitCode {
+    let force = args.iter().any(|a| a == "--force");
+    let known = |a: &String| matches!(a.as_str(), "--target" | "shadow" | "--force");
+    if args.len() < 2 || args[0] != "--target" || args[1] != "shadow" || !args.iter().all(known) {
+        eprintln!("derive needs --target shadow\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let settings = match PgSettings::from_env() {
+        Ok(settings) => settings,
+        Err(error) => {
+            println!(
+                "{}",
+                json!({ "skipped": true, "reason": error.to_string() })
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let Some(floor) = derive::floor_from_env() else {
+        eprintln!(
+            "{} is not a whole number of seconds",
+            derive::CONTRACT.floor_env
+        );
+        return ExitCode::from(2);
+    };
+    let pool = settings.pool();
+    let run = derive::Settings {
+        timeout: settings.timeout,
+        floor,
+    };
+    let result = derive::run(&pool, derive::Target::Shadow, &run, force, false).await;
+    pool.close().await;
+    println!("{result}");
+    let failed = result.get("status").and_then(Value::as_str) == Some("error")
+        || result.pointer("/order_utm/status").and_then(Value::as_str) == Some("error");
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 /// `utm --comments FILE`: each comment in FILE parsed, `[pairs, row]` on
 /// stdout as one JSON list in the comments' order.
 fn utm_comments(args: &[String]) -> ExitCode {
@@ -713,6 +766,7 @@ async fn main() -> ExitCode {
         Some("gender") => gender_names(&args[1..]),
         Some("gender-check") => gender_check(&args[1..]).await,
         Some("utm") => utm_comments(&args[1..]),
+        Some("derive") => derive_once(&args[1..]).await,
         Some("run") => run().await,
         Some(command) => match Landing::from_command(command) {
             Some(landing) => landing_once(landing, &args[1..]).await,

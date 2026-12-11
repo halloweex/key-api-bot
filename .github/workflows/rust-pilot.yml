@@ -21,7 +21,8 @@
 # managers, chain 6's category tree and its products, chain 1's offers and
 # stock levels, chain 3's order headers and lines, and chain 4's buyers,
 # written by Python and by the worker from the same bytes on one Postgres,
-# tolerance zero.
+# tolerance zero. `k3` is the third's: the derivation job, Python's into the
+# live tables and the worker's into the shadow's, on one Postgres.
 #
 # WHAT THIS DOES NOT DO
 #
@@ -539,3 +540,86 @@ jobs:
       - name: Stop the container
         if: always()
         run: docker rm -f -v k2-pg || true
+
+  # К3 (the plan, revision 4): the `pg_warehouse_derive` job, Python's own
+  # (`BackgroundScheduler._derive_pg_layers`) into the live tables and the
+  # worker's (`ks-worker derive --target shadow`) into the `_rust` tables
+  # beside them, on one Postgres, tolerance zero: Silver, Gold, the journal's
+  # row and validation document, the state rows and the UTM parse, on a
+  # fresh seed and after the data moves; the shadow's decision; and that it
+  # touches no live table. The worker runs as its own login with the grants
+  # the harness gives it, as step 3's revision will. A skip fails the job.
+  k3:
+    name: K3, Python against Rust, the derivation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.lock
+
+      - name: Build the worker's image and take its binary out
+        run: |
+          docker build -f Dockerfile.rust --target worker -t ks-rust-worker:ci rust
+          id=$(docker create ks-rust-worker:ci)
+          docker cp "$id:/usr/local/bin/ks-worker" "$RUNNER_TEMP/ks-worker"
+          docker rm -v "$id" >/dev/null
+          docker builder prune -f --max-used-space "${GATE_CACHE_MAX:-4GB}"
+
+      # ci.yml's Postgres recipe.
+      - name: Start a throwaway PostgreSQL
+        run: |
+          docker run -d --name k3-pg -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=ks \
+            -e POSTGRES_INITDB_ARGS="--locale=C.UTF-8 --encoding=UTF8" \
+            -v "$PWD/postgres/initdb:/docker-entrypoint-initdb.d:ro" \
+            postgres:17.2-alpine
+          for _ in $(seq 1 90); do
+            docker logs k3-pg 2>&1 | grep -q "PostgreSQL init process complete" && break
+            sleep 1
+          done
+          for _ in $(seq 1 60); do
+            docker exec k3-pg pg_isready -U postgres -d ks >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec k3-pg psql -U postgres \
+            -tAc "ALTER ROLE ks_app WITH PASSWORD 'ci-only'" >/dev/null
+
+      - name: Apply the migrations
+        env:
+          KS_PG_DSN: postgresql://ks_app:ci-only@127.0.0.1:5432/ks
+        run: alembic upgrade head
+
+      # After the migrations: the tables must exist to be granted.
+      - name: Create the worker's login
+        run: |
+          docker exec -i k3-pg psql -U postgres -d ks -q -v ON_ERROR_STOP=1 \
+            -v password=ci-only -f - < deploy/rust/ks_rust_worker.sql
+
+      - name: Run the harness
+        env:
+          KS_PG_DSN: postgresql://ks_app:ci-only@127.0.0.1:5432/ks
+          KS_K3_WORKER_PG_DSN: postgresql://ks_rust_worker:ci-only@127.0.0.1:5432/ks
+          TZ: UTC
+        run: |
+          set -o pipefail
+          export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
+          pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k3_derive.py \
+            tests/unit/test_rust_k3_derive_contract.py | tee k3.out
+          if grep -qE "[0-9]+ skipped" k3.out; then
+            echo "::error::the K3 harness skipped instead of comparing"
+            exit 1
+          fi
+
+      - name: Stop the container
+        if: always()
+        run: docker rm -f -v k3-pg || true
