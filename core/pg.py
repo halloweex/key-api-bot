@@ -159,11 +159,19 @@ VERSION_TABLE = "alembic_version"
 # 0047 is KeyCRM's payment journal, the entries no order carries (the
 # owner's «делаем робота» of 2026-12-08): `bronze.finance_payments`, written by
 # the nightly `finance_journal_sync` (`core/finance_journal.py`) through the
-# view-only robot's session (`core/keycrm_cabinet.py`). The shape of 0046: an
+# robot's session (`core/keycrm_cabinet.py`). The shape of 0046: an
 # image-only rollback below it needs `alembic downgrade 0046_bank_transactions`
 # with the 0047 migrate image first; the downgrade moves the stamp and keeps
 # the table, which an older image never names.
-REQUIRED_REVISION = "0047_finance_payments"
+#
+# 0048 is KeyCRM's stock movements other than sales, with their positions
+# (the owner's «Склад» of 2026-12-11): `bronze.goods_movements` and
+# `bronze.goods_movement_lines`, written by the nightly `goods_movements_sync`
+# (`core/goods_movements.py`) through the same robot. The shape of 0047: an
+# image-only rollback below it needs `alembic downgrade 0047_finance_payments`
+# with the 0048 migrate image first; the downgrade moves the stamp and keeps
+# the tables, which an older image never names.
+REQUIRED_REVISION = "0048_goods_movements"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()
