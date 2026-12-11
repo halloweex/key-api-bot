@@ -1176,18 +1176,20 @@ class BackgroundScheduler:
         # Jobs: is buying on the site broken? (every ten minutes on the
         # clock, `core/checkout_watch.py`)
         #
-        # Three checks, each its own job and its own switch: add to cart in
+        # Four checks, each its own job and its own switch: add to cart in
         # GA4 realtime, the checkout probe (off until KS_CHECKOUT_WATCH_PROBE
-        # is on: it puts an item in a cart), and the gap since the last site
-        # order. They tell KS_CHECKOUT_ALERT_RECIPIENTS and nobody else, keep
-        # one incident to one message in `data/checkout-watch.json`, and never
-        # raise. The probe runs five minutes off the other two.
+        # is on: it puts an item in a cart), the gap since the last site
+        # order, and Chekly's script loaded once by the cart page. They tell
+        # KS_CHECKOUT_ALERT_RECIPIENTS and nobody else, keep one incident to
+        # one message in `data/checkout-watch.json`, and never raise. The two
+        # that ask the shop run five minutes apart.
         from core import checkout_watch
 
         for check, method, minute in (
             (checkout_watch.CART, self._run_checkout_cart_watch, "*/10"),
             (checkout_watch.PROBE, self._run_checkout_probe, "5-59/10"),
             (checkout_watch.ORDERS, self._run_checkout_orders_watch, "*/10"),
+            (checkout_watch.SCRIPT, self._run_checkout_script_watch, "*/10"),
         ):
             self._add_job(
                 job_id=check.job_id,
@@ -1661,6 +1663,14 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await checkout_watch.run(checkout_watch.ORDERS)
+
+    async def _run_checkout_script_watch(self) -> Dict[str, Any]:
+        """Chekly's script, loaded exactly once by the shop's cart page
+        (`core/checkout_watch.py`). Never raises; no heavy lock."""
+        from core import checkout_watch
+
+        with correlation_context():
+            return await checkout_watch.run(checkout_watch.SCRIPT)
 
     async def _run_promo_weekly_ask(self) -> Dict[str, Any]:
         """Ask about the next two weeks' promotions, once an ISO week
