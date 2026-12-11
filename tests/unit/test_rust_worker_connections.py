@@ -74,9 +74,17 @@ def test_only_the_pool_and_the_lease_open_a_connection():
 def test_run_builds_one_pool_and_spawns_only_the_live_loop_on_it():
     run = _body(MAIN, "async fn run() -> ExitCode")
     assert len(re.findall(r"\.pool\(\)", run)) == 1
-    spawned = re.findall(r"tokio::spawn\(\s*([\w:]+)\((.*?)\)\);", MAIN)
-    assert spawned == [("k2_live::serve", "pool.clone(), settings.timeout")]
+    # The live loop, by `run` and by `k2-live` alone, each on its command's
+    # one pool; its third argument is the stop a signal sets (К2 step 5b).
+    spawned = re.findall(r"tokio::spawn\(\s*([\w:]+)\((.*?)\)\s*\);", MAIN, re.S)
+    assert [name for name, _ in spawned] == ["k2_live::serve"] * 2, spawned
+    for _, args in spawned:
+        given = [arg.strip() for arg in args.split(",") if arg.strip()]
+        assert given[:2] == ["pool.clone()", "settings.timeout"] and len(given) == 3, args
     assert re.search(r"pub async fn serve\(pool: PgPool\b", LIVE)
+    # The stop's own task waits for a signal and touches no connection.
+    stop_on = _body(LIVE, "pub fn stop_on<S>(signal: S)")
+    assert "pool" not in stop_on and "sqlx" not in stop_on
 
 
 def test_only_the_run_loop_takes_a_lease():

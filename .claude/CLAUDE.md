@@ -2555,7 +2555,7 @@ whole reason the group is read from the source now.
 | `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
 | `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
 | `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
-| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
+| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. With every landing switched (К2 step 5b) there is no shadow to compare: it holds nothing and journals a whole night with the live batches' findings, trimming the journal. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
 | `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
@@ -2655,9 +2655,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
   (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
   `products`, `offers`, `stocks`, `orders` and `buyers`, all eight of К2's
   landings since chain 4's buyers). A switched
-  writer journals its batch `live` and waits up to 30 s; the worker's live
-  loop (`k2_live.rs`, in `run`) looks every second and claims the oldest live
-  batch younger than 30 s
+  writer journals its batch `live` and waits for the answer; the worker's
+  live loop (`k2_live.rs`, in `run`) looks every second and claims the
+  oldest live batch it may — one left with it (`waits`, step 5b) at any age,
+  any other only while younger than 30 s
   (`claimed_at`), re-reads the switch and the revision, checks the chain's
   owner rows instead of claiming them, writes it as Python's writer does and
   stamps its answer, which Python returns as its own. A catalogue write
@@ -2707,9 +2708,9 @@ to a Rust worker on its own, and no job runs in two processes at once.
   refused alone, `unparseable by this port: …`, and counted unparseable. A
   capture of the deleted expenses that fails is rolled back alone, stamped
   on `capture.app.expense_deletions` in sqlx's words, and the write goes on,
-  as Python's. It leaves to Python a batch whose JSON serde_json does not
-  read, an expense listing under an order id past int4, and a batch Python's
-  write raises on. Revision 0042's grants
+  as Python's. It refuses a batch whose JSON serde_json does not read, an
+  expense listing under an order id past int4, and a batch Python's write
+  raises on, which since step 5b nobody writes (below). Revision 0042's grants
   cover it; nothing is added. Orders are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
   The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the
@@ -2730,21 +2731,65 @@ to a Rust worker on its own, and no job runs in two processes at once.
   from it, Python's two limits. Its answer is `upsert_buyers`' return and the
   ids it skipped, `{"buyers", "skipped"}`, read back as the writer's own
   (`pg_buyers_write.result_of_live_answer`), so `BuyersRefused` and the
-  watermark are what Python's write makes them. It leaves to Python a batch
-  its shadow refuses or cannot say, one holding a `-0.0`, a classifier whose
+  watermark are what Python's write makes them. It refuses a batch its
+  shadow refuses or cannot say, one holding a `-0.0`, a classifier whose
   tables the build cannot use, and any failure but a data error, a lock the
-  worker's login gives up after its 5 s included. Revision 0042's grants
+  worker's login gives up after its 5 s included, which since step 5b nobody
+  writes (below). Revision 0042's grants
   cover it; nothing is added. Buyers are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
-  Python writes the batch
-  itself when the worker refuses it (`answer.reason`: `write`, `owner`,
-  `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
-  has not claimed it in 30 s (taken back; then Python asks nobody for 5
-  minutes). Each is said at ERROR, counted on
-  `meta.mirror_state['rust_k2.live']`, and named by the night as
-  `rust_k2_live_fallback` (WARN, digest). A claimed batch never answered
-  raises in the writer after 120 s more, as a failed write does. The night
-  skips a switched landing's shadows. The worker may write no
+  **Since К2 step 5b (the owner's decision of 2026-12-08) the worker's
+  write is the only one**, for every landing but `categories` and
+  `expense-types` (`k2_executor.TAKES_BACK`), which the weekly full sync
+  alone writes and which keep step 4's reserve, below, until their first
+  live write; emptying the set is one line. For the other six:
+  - A batch is journalled carrying `waits` in its answer, and the worker
+    claims such a batch at any age. One unclaimed after 30 s, or claimed and
+    unanswered 120 s later, is left with the worker (`left`) and the step
+    skips the tick: no failure, no retry window, its watermark where it was,
+    its data fetched again once the batch is written. While a landing has
+    such a batch, its step asks before it fetches (`k2_executor.waiting`)
+    and journals nothing, so batches land in the order they were fetched.
+    The next hand-over collects a late answer: said, the state row stamped,
+    the orders' `changed_ids` counted with its own batch (the adaptive
+    backoff reads them); the search index and the buyers' selection read the
+    tables themselves.
+  - A claim the worker left unanswered — a deploy or a crash between its
+    claim and its stamp — is the next worker's: a batch left with it,
+    unanswered and claimed before the worker started, is claimed again,
+    oldest first, and written (every К2 write takes a batch already written
+    as written). A stop (SIGTERM) claims nothing more and gives the batch in
+    flight 8 s to finish, under Docker's ten (`k2_live::STOP_GRACE`).
+  - A refusal is nobody's write: `BatchRefused`, the step failing as a
+    failed write fails it, the data fetched again by the next sync. Two are
+    Python's on every landing (`k2_executor.PYTHON_WRITES`): `switch`, and
+    `owner`, a chain whose owner rows do not stand — its first write takes
+    the latch, and only Python takes it.
+  - A batch waiting over 10 minutes raises `rust_k2_live_waits`, a refusal
+    `rust_k2_live_refused`, both through the alert gate, one bucket and
+    group per landing, resolved by that landing's next written batch; the
+    night names both in the digest (WARN).
+  - `set k2:<landing> python` is the lever for both. Python writes, and the
+    batches left with the worker that it has not claimed, or claimed over
+    120 s ago and never answered, are stamped refused `switch` by Python:
+    none is written later over Python's write, nor holds the step once the
+    switch says rust again.
+  - Pruning never deletes a batch left with the worker (`waits`) not yet
+    answered. A live batch without `waits` nobody answered goes after an
+    hour (`rust_k2_shadow.ORPHAN_AGE_S`), past any hand-over: a step 4 batch
+    web gave up on, or one journalled before step 5b and never claimed.
+
+  For `categories` and `expense-types`, Python writes the batch itself when
+  the worker refuses it (`answer.reason`: `write`, `owner`, `payloads` —
+  named; `switch`, `revision`, `unported` — the protocol), or has not
+  claimed it in 30 s (taken back; then Python asks nobody for 5 minutes),
+  and so it does on any landing for `owner`. Each is said at ERROR, counted
+  on `meta.mirror_state['rust_k2.live']` (but `owner` on a landing outside
+  the reserve), and named by the night as `rust_k2_live_fallback` (WARN,
+  digest). A claimed batch never answered raises in the writer after 120 s
+  more, as a failed write does. The night skips a switched landing's
+  shadows; with every landing switched it compares nothing, holds no
+  writer, and journals a whole night with what the live batches say. The worker may write no
   `meta.chain_watermarks` row (no `executor:` switch is its to write). The
   loop takes the worker's own pool and opens no connection of its own: the
   login `ks_rust_worker` has four, the pool's two (`KS_PG_POOL_MAX`) and the

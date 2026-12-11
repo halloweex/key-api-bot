@@ -206,11 +206,17 @@ def test_a_night_files_only_the_modules_conditions():
         unwatched=["the worker left 3 batches unreplayed after 240 s"],
         refused=[(11, "orders", '{"orders_error": "x"}')],
         live={"written": 40, "taken_back": 1, "refused": 2, "stood_aside": 5, "first": 12,
+              "refused_unwritten": 4, "first_unwritten": 30, "waiting": 2,
+              "oldest_waiting": 31, "oldest_waiting_min": 14,
               "fallbacks_since_ok": 0, "last_error": None})
     issues = shadow.findings(night)
     assert {i.check_name for i in issues} == set(shadow.CONDITIONS)
     fell_back = next(i for i in issues if i.check_name == shadow.LIVE_FALLBACK)
     assert fell_back.count == 3, "the batches the worker should have written, not the others"
+    unwritten = next(i for i in issues if i.check_name == shadow.LIVE_REFUSED)
+    assert unwritten.count == 4 and "#30" in unwritten.description
+    waits = next(i for i in issues if i.check_name == shadow.LIVE_WAITS)
+    assert waits.count == 2 and "#31, 14 min" in waits.description
     for issue in issues:
         expected = Severity.INFO if issue.check_name == shadow.REFUSED else Severity.WARN
         assert issue.severity is expected, issue.check_name
@@ -294,3 +300,127 @@ def test_the_expected_live_refusals_are_not_named():
     night = _night(live={"written": 3, "taken_back": 0, "refused": 0, "stood_aside": 9,
                          "first": None, "fallbacks_since_ok": 0, "last_error": None})
     assert not [i for i in shadow.findings(night) if i.check_name == shadow.LIVE_FALLBACK]
+
+
+# ─── Step 5b: every landing switched ────────────────────────────────────────
+
+def _all_switched(**live):
+    return _night(switched=list(shadow.LANDING_TABLES), live={
+        "written": 5, "taken_back": 0, "refused": 0, "stood_aside": 0, "first": None,
+        "refused_unwritten": 0, "first_unwritten": None, "waiting": 0,
+        "oldest_waiting": None, "oldest_waiting_min": None,
+        "fallbacks_since_ok": 0, "last_error": None, **live})
+
+
+def test_a_night_with_every_landing_switched_expects_nothing_and_is_whole():
+    night = _all_switched()
+    assert night.expected() == [] and night.complete
+    assert shadow.should_journal(night, final=False)
+    assert shadow.findings(night) == []
+
+
+@pytest.mark.asyncio
+async def test_such_a_night_is_journalled_clean_with_the_live_findings_and_trims(monkeypatch):
+    """Kills: the night journalled FAILED ("compared nothing") every night
+    once every landing is switched, and its journal never trimmed."""
+    monkeypatch.setenv(k2_journal.SHADOW_ENV, "k2")
+    night = _all_switched(refused_unwritten=1, first_unwritten=9)
+    journal, trim = AsyncMock(return_value=42), AsyncMock(return_value={"batches": 3})
+    conn = AsyncMock()
+    with patch.object(shadow, "_previous_run", new=AsyncMock(return_value=None)), \
+            patch.object(shadow, "judge", new=AsyncMock(return_value=night)), \
+            patch("core.dq_journal.journal_run", new=journal), \
+            patch.object(shadow, "_connect", new=AsyncMock(return_value=conn)), \
+            patch.object(shadow, "trim", new=trim):
+        result = await shadow.run_nightly(final=False)
+    kwargs = journal.await_args.kwargs
+    assert kwargs["error_message"] is None
+    assert [i.check_name for i in kwargs["issues"]] == [shadow.LIVE_REFUSED]
+    trim.assert_awaited_once()
+    assert result["trimmed"] == {"batches": 3}
+
+
+@pytest.mark.asyncio
+async def test_a_night_with_shadows_to_compare_and_none_compared_still_fails():
+    night = _night(unwatched=["the worker's lease stayed held"])
+    journal = AsyncMock(return_value=1)
+    with patch.dict("os.environ", {k2_journal.SHADOW_ENV: "k2"}), \
+            patch.object(shadow, "_previous_run", new=AsyncMock(return_value=None)), \
+            patch.object(shadow, "judge", new=AsyncMock(return_value=night)), \
+            patch("core.dq_journal.journal_run", new=journal), \
+            patch.object(shadow, "_connect", new=AsyncMock(return_value=AsyncMock())), \
+            patch.object(shadow, "trim", new=AsyncMock(return_value={})) as trim:
+        await shadow.run_nightly(final=True)
+    assert journal.await_args.kwargs["error_message"].startswith("compared nothing: ")
+    # Nothing compared: no batch trimmed, but the orphans and loose bodies go.
+    assert trim.await_args.args[1] is None
+
+
+@pytest.mark.asyncio
+async def test_with_every_landing_switched_no_writer_is_held():
+    conn = AsyncMock()
+    conn.fetchrow.return_value = None
+    held = AsyncMock(side_effect=AssertionError("a writer held for nothing to compare"))
+    with patch.object(shadow, "_connect", new=AsyncMock(return_value=conn)), \
+            patch.object(shadow, "read_seed", new=AsyncMock(return_value=None)), \
+            patch.object(shadow, "_last_judged", new=AsyncMock(return_value=None)), \
+            patch.object(shadow, "_refused_since", new=AsyncMock(return_value=[])), \
+            patch.object(shadow, "_switched",
+                         new=AsyncMock(return_value=list(shadow.LANDING_TABLES))), \
+            patch.object(shadow, "_live_since", new=AsyncMock(return_value={})), \
+            patch.object(shadow, "_hold", new=held):
+        night = await shadow.judge()
+    assert night.complete and night.unwatched == []
+    conn.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_pruning_spares_a_batch_left_with_the_worker_and_bounds_the_orphans():
+    """Kills: `clear` or `trim` deleting a batch left with the worker, which
+    it writes at any age (step 5b), and unmarked batches nobody answered
+    accumulating without a bound."""
+    from core import k2_executor
+
+    sent = []
+
+    async def fetchval(sql, *args):
+        sent.append((sql, args))
+        return 0
+
+    conn = AsyncMock()
+    conn.fetchval.side_effect = fetchval
+    with patch.object(shadow, "_connect", new=AsyncMock(return_value=conn)):
+        await shadow.clear()
+    deleted, args = next((sql, args) for sql, args in sent
+                         if f"DELETE FROM {k2_journal.JOURNAL}" in sql)
+    unmarked = f"NOT COALESCE(answer ? '{k2_executor.WAITS}', false)"
+    assert ("WHERE NOT live OR (journalled_at < now() - make_interval(secs => $1) "
+            f"AND (replayed_at IS NOT NULL OR {unmarked})) ") in deleted
+    assert args == (shadow.ORPHAN_AGE_S,)
+
+    sent.clear()
+    await shadow.trim(conn, None)
+    journal = [(sql, args) for sql, args in sent if f"DELETE FROM {k2_journal.JOURNAL}" in sql]
+    assert journal == [(shadow._DELETE_ORPHANS, (shadow.ORPHAN_AGE_S,))], (
+        "with no night compared, the orphans alone")
+    assert ("WHERE live AND replayed_at IS NULL AND " + unmarked) in shadow._DELETE_ORPHANS
+    sent.clear()
+    await shadow.trim(conn, shadow.datetime.now(shadow.timezone.utc))
+    journal = [sql for sql, _ in sent if f"DELETE FROM {k2_journal.JOURNAL}" in sql]
+    assert len(journal) == 2 and "WHERE replayed_at IS NOT NULL" in journal[0]
+    assert any(f"DELETE FROM {k2_journal.PAYLOADS}" in sql for sql, _ in sent)
+
+
+def test_an_orphan_is_older_than_any_hand_over():
+    """An hour: past Python's longest wait on a batch and the worker's longest
+    answer to a claim."""
+    from core import k2_executor
+
+    assert shadow.ORPHAN_AGE_S >= 10 * (k2_executor.WAIT_S + k2_executor.CLAIM_WAIT_S)
+
+
+def test_the_live_conditions_are_the_executors():
+    from core import k2_executor
+
+    assert shadow.LIVE_WAITS == k2_executor.WAITS_CONDITION
+    assert shadow.LIVE_REFUSED == k2_executor.REFUSED_CONDITION

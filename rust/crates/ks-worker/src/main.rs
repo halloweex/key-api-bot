@@ -87,6 +87,8 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ks_core::alert::{AlertSink, LogSink, MemorySink, Severity};
@@ -536,10 +538,12 @@ async fn k2_live_alone() -> ExitCode {
         "ks-worker: К2 live writes, looked for every {} s",
         k2_live::POLL.as_secs()
     );
-    tokio::select! {
-        _ = k2_live::serve(pool.clone(), settings.timeout) => {}
-        _ = shutdown() => {}
-    }
+    // A stop finishes the batch in flight (`k2_live::STOP_GRACE`).
+    let stop = Arc::new(AtomicBool::new(false));
+    let live = tokio::spawn(k2_live::serve(pool.clone(), settings.timeout, stop.clone()));
+    shutdown().await;
+    stop.store(true, Ordering::SeqCst);
+    k2_live::stopped(live).await;
     pool.close().await;
     ExitCode::SUCCESS
 }
@@ -574,7 +578,13 @@ async fn run() -> ExitCode {
     // on: the per-landing switch in Postgres decides whether a batch is ever
     // handed over (`executor:k2:<landing>`), and nothing is written live
     // without it.
-    tokio::spawn(k2_live::serve(pool.clone(), settings.timeout));
+    // A signal stops it at once, whatever the run below is doing; the batch in
+    // flight is finished (`k2_live::STOP_GRACE`).
+    let live = tokio::spawn(k2_live::serve(
+        pool.clone(),
+        settings.timeout,
+        k2_live::stop_on(shutdown()),
+    ));
     tracing::info!(
         "ks-worker: К2 live writes looked for every {} s, for the landings switched to rust",
         k2_live::POLL.as_secs()
@@ -625,6 +635,7 @@ async fn run() -> ExitCode {
             }
         }
     }
+    k2_live::stopped(live).await;
     pool.close().await;
     ExitCode::SUCCESS
 }

@@ -12,7 +12,7 @@ Features:
 import asyncio
 import contextlib
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 from zoneinfo import ZoneInfo
@@ -29,7 +29,7 @@ from core.events import (
     emit_sync_failed,
 )
 from core.meilisearch_client import get_meili_client, init_meilisearch
-from core import read_fallback
+from core import k2_executor, read_fallback
 from bot.config import DEFAULT_TIMEZONE
 
 logger = get_logger(__name__)
@@ -173,19 +173,28 @@ async def land_orders(orders: list, *, force_update: bool = False,
     expenses deleted and kept, the watermarks and the derivation's mark — and
     its answer is read back as the writer's own (`core/k2_executor.py`,
     `pg_orders_write.result_of_live_answer`). None — not switched, a batch it
-    leaves to Python, a worker that is down — is Python's write, below, as
-    before step 4. An empty batch is Python's without asking: the writer
-    answers it without a connection. Raises what the writer raises, and
-    `k2_executor.WorkerHoldsBatch` when the worker took the batch and never
-    answered.
+    leaves to Python — is Python's write, below, as before step 4. An empty
+    batch is Python's without asking: the writer answers it without a
+    connection. Raises what the writer raises, and since step 5b
+    `k2_executor.BatchWaits` — the worker has a batch of orders unanswered,
+    and this one is fetched again — and `k2_executor.BatchRefused`.
+
+    The orders an earlier batch left with the worker wrote once Python had
+    stopped waiting (`k2_executor.LATE`) count among this batch's
+    `changed_ids`, which the adaptive backoff reads.
     """
-    from core import k2_executor, k2_journal, pg_orders_write
+    from core import k2_journal, pg_orders_write
 
     if orders:
         answer = await k2_executor.hand_over(
             "orders", orders, force_update=force_update, skip_products=skip_products)
         if answer is not None:
             result, expense_count = pg_orders_write.result_of_live_answer(answer)
+            late = late_changed_ids(answer, result.changed_ids)
+            if late:
+                logger.info("К2: %d order(s) the worker wrote late count with this batch",
+                            len(late))
+                result = replace(result, changed_ids=[*result.changed_ids, *late])
             logger.info(
                 "Upserted %d orders to Postgres (chain 3, Rust: written=%d, "
                 "skipped_unchanged=%d, deferred_to_full_sync=%d, expenses=%d, "
@@ -200,6 +209,19 @@ async def land_orders(orders: list, *, force_update: bool = False,
     return await pg_orders_write.upsert_orders_with_expenses(
         orders, force_update=force_update, skip_products=skip_products,
     )
+
+
+def late_changed_ids(answer: dict, changed_ids: list) -> list:
+    """The ids the late answers of `answer` wrote that `changed_ids` does not
+    hold, in order."""
+    seen = set(changed_ids)
+    late: list = []
+    for earlier in answer.get(k2_executor.LATE) or ():
+        for oid in earlier.get("changed_ids") or ():
+            if int(oid) not in seen:
+                seen.add(int(oid))
+                late.append(int(oid))
+    return late
 
 
 async def land_buyers(store, answers: list, buyers: list, *, skipped_out: list) -> int:
@@ -217,18 +239,23 @@ async def land_buyers(store, answers: list, buyers: list, *, skipped_out: list) 
     is Python's write, below, as before step 4: journalled for the shadow,
     then written. A batch with no answers to hand over is Python's without
     asking (only a stand-in for KeyCRM gives the step buyers without them).
-    Raises what the writer raises, and `k2_executor.WorkerHoldsBatch` when the
-    worker took the batch and never answered.
+    Raises what the writer raises, and since step 5b `k2_executor.BatchWaits`
+    and `k2_executor.BatchRefused` (`land_orders`). A late answer is said: the
+    buyers it wrote are in the table, which is all the step's selection reads.
 
     Only the buyers step comes here. The admin's sync of every buyer writes
     through the store in portions of its own, is not journalled, and stays
     Python's.
     """
-    from core import k2_executor, k2_journal, pg_buyers_write
+    from core import k2_journal, pg_buyers_write
 
     if answers:
         answer = await k2_executor.hand_over("buyers", answers)
         if answer is not None:
+            late = answer.get(k2_executor.LATE) or ()
+            if late:
+                logger.info("К2: the worker wrote %d batch(es) of buyers late: %s",
+                            len(late), [a.get("buyers") for a in late])
             written, skipped = pg_buyers_write.result_of_live_answer(answer)
             skipped_out.extend(skipped)
             logger.info("Upserted %d buyers to Postgres (chain 4, Rust: skipped=%d)",
@@ -751,6 +778,11 @@ class SyncService:
         from core import pg_managers_write
 
         try:
+            # Step 5b: a batch the worker has not answered holds the step
+            # before KeyCRM is asked (`core/k2_executor.py`).
+            held = await k2_executor.waiting("managers")
+            if held is not None:
+                raise held
             client = await get_async_client()
             managers = []
 
@@ -777,6 +809,11 @@ class SyncService:
         except KeyCRMError as e:
             logger.error(f"Manager sync error: {e}")
             self._managers_step_failed(e)
+            return 0
+        except k2_executor.BatchWaits as e:
+            # Neither a failure nor a success: the watermark held, no retry
+            # window, asked again next tick.
+            logger.warning("Manager step skipped, last_sync_managers not moved: %s", e)
             return 0
         except Exception as e:  # noqa: BLE001 — contained: chain 5 writes Postgres
             logger.error(
@@ -855,6 +892,11 @@ class SyncService:
         # None). The flag is read by nothing now: the buyers go to Postgres.
         logger.info("Syncing missing buyers...")
         try:
+            # Step 5b: a batch the worker has not answered holds the step
+            # before anything is selected or asked (`core/k2_executor.py`).
+            held = await k2_executor.waiting("buyers")
+            if held is not None:
+                raise held
             # Get buyer IDs from orders that don't have buyer records.
             #
             # A failed selection returns without moving the buyers watermark:
@@ -953,6 +995,11 @@ class SyncService:
         except KeyCRMError as e:
             logger.error(f"Buyer sync error: {e}")
             self._buyer_step_failed(e)
+            return 0
+        except k2_executor.BatchWaits as e:
+            # Neither a failure nor a success: the watermark held, no retry
+            # window, asked again next tick.
+            logger.warning("Buyer step skipped, buyers watermark not moved: %s", e)
             return 0
         except Exception as e:  # noqa: BLE001 — recorded and published, never lost
             # A write that failed. Before chain 4's preparation this escaped
@@ -1151,6 +1198,12 @@ class SyncService:
         self._inventory_keycrm_error = None
         try:
             if due(await self.store.get_last_sync_time("offers")):
+                # Step 5b: a batch the worker has not answered holds the step
+                # before KeyCRM is asked (`core/k2_executor.py`); the stocks
+                # wait with the offers, whose map they read.
+                held = await k2_executor.waiting("offers")
+                if held is not None:
+                    raise held
                 ran = True
                 offers = await self.sync_offers()
                 stats["offers"] = offers or 0
@@ -1162,6 +1215,9 @@ class SyncService:
             # product map, and a new SKU's movement would be recorded with no
             # product.
             if keycrm_failed is None and due(await self.store.get_last_sync_time("stocks")):
+                held = await k2_executor.waiting("stocks")
+                if held is not None:
+                    raise held
                 ran = stocked = True
                 count = await self._upsert_stocks_from_keycrm()
                 stats["stocks"] = count or 0
@@ -1175,6 +1231,12 @@ class SyncService:
                     logger.info(f"Synced {count} offer stocks from KeyCRM")
                 else:
                     keycrm_failed = "stocks"
+        except k2_executor.BatchWaits as exc:
+            # Neither a failure nor a success: the watermark held, no retry
+            # window, asked again next tick.
+            logger.warning("Inventory %s step skipped, last_sync_%s not moved: %s",
+                           step, step, exc)
+            return
         except Exception as exc:  # noqa: BLE001 — recorded, published, retried
             self.inventory_step.failed(step, exc)
             self._inventory_retry_at = time.monotonic() + INVENTORY_RETRY_AFTER_S
@@ -1197,6 +1259,11 @@ class SyncService:
         """Fetch the orders window, write it, move `last_sync_orders`.
         Returns the ids actually written. Raises what it meets: the tick
         decides what a failure costs (`incremental_sync`)."""
+        # Step 5b: a batch the worker has not answered holds the step before
+        # KeyCRM is asked (`core/k2_executor.py`); the tick skips it.
+        held = await k2_executor.waiting("orders")
+        if held is not None:
+            raise held
         # A Postgres read under chain 3, bounded behind a shield — the buyers
         # watermark's DN-05a form: a store that neither answers nor refuses
         # must fail the step, not hold the tick.
@@ -1316,6 +1383,12 @@ class SyncService:
         if last and (datetime.now(DEFAULT_TZ) - last).total_seconds() <= CATALOGUE_STEP_EVERY_S:
             return
 
+        # Step 5b: a batch the worker has not answered holds the step before
+        # KeyCRM is asked (`core/k2_executor.py`).
+        held = await k2_executor.waiting("products")
+        if held is not None:
+            logger.warning("Products step skipped, last_sync_products not moved: %s", held)
+            return
         logger.info("Syncing products (hourly, chain 6)...")
         products = []
         try:
@@ -1332,6 +1405,9 @@ class SyncService:
         try:
             stats["products"] = await self.store.upsert_products(products)
             await self.store.set_last_sync_time("products")
+        except k2_executor.BatchWaits as exc:
+            logger.warning("Products step skipped, last_sync_products not moved: %s", exc)
+            return
         except Exception as exc:  # noqa: BLE001 — recorded, published, retried
             self._catalogue_step_failed(exc)
             # Best effort, so meta.mirror_state does not keep reading healthy
@@ -1667,6 +1743,7 @@ class SyncService:
             # The order step, chain 3's: a failure that is not KeyCRM's is
             # recorded and the tick goes on (`OrdersStepState`).
             changed_ids: list[int] = []
+            orders_waited = False
             self.orders_step.attempted()
             self._last_refused = 0
             try:
@@ -1675,6 +1752,12 @@ class SyncService:
                 await self._clear_orders_failure()
             except KeyCRMError:
                 raise
+            except k2_executor.BatchWaits as exc:
+                # Step 5b: neither a failure nor a success. The worker has
+                # the batch before this one; the window is fetched again
+                # once it is written, and the backoff stays where it is.
+                orders_waited = True
+                logger.warning("Order step skipped, last_sync_orders not moved: %s", exc)
             except Exception as exc:
                 self.orders_step.failed(exc)
                 logger.error(
@@ -1757,7 +1840,8 @@ class SyncService:
             # Adaptive backoff follows the same number. Keyed on the inflated
             # count it never saw a quiet period, so it sat on the 60s floor
             # around the clock instead of stepping out to 300s overnight.
-            self._update_backoff(len(changed_ids))
+            if not orders_waited:
+                self._update_backoff(len(changed_ids))
 
         except KeyCRMConnectionError as e:
             error_occurred = str(e)
