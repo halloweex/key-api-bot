@@ -1354,6 +1354,13 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("rust_k2_live_fallback",
      "meta.k2_journal (live) and the worker's log say why; Python wrote each. "
      "Repeating: scripts/job_executor.py set k2:<landing> python"),
+    # Step 5b: no Python reserve (`core/k2_executor.py`).
+    ("rust_k2_live_waits",
+     "Check docker logs ks-rust-worker; scripts/job_executor.py set k2:<landing> python "
+     "has Python write it"),
+    ("rust_k2_live_refused",
+     "Read the batch's answer in meta.k2_journal; repeating: scripts/job_executor.py set "
+     "k2:<landing> python"),
     # The analysts' captures (revision 0036, `core/analytics_captures.py`):
     # WARN in the digest, never a page (D8 (b)). A capture failing never
     # touched its writer's write; what is missing is a stretch of a history.

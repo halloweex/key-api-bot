@@ -37,7 +37,9 @@ writes its batch when the worker does not.
   still claim and has not answered, its next call journals nothing and
   raises `BatchWaits` at once: the step skips the tick and says so. So
   batches are written in the order they were fetched, and an older one never
-  lands over a newer one.
+  lands over a newer one. A step asks `waiting` before it fetches, so a
+  tick that would journal nothing asks KeyCRM nothing either; it asks
+  Postgres only for a landing this process has met a batch of waiting for.
 - **A late answer is collected.** The next call for the landing reads every
   answer stamped after Python stopped waiting (`LEFT`), says it, stamps the
   state row and hands the answers to its caller under `LATE`, so the step
@@ -49,12 +51,21 @@ writes its batch when the worker does not.
   step fails as a failed write fails it, its watermark held, and its data is
   fetched again by the next sync and handed over again. One the worker
   refuses every time holds its step until a person acts: `set k2:<landing>
-  python` writes it. A refusal for the switch set back (`switch`) is
-  Python's write, as the switch says.
+  python` writes it. Two refusals are Python's write (`PYTHON_WRITES`): the
+  switch set back (`switch`), as the switch says, and a chain whose owner
+  rows do not stand (`owner`), whose first write takes the latch only
+  Python takes.
+- **The switch set back stands every batch aside.** With the switch at
+  python, Python writes, and the batches left with the worker that it has
+  not claimed — or claimed more than `CLAIM_WAIT_S` ago and never answered —
+  are stamped refused `switch` by Python, as the worker would have answered
+  them: none is written later over what Python wrote, and none holds the
+  step once the switch says rust again.
 - **Said.** A batch waiting more than `WAITS_ALERT_S` raises
   `rust_k2_live_waits`, a refusal `rust_k2_live_refused`, through the alert
-  gate; the next batch the worker writes resolves both. The nightly judge
-  (`core.rust_k2_shadow`) names them in the digest too.
+  gate, one bucket and one group per landing; the next batch of that landing
+  the worker writes resolves both. The nightly judge (`core.rust_k2_shadow`)
+  names them in the digest too.
 
 THE RESERVE (`TAKES_BACK`)
 
@@ -101,6 +112,11 @@ REASON = "reason"
 # The refusal that is Python's write: the switch was set back to python
 # between the hand-over and the worker's claim.
 SWITCH_SET_BACK = "switch"
+# The refusals Python writes on every landing: the switch set back, and a
+# chain whose owner rows do not stand — its first write takes the latch,
+# which only Python takes (decision 3 of step 14). Any other refusal of a
+# landing outside `TAKES_BACK` is nobody's write (`BatchRefused`).
+PYTHON_WRITES: Tuple[str, ...] = (SWITCH_SET_BACK, "owner")
 
 # A batch left with the worker carries `WAITS` until it is answered, and
 # `LEFT` once Python has stopped waiting for it; the worker merges its answer
@@ -129,6 +145,16 @@ ALERT_GROUP = "rust_k2_live"
 
 _down_until = 0.0
 
+# The landings this process has met a batch of waiting for: only for them
+# does `waiting` ask Postgres. In memory, so after a restart the first
+# hand-over finds the batch itself and raises.
+_seen_waiting: set = set()
+
+# The answer Python stamps on a batch it stands aside: what the worker answers
+# a batch whose switch is set back.
+STOOD_ASIDE = {REFUSED: "the switch was set back to python before the worker answered",
+               REASON: SWITCH_SET_BACK, "by": "python"}
+
 
 def switch_name(landing: str) -> str:
     """`k2:<landing>`, the name `scripts/job_executor.py` sets."""
@@ -155,6 +181,12 @@ _WAITING = (f"SELECT id, extract(epoch FROM now() - journalled_at)::float8 AS wa
             "WHERE live AND landing = $1 AND replayed_at IS NULL "
             f"AND (answer ? '{WAITS}' OR journalled_at > now() - make_interval(secs => $2)) "
             "ORDER BY id LIMIT 1")
+# The batches left with the worker that it will not write now that the
+# switch is set back: unclaimed, or claimed and never answered.
+_STAND_ASIDE = (f"UPDATE {k2_journal.JOURNAL} SET replayed_at = now(), "
+                "answer = COALESCE(answer, '{}'::jsonb) || $2::jsonb "
+                f"WHERE live AND landing = $1 AND replayed_at IS NULL AND answer ? '{WAITS}' "
+                "AND (claimed_at IS NULL OR claimed_at < now() - make_interval(secs => $3))")
 _LEAVE = (f"UPDATE {k2_journal.JOURNAL} SET answer = COALESCE(answer, '{{}}'::jsonb) "
           f"|| jsonb_build_object('{LEFT}', now()) WHERE id = $1 AND replayed_at IS NULL")
 _COLLECT = (f"WITH c AS (UPDATE {k2_journal.JOURNAL} SET answer = answer - '{LEFT}' "
@@ -236,42 +268,57 @@ async def _fell_back(landing: str, why: str) -> None:
     await _count(_FELL_BACK, landing, why)
 
 
-async def _alert(condition: str, text: str) -> None:
-    """Through the alert gate, keyed on the condition; never raises."""
+def alert_group(landing: str) -> str:
+    """The landing's own group: a batch another landing's worker writes
+    resolves nothing of this one's."""
+    return f"{ALERT_GROUP}:{landing}"
+
+
+async def _alert(condition: str, landing: str, text: str) -> None:
+    """Through the alert gate, one bucket per condition and landing; never
+    raises."""
     try:
         from core.alerting import raise_alert
 
-        await raise_alert(text, conditions=[condition], bucket=condition, group=ALERT_GROUP,
-                          parse_mode="")
+        await raise_alert(text, conditions=[condition], bucket=f"{condition}:{landing}",
+                          group=alert_group(landing), parse_mode="")
     except Exception as exc:  # noqa: BLE001 — an alert must not break the sync
         logger.warning("K2 live: alert %s not raised: %s", condition, exc)
 
 
-async def _resolve() -> None:
+async def _resolve(landing: str) -> None:
+    """A batch of `landing` written: what was raised for it has cleared."""
     try:
         from core.alerting import resolve_group
 
-        await resolve_group(ALERT_GROUP)
+        await resolve_group(alert_group(landing))
     except Exception as exc:  # noqa: BLE001
-        logger.warning("K2 live: %s not resolved: %s", ALERT_GROUP, exc)
+        logger.warning("K2 live: %s not resolved: %s", alert_group(landing), exc)
 
 
 def waits_text(landing: str, entry: int, waited_s: float, claimed: bool) -> str:
     """`WAITS_CONDITION`'s three lines."""
-    return (f"К2 live: the worker has not answered a {landing} batch for "
-            f"{waited_s / 60:.0f} min — batch {entry}\n"
-            f"{'claimed, not answered' if claimed else 'not claimed'}; the {landing} step "
-            "skips every tick until it is written, and its data waits\n"
-            "→ check ks-worker; `job_executor.py set k2:<landing> python` has Python write it")
+    return (f"К2 live: a {landing} batch waits for the Rust worker — {waited_s / 60:.0f} min\n"
+            f"batch {entry}, {'claimed and unanswered' if claimed else 'not claimed'}; the "
+            f"{landing} step skips every tick and holds its watermark\n"
+            "→ Check docker logs ks-rust-worker; scripts/job_executor.py set "
+            f"k2:{landing} python has Python write it")
 
 
 def refused_text(landing: str, entry: int, why: str) -> str:
     """`REFUSED_CONDITION`'s three lines."""
-    return (f"К2 live: the worker refused a {landing} batch, which nobody writes — "
-            f"batch {entry}\n"
-            f"{why[:300]}\n"
-            "→ read the batch in meta.k2_journal; its data is fetched again, and refused "
-            "again until fixed or switched to python")
+    return (f"К2 live: the Rust worker refused a {landing} batch, and nobody writes it "
+            f"— batch {entry}\n"
+            f"{' '.join(why.split())[:300]}\n"
+            "→ Read the batch's answer in meta.k2_journal; repeating: "
+            f"scripts/job_executor.py set k2:{landing} python")
+
+
+def _unmarked(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """The worker's answer without the marks the row carried."""
+    answer.pop(WAITS, None)
+    answer.pop(LEFT, None)
+    return answer
 
 
 async def _journal(conn: Any, landing: str, payloads: Sequence[Any], *,
@@ -295,8 +342,7 @@ async def _read(pool: Any, entry: int) -> Tuple[bool, bool, Optional[Dict[str, A
     if row is None:
         return False, False, None
     answered = bool(row["answered"])
-    return answered, bool(row.get("claimed") if hasattr(row, "get") else row["claimed"]), (
-        _answer(row["answer"]) if answered else None)
+    return answered, bool(row["claimed"]), _answer(row["answer"]) if answered else None
 
 
 async def _wait(pool: Any, entry: int, budget: float) -> Optional[Dict[str, Any]]:
@@ -358,27 +404,73 @@ async def hand_over(landing: str, payloads: Sequence[Any], *, force_update: bool
     pool = await get_pool()
     async with pool.acquire() as conn:
         if await _executor(conn, landing) != job_lease.RUST:
+            await _stand_aside(conn, landing)
             return None
     return await _the_workers(pool, landing, payloads, force_update=force_update,
                               skip_products=skip_products)
+
+
+async def _stand_aside(conn: Any, landing: str) -> None:
+    """The switch says python: the batches left with the worker stand aside
+    (the module's docs), and Python writes."""
+    _seen_waiting.discard(landing)
+    done = await conn.execute(_STAND_ASIDE, landing, json.dumps(STOOD_ASIDE), CLAIM_WAIT_S)
+    if done != "UPDATE 0":
+        logger.warning("K2 live: the switch of %s is set back; Python writes, and the "
+                       "batches left with the worker stand aside (%s)", landing, done)
+
+
+async def waiting(landing: str) -> Optional[BatchWaits]:
+    """What `hand_over` would raise at once for `landing`, or None: a step asks
+    before it fetches, so a tick that would journal nothing asks KeyCRM
+    nothing either. Asks Postgres only for a landing this process has met a
+    batch of waiting for; None for any other, for one whose switch no longer
+    says rust, and for one with nothing unanswered. Never raises: the
+    hand-over after it says what fails."""
+    if landing in TAKES_BACK or landing not in _seen_waiting:
+        return None
+    from core.pg import get_pool
+
+    try:
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            if await _executor(conn, landing) != job_lease.RUST:
+                _seen_waiting.discard(landing)
+                return None
+        held = await _held(pool, landing)
+    except Exception as exc:  # noqa: BLE001 — the hand-over that follows says it
+        logger.warning("K2 live: whether a %s batch waits could not be read: %s", landing, exc)
+        return None
+    if held is None:
+        _seen_waiting.discard(landing)
+    return held
+
+
+async def _held(pool: Any, landing: str) -> Optional[BatchWaits]:
+    """The batch of `landing` the worker may still claim and has not
+    answered; past `WAITS_ALERT_S` raised as `WAITS_CONDITION`. The step
+    that meets it says it."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(_WAITING, landing, WAIT_S)
+    if row is None:
+        return None
+    entry, waited_s = int(row["id"]), float(row["waited_s"])
+    if waited_s > WAITS_ALERT_S:
+        await _alert(WAITS_CONDITION, landing,
+                     waits_text(landing, entry, waited_s, bool(row["claimed"])))
+    return BatchWaits(landing, entry, journalled=False, waited_s=waited_s)
 
 
 async def _the_workers(pool: Any, landing: str, payloads: Sequence[Any], *,
                        force_update: bool, skip_products: bool) -> Optional[Dict[str, Any]]:
     """A landing with no Python reserve: one batch at a time, left with the
     worker until it answers."""
+    held = await _held(pool, landing)
+    if held is not None:
+        _seen_waiting.add(landing)
+        raise held
+    _seen_waiting.discard(landing)
     late = await _collect(pool, landing)
-    async with pool.acquire() as conn:
-        waiting = await conn.fetchrow(_WAITING, landing, WAIT_S)
-    if waiting is not None:
-        entry, waited_s = int(waiting["id"]), float(waiting["waited_s"])
-        logger.warning("K2 live: %s batch %d has waited %.0f s for the worker; this tick "
-                       "journals nothing, and its data is fetched again once it is written",
-                       landing, entry, waited_s)
-        if waited_s > WAITS_ALERT_S:
-            await _alert(WAITS_CONDITION,
-                         waits_text(landing, entry, waited_s, bool(waiting["claimed"])))
-        raise BatchWaits(landing, entry, journalled=False, waited_s=waited_s)
     async with pool.acquire() as conn:
         entry = await _journal(conn, landing, payloads, force_update=force_update,
                                skip_products=skip_products, waits=True)
@@ -390,6 +482,7 @@ async def _the_workers(pool: Any, landing: str, payloads: Sequence[Any], *,
         async with pool.acquire() as conn:
             left = await conn.execute(_LEAVE, entry)
         if left == "UPDATE 1":
+            _seen_waiting.add(landing)
             waited_s = time.monotonic() - started
             logger.warning("K2 live: %s batch %d left with the worker, unanswered after "
                            "%.0f s: the step holds its watermark", landing, entry, waited_s)
@@ -406,47 +499,50 @@ async def _the_workers(pool: Any, landing: str, payloads: Sequence[Any], *,
 async def _answered(pool: Any, landing: str, entry: int,
                     answer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The worker's answer to a batch of a landing with no reserve, said:
-    None for the switch set back, `BatchRefused` for any other refusal."""
+    None for a refusal Python writes (`PYTHON_WRITES`), `BatchRefused` for
+    any other."""
     if REFUSED in answer:
         why = str(answer[REFUSED])
-        if answer.get(REASON) == SWITCH_SET_BACK:
-            logger.warning("K2 live: %s batch %d refused, the switch set back: Python "
-                           "writes it", landing, entry)
+        if answer.get(REASON) in PYTHON_WRITES:
+            logger.warning("K2 live: %s batch %d refused (%s): Python writes it: %s",
+                           landing, entry, answer.get(REASON), why)
             return None
         logger.error("K2 live: %s batch %d refused, and nobody writes it: %s", landing,
                      entry, why)
-        await _count(_FELL_BACK, landing, f"batch {entry} refused, not written: {why}")
-        await _alert(REFUSED_CONDITION, refused_text(landing, entry, why))
+        await _alert(REFUSED_CONDITION, landing, refused_text(landing, entry, why))
         raise BatchRefused(landing, entry, why)
     await _stamp_ok(pool, entry)
-    await _resolve()
-    return answer
+    await _resolve(landing)
+    return _unmarked(answer)
 
 
 async def _collect(pool: Any, landing: str) -> List[Dict[str, Any]]:
     """The answers to `landing`'s batches stamped after Python stopped waiting
     for them, each once: said, the state row stamped, a refusal raised as an
-    alert. What was written, for the caller to count."""
+    alert. What was written, for the caller to count. A refusal is counted
+    nowhere but the journal, which the night reads (`rust_k2_live_refused`):
+    the state row's failures are the reserve's fallbacks."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(_COLLECT, landing)
     late: List[Dict[str, Any]] = []
     for row in rows:
         entry, answer = int(row["id"]), _answer(row["answer"])
         if REFUSED in answer:
-            if answer.get(REASON) == SWITCH_SET_BACK:
+            if answer.get(REASON) in PYTHON_WRITES:
+                # Nobody wrote it; its data is fetched again, and Python
+                # writes it if the worker refuses it so again.
                 continue
             why = str(answer[REFUSED])
             logger.error("K2 live: %s batch %d, left with the worker, was refused, and "
                          "nobody wrote it: %s", landing, entry, why)
-            await _count(_FELL_BACK, landing, f"batch {entry} refused, not written: {why}")
-            await _alert(REFUSED_CONDITION, refused_text(landing, entry, why))
+            await _alert(REFUSED_CONDITION, landing, refused_text(landing, entry, why))
             continue
         logger.info("K2 live: %s batch %d, left with the worker, was written: %s",
                     landing, entry, answer)
         await _stamp_ok(pool, entry)
-        late.append(answer)
+        late.append(_unmarked(answer))
     if late:
-        await _resolve()
+        await _resolve(landing)
     return late
 
 

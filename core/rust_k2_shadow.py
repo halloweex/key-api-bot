@@ -71,7 +71,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-from core import k2_journal
+from core import k2_executor, k2_journal
 from core.job_lease import lease_key
 
 logger = logging.getLogger(__name__)
@@ -179,8 +179,10 @@ LANDING_TABLES: Dict[str, Tuple[str, ...]] = {
 # write when it should have been the worker's: named. The others — the switch
 # set back, a landing not written live yet — are the protocol working. A
 # revision deployed ahead of the worker is no refusal since step 5a: the
-# worker claims nothing while it lasts, and Python takes each batch back
-# after its wait, which `taken_back` counts.
+# worker claims nothing while it lasts, and Python takes each batch of a
+# landing it still takes back after its wait, which `taken_back` counts.
+# Since step 5b a refusal of any other landing is written by nobody: it is
+# `LIVE_REFUSED`, not a fallback.
 LIVE_REFUSALS_NAMED = ("write", "owner", "payloads")
 
 # The conditions this files, WARN on its own layer.
@@ -190,7 +192,14 @@ LOST = "rust_k2_journal_lost"
 UNWATCHED = "rust_k2_unwatched"
 REFUSED = "rust_k2_refused"
 LIVE_FALLBACK = "rust_k2_live_fallback"
-CONDITIONS = (DIFFERS, MOVEMENTS_DIFFER, LOST, UNWATCHED, REFUSED, LIVE_FALLBACK)
+# Step 5b's two (`core.k2_executor`): a live batch the worker has not
+# answered for `k2_executor.WAITS_ALERT_S`, and one it refused that nobody
+# writes. The executor raises each through the alert gate as it meets it;
+# the night names them in the digest.
+LIVE_WAITS = k2_executor.WAITS_CONDITION
+LIVE_REFUSED = k2_executor.REFUSED_CONDITION
+CONDITIONS = (DIFFERS, MOVEMENTS_DIFFER, LOST, UNWATCHED, REFUSED, LIVE_FALLBACK,
+              LIVE_WAITS, LIVE_REFUSED)
 
 CLEARS: Dict[str, str] = {
     DIFFERS: "a night's comparison finds every К2 shadow equal to its live table",
@@ -199,6 +208,8 @@ CLEARS: Dict[str, str] = {
     UNWATCHED: "a night compares every К2 shadow",
     REFUSED: "a night with no batch the worker refused",
     LIVE_FALLBACK: "a night in which the worker wrote every batch handed to it",
+    LIVE_WAITS: "the worker answers every live batch inside ten minutes",
+    LIVE_REFUSED: "a night in which the worker refused no live batch",
 }
 
 HUMAN_NAMES: Dict[str, str] = {
@@ -208,6 +219,8 @@ HUMAN_NAMES: Dict[str, str] = {
     UNWATCHED: "the К2 shadow not compared tonight",
     REFUSED: "the Rust worker refused К2 batches",
     LIVE_FALLBACK: "Python wrote К2 batches switched to the Rust worker",
+    LIVE_WAITS: "К2 batches waited over ten minutes for the Rust worker",
+    LIVE_REFUSED: "the Rust worker refused К2 batches nobody wrote",
 }
 
 
@@ -375,8 +388,23 @@ def findings(night: Night) -> List[Any]:
             f"answer in time, wrote {live.get('refused') or 0} it refused "
             f"({', '.join(LIVE_REFUSALS_NAMED)}; first #{live.get('first')}), and "
             f"{live.get('fallbacks_since_ok') or 0} without asking since the worker's last "
-            f"write (last: {live.get('last_error') or '-'}). Every one was written, by "
-            "Python")))
+            f"write (last: {live.get('last_error') or '-'}). Every one was written by "
+            "Python: of a landing it still takes back "
+            f"({', '.join(k2_executor.TAKES_BACK) or 'none'}), or of a chain whose owner "
+            "rows did not stand")))
+    unwritten = int(live.get("refused_unwritten") or 0)
+    if unwritten:
+        issues.append(_issue(LIVE_REFUSED, k2_journal.JOURNAL, unwritten, (
+            f"the worker refused {unwritten} live batches since the last judged night, and "
+            f"nobody wrote them (first #{live.get('first_unwritten')}); each one's data was "
+            "fetched again by its landing's next sync and handed over again")))
+    waiting = int(live.get("waiting") or 0)
+    if waiting:
+        issues.append(_issue(LIVE_WAITS, k2_journal.JOURNAL, waiting, (
+            f"{waiting} live batches have waited over "
+            f"{k2_executor.WAITS_ALERT_S / 60:.0f} min for the worker (oldest "
+            f"#{live.get('oldest_waiting')}, {live.get('oldest_waiting_min')} min); their "
+            "landings' steps skip until each is written")))
     return issues
 
 
@@ -464,7 +492,7 @@ async def _compare(conn, night: Night) -> None:
 
 async def _switched(conn) -> List[str]:
     """The landings whose switch says rust (`core.k2_executor.switch_key`)."""
-    from core import job_lease, k2_executor
+    from core import job_lease
 
     prefix = k2_executor.switch_key("")
     rows = await conn.fetch(
@@ -477,24 +505,39 @@ async def _live_since(conn, since: Optional[datetime]) -> Dict[str, Any]:
     """What became of the batches handed to the worker since the last judged
     night, and the ones Python wrote without asking while it took the worker
     for down (`core.k2_executor.STATE`)."""
-    from core import k2_executor
-
+    # A refusal Python wrote: of a landing it takes back, or one Python
+    # writes on every landing (`k2_executor.PYTHON_WRITES`). Named, it is a
+    # fallback; otherwise the protocol working. Any other is nobody's write.
+    pythons = ("(landing = ANY($3) OR COALESCE(answer->>'reason', '') = ANY($4))")
+    named = "COALESCE(answer->>'reason', '') = ANY($2)"
     row = await conn.fetchrow(
         f"SELECT count(*) FILTER (WHERE replayed_at IS NOT NULL AND NOT answer ? 'refused' "
         "AND NOT answer ? 'fallback') AS written, "
         "count(*) FILTER (WHERE answer ? 'fallback') AS taken_back, "
-        "count(*) FILTER (WHERE answer ? 'refused' AND answer->>'reason' = ANY($2)) AS refused, "
-        "count(*) FILTER (WHERE answer ? 'refused' AND NOT answer->>'reason' = ANY($2)) "
+        f"count(*) FILTER (WHERE answer ? 'refused' AND {pythons} AND {named}) AS refused, "
+        f"count(*) FILTER (WHERE answer ? 'refused' AND {pythons} AND NOT {named}) "
         "AS stood_aside, "
-        "min(id) FILTER (WHERE answer ? 'fallback' OR (answer ? 'refused' AND "
-        "answer->>'reason' = ANY($2))) AS first "
+        f"min(id) FILTER (WHERE answer ? 'fallback' OR (answer ? 'refused' AND {pythons} "
+        f"AND {named})) AS first, "
+        f"count(*) FILTER (WHERE answer ? 'refused' AND NOT {pythons}) AS refused_unwritten, "
+        f"min(id) FILTER (WHERE answer ? 'refused' AND NOT {pythons}) AS first_unwritten "
         f"FROM {k2_journal.JOURNAL} WHERE live "
         "AND ($1::timestamptz IS NULL OR journalled_at > $1)",
-        since, list(LIVE_REFUSALS_NAMED))
+        since, list(LIVE_REFUSALS_NAMED), list(k2_executor.TAKES_BACK),
+        list(k2_executor.PYTHON_WRITES))
+    # Whatever its age: a batch left with the worker waits until it answers.
+    waiting = await conn.fetchrow(
+        "SELECT count(*) AS waiting, min(id) AS oldest_waiting, "
+        "(extract(epoch FROM now() - min(journalled_at)) / 60)::bigint AS oldest_waiting_min "
+        f"FROM {k2_journal.JOURNAL} WHERE live AND replayed_at IS NULL "
+        f"AND answer ? '{k2_executor.WAITS}' "
+        "AND journalled_at < now() - make_interval(secs => $1)",
+        k2_executor.WAITS_ALERT_S)
     state = await conn.fetchrow(
         "SELECT failures_since_ok, last_error FROM meta.mirror_state WHERE table_name = $1",
         k2_executor.STATE)
-    live = {k: (int(v) if v is not None else None) for k, v in dict(row).items()}
+    live = {k: (int(v) if v is not None else None)
+            for k, v in (*dict(row).items(), *dict(waiting).items())}
     live["fallbacks_since_ok"] = int(state["failures_since_ok"] or 0) if state else 0
     live["last_error"] = state["last_error"] if state else None
     return live
@@ -529,6 +572,11 @@ async def judge(*, freeze_wait_s: float = FREEZE_WAIT_S,
         night.refused = await _refused_since(conn, last_judged)
         night.switched = await _switched(conn)
         night.live = await _live_since(conn, last_judged)
+        if not night.expected():
+            # Every landing switched: no shadow is fed and nothing is
+            # compared; the night is whole with what the live batches say,
+            # and no writer is held for it.
+            return night
         if night.seed is None:
             night.unwatched.append(
                 "the shadow was never seeded (python -m core.rust_k2_shadow seed)")
@@ -629,13 +677,14 @@ async def trim(conn, before: Optional[datetime]) -> Dict[str, int]:
 async def clear() -> Dict[str, int]:
     """Everything journalled, when nothing replays it any more — but a live
     batch of the last hour (`core.k2_executor`), which Python may still be
-    waiting on, and the bodies such a batch names."""
+    waiting on, any live batch not yet answered, which the worker still
+    writes (step 5b), and the bodies such a batch names."""
     conn = await _connect()
     try:
         batches = int(await conn.fetchval(
             f"WITH d AS (DELETE FROM {k2_journal.JOURNAL} WHERE NOT live "
-            "OR journalled_at < now() - interval '1 hour' RETURNING 1) "
-            "SELECT count(*) FROM d"))
+            "OR (journalled_at < now() - interval '1 hour' AND replayed_at IS NOT NULL) "
+            "RETURNING 1) SELECT count(*) FROM d"))
         bodies = int(await conn.fetchval(
             f"WITH d AS (DELETE FROM {k2_journal.PAYLOADS} WHERE sha256 NOT IN "
             f"(SELECT DISTINCT unnest(payloads) FROM {k2_journal.JOURNAL}) RETURNING 1) "
@@ -682,14 +731,17 @@ async def run_nightly(*, now: Optional[datetime] = None, final: Optional[bool] =
             logger.info("K2 shadow: not comparable yet: %s", "; ".join(night.unwatched))
             return {"pending": night.unwatched}
         issues = findings(night)
-        error = ("compared nothing: " + "; ".join(night.unwatched)) if not night.compared else None
+        # Nothing expected — every landing switched — is a whole night that
+        # files what the live batches say, not one that compared nothing.
+        error = (("compared nothing: " + "; ".join(night.unwatched))
+                 if night.expected() and not night.compared else None)
         ended = datetime.now(timezone.utc)
         run_id = await dq_journal.journal_run(
             started_at=started, ended_at=ended, as_of=ended,
             window_start=ended.date(), window_end=ended.date(), layer=LAYER,
             issues=issues, discrepancies=[], error_message=error)
         trimmed: Dict[str, int] = {}
-        if night.compared:
+        if night.compared or not night.expected():
             conn = await _connect()
             try:
                 trimmed = await trim(conn, previous)

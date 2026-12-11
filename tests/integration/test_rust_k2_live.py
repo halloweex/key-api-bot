@@ -378,15 +378,53 @@ async def _signal(pool) -> Optional[int]:
 
 
 async def _last_live(pool) -> Optional[Dict[str, Any]]:
+    """The last live row: its answer without the marks Python puts on a batch
+    it leaves with the worker (step 5b), which are under `marks`."""
+    from core import k2_executor
+
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT id, answer, claimed_at IS NOT NULL AS claimed FROM meta.k2_journal "
+            "SELECT id, answer, claimed_at IS NOT NULL AS claimed, "
+            "replayed_at IS NOT NULL AS answered FROM meta.k2_journal "
             "WHERE live ORDER BY id DESC LIMIT 1")
     if row is None:
         return None
     answer = row["answer"]
-    return {"id": row["id"], "claimed": row["claimed"],
-            "answer": json.loads(answer) if isinstance(answer, str) else answer}
+    answer = json.loads(answer) if isinstance(answer, str) else answer
+    marks = {key: answer.pop(key) for key in (k2_executor.WAITS, k2_executor.LEFT)
+             if isinstance(answer, dict) and key in answer}
+    return {"id": row["id"], "claimed": row["claimed"], "answered": row["answered"],
+            "answer": answer, "marks": marks}
+
+
+def _waits(landing: str) -> Dict[str, Any]:
+    """The marks a batch carries once written: `waits` on a landing the
+    worker writes alone (step 5b), none on one Python takes back."""
+    from core import k2_executor
+
+    return {} if landing in k2_executor.TAKES_BACK else {k2_executor.WAITS: "worker"}
+
+
+# What a snapshot holds besides the data: state rows a refusal may stamp,
+# and how many instants were named.
+_NOT_DATA = ("watermark", "capture", "states", "instants")
+
+
+def _data(snapshot: Any) -> Any:
+    if isinstance(snapshot, dict):
+        return {key: value for key, value in snapshot.items() if key not in _NOT_DATA}
+    return snapshot
+
+
+def _refused_alone(state: Dict[str, Any], handed: Dict[str, Any], label: str) -> None:
+    """Step 5b: a batch the worker refuses is nobody's write. The write call
+    raised `BatchRefused`, and the refusal was raised as an alert."""
+    from core import k2_executor
+
+    assert str(handed.get("error", "")).startswith("BatchRefused"), (label, handed)
+    raised = state["alerts"].await_args
+    assert raised is not None, f"{label}: the refusal was not raised"
+    assert raised.kwargs["conditions"] == [k2_executor.REFUSED_CONDITION], raised
 
 
 _NOW = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?[+-]\d{2}(?::?\d{2})?")
@@ -428,13 +466,17 @@ async def live(monkeypatch):
     monkeypatch.setattr(k2_executor, "LIVE_LANDINGS",
                         tuple(c.landing for c in CASES) + (ORDERS, BUYERS))
     monkeypatch.setattr(k2_executor, "_down_until", 0.0)
+    monkeypatch.setattr(k2_executor, "_seen_waiting", set())
     await _forget_live(pool)
     await _forget_refusals(pool)
     worker = _start_worker()
-    state = {"worker": worker}
+    alerts = AsyncMock(return_value=1)
+    state = {"worker": worker, "alerts": alerts}
     try:
         with patch("core.pg.get_pool", new=AsyncMock(return_value=pool)), \
-                patch("core.pg.require_revision", new=AsyncMock()):
+                patch("core.pg.require_revision", new=AsyncMock()), \
+                patch("core.alerting.raise_alert", new=alerts), \
+                patch("core.alerting.resolve_group", new=AsyncMock(return_value=0)):
             yield pool, state
     finally:
         err = _stop(state["worker"])
@@ -485,7 +527,9 @@ def test_the_gaps_the_journal_closes_are_the_harnesses():
                          ids=[f"{b[0].landing}: {b[1]}" for b in BATCHES])
 async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, label, text,
                                                          expected):
-    pool, _ = live
+    pool, state = live
+    from core import k2_executor
+
     path = tmp_path / "payloads.json"
     path.write_text(text, encoding="utf-8")
 
@@ -499,28 +543,37 @@ async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, l
 
     await _seed(pool, case=case)
     await _switch(pool, "rust", case.landing)
+    seeded = await case.rows(pool)
     before = await _signal(pool)
     handed = await case.harness._python(path)
     by_rust = await case.rows(pool)
     rust_marks = (await _signal(pool) or 0) - (before or 0)
     entry = await _last_live(pool)
 
-    assert _answered(handed) == _answered(python), (
-        f"{label}: the writer answered otherwise through the worker")
-    assert by_rust == by_python, f"{label}: the live tables differ"
-    assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
+    written = expected in ("writes", "skips") or (case.landing, label) in JOURNAL_CLOSES
+    if written or text == "[]" or case.landing in k2_executor.TAKES_BACK:
+        assert _answered(handed) == _answered(python), (
+            f"{label}: the writer answered otherwise through the worker")
+        assert by_rust == by_python, f"{label}: the live tables differ"
+        assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
     if text == "[]":
         assert entry is None, "an empty batch is answered before any hand-over"
         return
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
-    if expected in ("writes", "skips") or (case.landing, label) in JOURNAL_CLOSES:
+    if written:
         assert "refused" not in entry["answer"], entry
         assert entry["answer"] == {case.harness.ANSWER: python["written"]}
+        assert entry["marks"] == _waits(case.landing), entry
         assert await case.stamps(pool) <= 1, "a batch is one transaction"
-    else:
-        # Refused by Python too, or one of the named gaps Python writes:
-        # either way the worker wrote nothing and Python had the batch.
-        assert entry["answer"]["reason"] == "write", entry
+        return
+    # Refused by Python too, or one of the named gaps Python writes: either
+    # way the worker wrote nothing. Python writes it for a landing it still
+    # takes back; for any other nobody does (step 5b).
+    assert entry["answer"]["reason"] == "write", entry
+    if case.landing not in k2_executor.TAKES_BACK:
+        _refused_alone(state, handed, label)
+        assert _data(by_rust) == _data(seeded), f"{label}: written by somebody"
+        assert rust_marks == 0, f"{label}: the derivation marked for nothing written"
 
 
 @pytest.mark.asyncio
@@ -648,7 +701,9 @@ async def test_a_failure_that_passes_is_written_again_by_the_worker_never_refuse
 
 @pytest.mark.asyncio
 async def test_a_batch_older_than_the_wait_is_never_the_workers(live):
-    """Kills: a worker back from a stop writing an old batch over a newer one."""
+    """Kills: a worker back from a stop writing an old batch over a newer one,
+    when the batch was not left with it (no `waits`: one Python took back, or
+    journalled before step 5b)."""
     pool, _ = live
     await _seed(pool)
     await _switch(pool, "rust")
@@ -1153,7 +1208,7 @@ def test_the_orders_batches_named_here_are_the_harnesses():
                          ids=[b[0] for b in ORDER_BATCHES])
 async def test_the_worker_writes_the_orders_live_as_python_writes_them(
         live, tmp_path, label, text, flags, expected):
-    pool, _ = live
+    pool, state = live
     path = tmp_path / "payloads.json"
     path.write_text(text, encoding="utf-8")
     # A batch the worker narrows is compared with Python's write of the rest:
@@ -1179,22 +1234,26 @@ async def test_the_worker_writes_the_orders_live_as_python_writes_them(
 
     await _seed_orders(pool)
     await _switch(pool, "rust", ORDERS)
+    seeded = await _chain3(pool)
     before = await _signal(pool)
     handed = await _orders(path, flags)
     by_rust = await _chain3(pool)
     rust_marks = (await _signal(pool) or 0) - (before or 0)
     entry = await _last_live(pool)
 
-    assert _compared(_answered(handed)) == _compared(_answered(python)), (
-        f"{label}: the writer answered otherwise through the worker")
-    for part, theirs in by_python.items():
-        assert by_rust[part] == theirs, f"{label}: {part} differ"
-    assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
+    workers = _the_workers(label, expected, python)
+    if workers or text == "[]":
+        assert _compared(_answered(handed)) == _compared(_answered(python)), (
+            f"{label}: the writer answered otherwise through the worker")
+        for part, theirs in by_python.items():
+            assert by_rust[part] == theirs, f"{label}: {part} differ"
+        assert rust_marks == python_marks, f"{label}: the derivation's signal differs"
     if text == "[]":
         assert entry is None, "an empty batch is answered before any hand-over"
         return
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
-    if _the_workers(label, expected, python):
+    if workers:
+        assert entry["marks"] == _waits(ORDERS), entry
         answered = _as_the_worker_answers(python)
         assert _compared(entry["answer"], "refused_orders") == _compared(
             answered, "refused_orders"), entry
@@ -1204,8 +1263,11 @@ async def test_the_worker_writes_the_orders_live_as_python_writes_them(
             assert by_rust["instants"] <= 1, "a batch is one transaction"
     else:
         # Python's write raises on it, or a gap not one order's: the worker
-        # wrote nothing, Python had it.
+        # wrote nothing, and since step 5b nobody does.
         assert entry["answer"]["reason"] == "write", entry
+        _refused_alone(state, handed, label)
+        assert _data(by_rust) == _data(seeded), f"{label}: written by somebody"
+        assert rust_marks == 0, f"{label}: the derivation marked for nothing written"
 
 
 async def _both_orders(pool, batch: List[Dict[str, Any]], *, force_update: bool = False):
@@ -1273,7 +1335,8 @@ async def test_an_orders_chain_missing_an_owner_row_is_left_to_python_which_clai
 @pytest.mark.asyncio
 async def test_an_orders_batch_older_than_the_wait_is_never_the_workers(live):
     """Kills: a worker back from a stop writing an old batch of orders over a
-    newer one."""
+    newer one, when the batch was not left with it (no `waits`: one Python
+    took back, or journalled before step 5b)."""
     pool, _ = live
     await _seed_orders(pool)
     await _switch(pool, "rust", ORDERS)
@@ -1574,15 +1637,18 @@ async def _forget_refusals(pool) -> None:
         await conn.execute(f"DROP FUNCTION IF EXISTS {REFUSING}()")
 
 
-async def _both_buyers(pool, payloads: List[Any], prepare=None):
+async def _both_buyers(pool, payloads: List[Any], prepare=None, seeded_out=None):
     """The answers through the buyers step with the switch off, then on, each
     from the same seed and `prepare` after it: each answer, chain 4 after it
-    and the marks it raised, and the live row of the second."""
+    and the marks it raised, and the live row of the second. `seeded_out`
+    gets chain 4 as the second run starts."""
     runs = []
     for switch in ("python", "rust"):
         await _seed_buyers(pool)
         if prepare is not None:
             await prepare(pool)
+        if seeded_out is not None and switch == "rust":
+            seeded_out.append(await _chain4(pool))
         try:
             await _switch(pool, switch, BUYERS)
             before = await _signal(pool)
@@ -1601,9 +1667,9 @@ BUYER_BATCHES = [
     *[(f"the shadow skips: {label}", text)
       for label, text, _ in customers.SKIPPED_BY_THE_WORKER],
 ]
-# The buyers' batches the worker leaves to Python: one Python's write raises
-# on. NaN and a lone surrogate arrive as they were, in a journal row the
-# worker does not read, and Python writes it.
+# The buyers' batches the worker refuses: one Python's write raises on. NaN
+# and a lone surrogate arrive as they were, in a journal row the worker does
+# not read. Python wrote them until step 5b; nobody does since.
 BUYERS_LEFT_TO_PYTHON = {
     "refused: a birthday past C's int",
     *(f"the shadow refuses: {label}" for label, _, _ in customers.REFUSED_BY_THE_WORKER),
@@ -1626,10 +1692,11 @@ def test_the_buyers_batches_named_here_are_the_harnesses():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("label, text", BUYER_BATCHES, ids=[b[0] for b in BUYER_BATCHES])
 async def test_the_worker_writes_the_buyers_live_as_python_writes_them(live, label, text):
-    pool, _ = live
+    pool, state = live
     payloads = json.loads(text)
+    seeded: List[Any] = []
     (python, by_python, python_marks), (handed, by_rust, rust_marks), entry = (
-        await _both_buyers(pool, payloads))
+        await _both_buyers(pool, payloads, seeded_out=seeded))
 
     if label in BUYERS_SKIPPED_BY_THE_WORKER:
         buyer = BUYERS_SKIPPED_BY_THE_WORKER[label]
@@ -1638,6 +1705,16 @@ async def test_the_worker_writes_the_buyers_live_as_python_writes_them(live, lab
         assert buyer in entry["answer"]["skipped"], f"{label}: not named: {entry}"
         ids = [row[0] for row in by_rust["buyers"]]
         assert ids == [row[0] for row in by_python["buyers"] if row[0] != buyer], label
+        return
+    if label in BUYERS_LEFT_TO_PYTHON:
+        # Step 5b: nobody writes it. The step fails as a failed write fails
+        # it, its watermark held, and asks again after its retry window.
+        assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
+        assert entry["answer"]["reason"] == "write", entry
+        _refused_alone(state, handed, label)
+        assert (handed["written"], handed["stamped"]) == (0, 0), handed
+        assert _data(by_rust) == _data(seeded[0]), f"{label}: written by somebody"
+        assert rust_marks == 0, f"{label}: the derivation marked for nothing written"
         return
     assert handed == python, f"{label}: the step answered otherwise through the worker"
     for part, theirs in by_python.items():
@@ -1648,11 +1725,9 @@ async def test_the_worker_writes_the_buyers_live_as_python_writes_them(live, lab
         assert entry is None, f"{label}: handed over before the write"
         return
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
-    if label in BUYERS_LEFT_TO_PYTHON:
-        assert entry["answer"]["reason"] == "write", entry
-    else:
-        assert entry["answer"] == {"buyers": python["written"],
-                                   "skipped": python["skipped"]}, entry
+    assert entry["answer"] == {"buyers": python["written"],
+                               "skipped": python["skipped"]}, entry
+    assert entry["marks"] == _waits(BUYERS), entry
 
 
 @pytest.mark.asyncio
@@ -1754,3 +1829,150 @@ async def test_a_buyers_chain_missing_an_owner_row_is_left_to_python_which_claim
     assert [key for key, _ in chain["owners"]] == sorted(BUYERS_OWNERS), (
         "Python's write claims the row the worker found missing")
     assert 1005 in [row[0] for row in chain["buyers"]]
+
+
+# ─── Step 5b: a batch left with the worker ──────────────────────────────────
+
+MANAGERS = CASES[1]
+
+
+async def _wait_answered(pool, entry: int, budget_s: float = 30.0) -> None:
+    deadline = asyncio.get_running_loop().time() + budget_s
+    while asyncio.get_running_loop().time() < deadline:
+        async with pool.acquire() as conn:
+            if await conn.fetchval(
+                    "SELECT replayed_at IS NOT NULL FROM meta.k2_journal WHERE id = $1", entry):
+                return
+        await asyncio.sleep(0.2)
+    raise AssertionError(f"batch {entry} never answered")
+
+
+async def _left_with_a_stopped_worker(pool, state, monkeypatch, write) -> Dict[str, Any]:
+    """`write` once the worker is stopped and the wait a second: what it
+    answered, and the live row it left."""
+    from core import k2_executor
+
+    _stop(state["worker"])
+    monkeypatch.setattr(k2_executor, "WAIT_S", 1.0)
+    left = await write()
+    assert str(left.get("error", "")).startswith("BatchWaits"), left
+    return await _last_live(pool)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_left_with_the_worker_holds_its_step_and_is_written_late_at_any_age(
+        live, tmp_path, monkeypatch):
+    """Kills: Python writing a batch the worker did not answer in time, a
+    second batch journalled beside the first, a step that asks KeyCRM while
+    one waits, a worker that leaves an old batch left with it unwritten, and
+    a late answer never collected."""
+    pool, state = live
+    from core import k2_executor, sync_service
+    from core.store import AnalyticsStore
+
+    path = tmp_path / "payloads.json"
+    path.write_text(staff.BATCHES[0][1], encoding="utf-8")
+    await _seed(pool, case=MANAGERS)
+    await _switch(pool, "python", MANAGERS.landing)
+    await staff._python(path)
+    by_python = await MANAGERS.rows(pool)
+
+    await _seed(pool, case=MANAGERS)
+    seeded = await MANAGERS.rows(pool)
+    await _switch(pool, "rust", MANAGERS.landing)
+    entry = await _left_with_a_stopped_worker(
+        pool, state, monkeypatch, lambda: staff._python(path))
+    assert not entry["claimed"] and not entry["answered"], entry
+    assert set(entry["marks"]) == {k2_executor.WAITS, k2_executor.LEFT}, entry
+    assert await MANAGERS.rows(pool) == seeded, "Python wrote what it left with the worker"
+
+    again = await staff._python(path)
+    assert str(again.get("error", "")).startswith("BatchWaits"), again
+    assert (await _last_live(pool))["id"] == entry["id"], "a second batch journalled"
+    held = await k2_executor.waiting(MANAGERS.landing)
+    assert held is not None and held.entry == entry["id"]
+    service = sync_service.SyncService(AnalyticsStore())
+    with patch.object(sync_service, "get_async_client",
+                      new=AsyncMock(side_effect=AssertionError("KeyCRM asked"))):
+        assert await service.sync_managers() == 0
+    assert service._managers_retry_in() is None, "a batch that waits is no failure"
+
+    # An hour past the wait, the worker still claims it: it was left with it.
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE meta.k2_journal SET journalled_at = journalled_at "
+                           "- interval '1 hour' WHERE id = $1", entry["id"])
+    state["worker"] = _start_worker()
+    await _wait_answered(pool, entry["id"])
+    assert await MANAGERS.rows(pool) == by_python, "the late write is not Python's write"
+    assert await k2_executor.waiting(MANAGERS.landing) is None
+
+    monkeypatch.setattr(k2_executor, "WAIT_S", 30.0)
+    assert "written" in await staff._python(path)
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(
+            "SELECT count(*) FROM meta.k2_journal WHERE live AND answer ? 'left'") == 0, (
+            "the late answer was never collected")
+    state["alerts"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_batch_left_with_the_worker_stands_aside_once_the_switch_is_set_back(
+        live, tmp_path, monkeypatch):
+    """Kills: an old batch the worker writes over what Python wrote with the
+    switch at python, and a step it holds once the switch says rust again."""
+    pool, state = live
+    from core import k2_executor
+
+    path = tmp_path / "payloads.json"
+    path.write_text(staff.BATCHES[0][1], encoding="utf-8")
+    await _seed(pool, case=MANAGERS)
+    await _switch(pool, "rust", MANAGERS.landing)
+    old = await _left_with_a_stopped_worker(
+        pool, state, monkeypatch, lambda: staff._python(path))
+
+    await _switch(pool, "python", MANAGERS.landing)
+    assert "written" in await staff._python(path)
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT replayed_at IS NOT NULL AS answered, claimed_at IS NULL AS unclaimed, "
+            "answer FROM meta.k2_journal WHERE id = $1", old["id"])
+    answer = json.loads(row["answer"]) if isinstance(row["answer"], str) else row["answer"]
+    assert row["answered"] and row["unclaimed"], dict(row)
+    assert (answer[k2_executor.REASON], answer["by"]) == (k2_executor.SWITCH_SET_BACK,
+                                                          "python"), answer
+
+    await _switch(pool, "rust", MANAGERS.landing)
+    monkeypatch.setattr(k2_executor, "WAIT_S", 30.0)
+    state["worker"] = _start_worker()
+    assert "written" in await staff._python(path), "held by the batch stood aside"
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(
+            "SELECT claimed_at IS NULL FROM meta.k2_journal WHERE id = $1", old["id"])
+
+
+@pytest.mark.asyncio
+async def test_the_orders_a_late_answer_wrote_count_with_the_next_batch(
+        live, tmp_path, monkeypatch):
+    """Kills: what the late write changed lost to the adaptive backoff, which
+    reads the step's `changed_ids`."""
+    pool, state = live
+    from core import k2_executor
+
+    _, text, flags, _ = next(b for b in ORDER_BATCHES
+                             if b[3] == sales.WRITES and b[2] == sales.PLAIN and b[1] != "[]")
+    path = tmp_path / "payloads.json"
+    path.write_text(text, encoding="utf-8")
+    await _seed_orders(pool)
+    await _switch(pool, "python", ORDERS)
+    python = await _orders(path, flags)
+    assert python["changed_ids"], "a batch that writes"
+
+    await _seed_orders(pool)
+    await _switch(pool, "rust", ORDERS)
+    entry = await _left_with_a_stopped_worker(
+        pool, state, monkeypatch, lambda: _orders(path, flags))
+    state["worker"] = _start_worker()
+    await _wait_answered(pool, entry["id"])
+    monkeypatch.setattr(k2_executor, "WAIT_S", 30.0)
+    again = await _orders(path, flags)
+    assert sorted(again["changed_ids"]) == sorted(python["changed_ids"]), again
