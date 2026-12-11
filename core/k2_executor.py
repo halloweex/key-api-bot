@@ -40,6 +40,12 @@ writes its batch when the worker does not.
   lands over a newer one. A step asks `waiting` before it fetches, so a
   tick that would journal nothing asks KeyCRM nothing either; it asks
   Postgres only for a landing this process has met a batch of waiting for.
+- **A claim a stopped worker left is the next one's.** A batch claimed and
+  never answered — a deploy or a crash between the worker's claim and its
+  stamp — holds its landing only until the worker runs again: it claims
+  such a batch again, if it was claimed before it started, and writes it
+  (`k2_live` "A CLAIM ITS PREDECESSOR LEFT"). A stop finishes the batch in
+  flight first, so a deploy rarely leaves one.
 - **A late answer is collected.** The next call for the landing reads every
   answer stamped after Python stopped waiting (`LEFT`), says it, stamps the
   state row and hands the answers to its caller under `LATE`, so the step
@@ -182,7 +188,11 @@ _WAITING = (f"SELECT id, extract(epoch FROM now() - journalled_at)::float8 AS wa
             f"AND (answer ? '{WAITS}' OR journalled_at > now() - make_interval(secs => $2)) "
             "ORDER BY id LIMIT 1")
 # The batches left with the worker that it will not write now that the
-# switch is set back: unclaimed, or claimed and never answered.
+# switch is set back: unclaimed, or claimed over `CLAIM_WAIT_S` ago and never
+# answered. One UPDATE under the row's lock, as the worker's claim is: a row
+# the worker is claiming again (`k2_live::CLAIM_SQL`) is read again once it
+# commits, with a claim seconds old, and left; the worker then meets the
+# switch and refuses it `switch`.
 _STAND_ASIDE = (f"UPDATE {k2_journal.JOURNAL} SET replayed_at = now(), "
                 "answer = COALESCE(answer, '{}'::jsonb) || $2::jsonb "
                 f"WHERE live AND landing = $1 AND replayed_at IS NULL AND answer ? '{WAITS}' "

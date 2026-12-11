@@ -347,9 +347,13 @@ async def test_a_night_with_shadows_to_compare_and_none_compared_still_fails():
     with patch.dict("os.environ", {k2_journal.SHADOW_ENV: "k2"}), \
             patch.object(shadow, "_previous_run", new=AsyncMock(return_value=None)), \
             patch.object(shadow, "judge", new=AsyncMock(return_value=night)), \
-            patch("core.dq_journal.journal_run", new=journal):
+            patch("core.dq_journal.journal_run", new=journal), \
+            patch.object(shadow, "_connect", new=AsyncMock(return_value=AsyncMock())), \
+            patch.object(shadow, "trim", new=AsyncMock(return_value={})) as trim:
         await shadow.run_nightly(final=True)
     assert journal.await_args.kwargs["error_message"].startswith("compared nothing: ")
+    # Nothing compared: no batch trimmed, but the orphans and loose bodies go.
+    assert trim.await_args.args[1] is None
 
 
 @pytest.mark.asyncio
@@ -371,33 +375,48 @@ async def test_with_every_landing_switched_no_writer_is_held():
 
 
 @pytest.mark.asyncio
-async def test_pruning_spares_every_live_batch_not_yet_answered():
-    """Kills: `clear` deleting a batch left with the worker, which it writes
-    at any age (step 5b)."""
+async def test_pruning_spares_a_batch_left_with_the_worker_and_bounds_the_orphans():
+    """Kills: `clear` or `trim` deleting a batch left with the worker, which
+    it writes at any age (step 5b), and unmarked batches nobody answered
+    accumulating without a bound."""
+    from core import k2_executor
+
     sent = []
 
     async def fetchval(sql, *args):
-        sent.append(sql)
+        sent.append((sql, args))
         return 0
 
     conn = AsyncMock()
     conn.fetchval.side_effect = fetchval
     with patch.object(shadow, "_connect", new=AsyncMock(return_value=conn)):
         await shadow.clear()
-    deleted = next(sql for sql in sent if f"DELETE FROM {k2_journal.JOURNAL}" in sql)
-    assert ("WHERE NOT live OR (journalled_at < now() - interval '1 hour' "
-            "AND replayed_at IS NOT NULL)") in deleted
-    trimmed = []
+    deleted, args = next((sql, args) for sql, args in sent
+                         if f"DELETE FROM {k2_journal.JOURNAL}" in sql)
+    unmarked = f"NOT COALESCE(answer ? '{k2_executor.WAITS}', false)"
+    assert ("WHERE NOT live OR (journalled_at < now() - make_interval(secs => $1) "
+            f"AND (replayed_at IS NOT NULL OR {unmarked})) ") in deleted
+    assert args == (shadow.ORPHAN_AGE_S,)
 
-    async def trim_fetchval(sql, *args):
-        trimmed.append(sql)
-        return 0
-
-    conn.fetchval.side_effect = trim_fetchval
+    sent.clear()
     await shadow.trim(conn, None)
+    journal = [(sql, args) for sql, args in sent if f"DELETE FROM {k2_journal.JOURNAL}" in sql]
+    assert journal == [(shadow._DELETE_ORPHANS, (shadow.ORPHAN_AGE_S,))], (
+        "with no night compared, the orphans alone")
+    assert ("WHERE live AND replayed_at IS NULL AND " + unmarked) in shadow._DELETE_ORPHANS
+    sent.clear()
     await shadow.trim(conn, shadow.datetime.now(shadow.timezone.utc))
-    batches = [sql for sql in trimmed if f"DELETE FROM {k2_journal.JOURNAL}" in sql]
-    assert batches and all("WHERE replayed_at IS NOT NULL" in sql for sql in batches)
+    journal = [sql for sql, _ in sent if f"DELETE FROM {k2_journal.JOURNAL}" in sql]
+    assert len(journal) == 2 and "WHERE replayed_at IS NOT NULL" in journal[0]
+    assert any(f"DELETE FROM {k2_journal.PAYLOADS}" in sql for sql, _ in sent)
+
+
+def test_an_orphan_is_older_than_any_hand_over():
+    """An hour: past Python's longest wait on a batch and the worker's longest
+    answer to a claim."""
+    from core import k2_executor
+
+    assert shadow.ORPHAN_AGE_S >= 10 * (k2_executor.WAIT_S + k2_executor.CLAIM_WAIT_S)
 
 
 def test_the_live_conditions_are_the_executors():

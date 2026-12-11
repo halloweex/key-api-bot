@@ -56,8 +56,11 @@ or finds a difference, journals the night as layer `rust_k2_shadow`; the last
 journals what it has. Every finding is WARN, read in the 09:00 digest, never
 a page; the batches the worker refused are INFO beside them. After a
 journalled night the journal loses every batch the previous journalled night
-had already compared, and every payload no batch names — the bound
-`core/k2_journal.py` declares.
+had already compared — and, whatever the night compared, every live batch
+without `waits` nobody answered for `ORPHAN_AGE_S`, and every payload no
+batch names: the bound `core/k2_journal.py` declares. A live batch left with
+the worker (`waits`) and not yet answered is never deleted: the worker
+writes it at any age.
 """
 from __future__ import annotations
 
@@ -100,6 +103,15 @@ POLL_S = 2.0
 MAX_SAMPLES = 10
 
 BASELINE_NOTE = "baseline frozen from managers.is_retail"
+
+# A live batch without `waits` that nobody answered in an hour is no hand-over
+# any more: the worker claims one only while it is younger than
+# `k2_executor.WAIT_S` (30 s), and answers a claim within its retries
+# (`k2_live::RETRY_BUDGET`, 45 s) and its write's statement timeouts (120 s at
+# most); Python stops waiting on one after `WAIT_S + CLAIM_WAIT_S` (150 s).
+# One that old is a step 4 batch web gave up on, or one journalled before
+# step 5b and never claimed: pruned, so they do not accumulate.
+ORPHAN_AGE_S = 3600.0
 
 
 @dataclass(frozen=True)
@@ -660,31 +672,42 @@ async def seed(*, freeze_wait_s: float = FREEZE_WAIT_S) -> Dict[str, Any]:
 
 # ─── The bound ──────────────────────────────────────────────────────────────
 
+_DELETE_ORPHANS = (
+    f"WITH d AS (DELETE FROM {k2_journal.JOURNAL} WHERE live AND replayed_at IS NULL "
+    f"AND NOT COALESCE(answer ? '{k2_executor.WAITS}', false) "
+    "AND journalled_at < now() - make_interval(secs => $1) RETURNING 1) "
+    "SELECT count(*) FROM d")
+
+
 async def trim(conn, before: Optional[datetime]) -> Dict[str, int]:
-    """Batches the previous judged night compared, then bodies none names."""
+    """Batches the previous judged night compared (none when `before` is
+    None), the orphans (`ORPHAN_AGE_S`), then bodies none names."""
     batches = 0
     if before is not None:
         batches = int(await conn.fetchval(
             f"WITH d AS (DELETE FROM {k2_journal.JOURNAL} WHERE replayed_at IS NOT NULL "
             "AND replayed_at < $1 RETURNING 1) SELECT count(*) FROM d", before))
+    orphans = int(await conn.fetchval(_DELETE_ORPHANS, ORPHAN_AGE_S))
     bodies = int(await conn.fetchval(
         f"WITH d AS (DELETE FROM {k2_journal.PAYLOADS} WHERE sha256 NOT IN "
         f"(SELECT DISTINCT unnest(payloads) FROM {k2_journal.JOURNAL}) RETURNING 1) "
         "SELECT count(*) FROM d"))
-    return {"batches": batches, "payloads": bodies}
+    return {"batches": batches, "orphans": orphans, "payloads": bodies}
 
 
 async def clear() -> Dict[str, int]:
     """Everything journalled, when nothing replays it any more — but a live
-    batch of the last hour (`core.k2_executor`), which Python may still be
-    waiting on, any live batch not yet answered, which the worker still
-    writes (step 5b), and the bodies such a batch names."""
+    batch younger than `ORPHAN_AGE_S` (`core.k2_executor`), which Python may
+    still be waiting on, any live batch left with the worker (`waits`) not
+    yet answered, which it still writes (step 5b), and the bodies such a
+    batch names."""
     conn = await _connect()
     try:
         batches = int(await conn.fetchval(
             f"WITH d AS (DELETE FROM {k2_journal.JOURNAL} WHERE NOT live "
-            "OR (journalled_at < now() - interval '1 hour' AND replayed_at IS NOT NULL) "
-            "RETURNING 1) SELECT count(*) FROM d"))
+            "OR (journalled_at < now() - make_interval(secs => $1) "
+            f"AND (replayed_at IS NOT NULL OR NOT COALESCE(answer ? '{k2_executor.WAITS}', "
+            "false))) RETURNING 1) SELECT count(*) FROM d", ORPHAN_AGE_S))
         bodies = int(await conn.fetchval(
             f"WITH d AS (DELETE FROM {k2_journal.PAYLOADS} WHERE sha256 NOT IN "
             f"(SELECT DISTINCT unnest(payloads) FROM {k2_journal.JOURNAL}) RETURNING 1) "
@@ -740,13 +763,14 @@ async def run_nightly(*, now: Optional[datetime] = None, final: Optional[bool] =
             started_at=started, ended_at=ended, as_of=ended,
             window_start=ended.date(), window_end=ended.date(), layer=LAYER,
             issues=issues, discrepancies=[], error_message=error)
-        trimmed: Dict[str, int] = {}
-        if night.compared or not night.expected():
-            conn = await _connect()
-            try:
-                trimmed = await trim(conn, previous)
-            finally:
-                await conn.close()
+        # The batches only after a night that compared them; the orphans and
+        # the bodies nothing names after every journalled night.
+        conn = await _connect()
+        try:
+            trimmed = await trim(
+                conn, previous if night.compared or not night.expected() else None)
+        finally:
+            await conn.close()
         result = {"run_id": run_id, "compared": night.compared, "switched": night.switched,
                   "live": night.live,
                   "findings": [i.check_name for i in issues], "trimmed": trimmed,

@@ -448,14 +448,20 @@ def test_python_and_the_worker_agree_on_the_protocol():
 
 def test_python_waits_on_exactly_the_rows_the_worker_may_claim():
     """Kills: a step held by a row the worker will never claim (an old
-    unmarked one), or one that journals beside a row the worker still may."""
+    unmarked one), or one that journals beside a row the worker still may —
+    a claim left by a worker that stopped included, which the next one
+    claims again."""
     claim = _rust_sql("CLAIM_SQL")
     predicate = (f"answer ? '{k2_executor.WAITS}' OR journalled_at > now() - "
                  "make_interval(secs => {})")
-    assert predicate.format("$1") in claim
+    assert f"(claimed_at IS NULL AND ({predicate.format('$1')}))" in claim
+    assert f"OR (answer ? '{k2_executor.WAITS}' AND claimed_at < $2))" in claim
+    # Python's wait covers both: claimed or not, an unanswered row it may claim.
     assert predicate.format("$2") in k2_executor._WAITING
+    assert "claimed_at IS NULL" not in k2_executor._WAITING
     for both in ("live", "replayed_at IS NULL"):
         assert both in claim and both in k2_executor._WAITING
+    assert "FOR UPDATE SKIP LOCKED" in claim
 
 
 def test_the_workers_answer_keeps_the_marks_python_reads():

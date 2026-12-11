@@ -2731,6 +2731,12 @@ to a Rust worker on its own, and no job runs in two processes at once.
     the orders' `changed_ids` counted with its own batch (the adaptive
     backoff reads them); the search index and the buyers' selection read the
     tables themselves.
+  - A claim the worker left unanswered — a deploy or a crash between its
+    claim and its stamp — is the next worker's: a batch left with it,
+    unanswered and claimed before the worker started, is claimed again,
+    oldest first, and written (every К2 write takes a batch already written
+    as written). A stop (SIGTERM) claims nothing more and gives the batch in
+    flight 8 s to finish, under Docker's ten (`k2_live::STOP_GRACE`).
   - A refusal is nobody's write: `BatchRefused`, the step failing as a
     failed write fails it, the data fetched again by the next sync. Two are
     Python's on every landing (`k2_executor.PYTHON_WRITES`): `switch`, and
@@ -2745,7 +2751,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
     120 s ago and never answered, are stamped refused `switch` by Python:
     none is written later over Python's write, nor holds the step once the
     switch says rust again.
-  - Pruning never deletes a live batch not yet answered.
+  - Pruning never deletes a batch left with the worker (`waits`) not yet
+    answered. A live batch without `waits` nobody answered goes after an
+    hour (`rust_k2_shadow.ORPHAN_AGE_S`), past any hand-over: a step 4 batch
+    web gave up on, or one journalled before step 5b and never claimed.
 
   For `categories` and `expense-types`, Python writes the batch itself when
   the worker refuses it (`answer.reason`: `write`, `owner`, `payloads` —

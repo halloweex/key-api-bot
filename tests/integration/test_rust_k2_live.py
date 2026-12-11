@@ -1926,10 +1926,13 @@ async def test_a_batch_left_with_the_worker_holds_its_step_and_is_written_late_a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", [False, True], ids=["unclaimed", "claimed"])
 async def test_a_batch_left_with_the_worker_stands_aside_once_the_switch_is_set_back(
-        live, tmp_path, monkeypatch):
+        live, tmp_path, monkeypatch, claimed):
     """Kills: an old batch the worker writes over what Python wrote with the
-    switch at python, and a step it holds once the switch says rust again."""
+    switch at python — one the stopped worker had claimed included, which
+    the next worker would otherwise claim again — and a step it holds once
+    the switch says rust again."""
     pool, state = live
     from core import k2_executor
 
@@ -1939,15 +1942,22 @@ async def test_a_batch_left_with_the_worker_stands_aside_once_the_switch_is_set_
     await _switch(pool, "rust", MANAGERS.landing)
     old = await _left_with_a_stopped_worker(
         pool, state, monkeypatch, lambda: staff._python(path))
+    async with pool.acquire() as conn:
+        if claimed:
+            # Past Python's `CLAIM_WAIT_S`, by the worker that stopped.
+            await conn.execute("UPDATE meta.k2_journal SET claimed_at = now() "
+                               "- interval '3 minutes' WHERE id = $1", old["id"])
+        claimed_at = await conn.fetchval(
+            "SELECT claimed_at FROM meta.k2_journal WHERE id = $1", old["id"])
 
     await _switch(pool, "python", MANAGERS.landing)
     assert "written" in await staff._python(path)
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT replayed_at IS NOT NULL AS answered, claimed_at IS NULL AS unclaimed, "
-            "answer FROM meta.k2_journal WHERE id = $1", old["id"])
+            "SELECT replayed_at IS NOT NULL AS answered, claimed_at, answer "
+            "FROM meta.k2_journal WHERE id = $1", old["id"])
     answer = json.loads(row["answer"]) if isinstance(row["answer"], str) else row["answer"]
-    assert row["answered"] and row["unclaimed"], dict(row)
+    assert row["answered"] and row["claimed_at"] == claimed_at, dict(row)
     assert (answer[k2_executor.REASON], answer["by"]) == (k2_executor.SWITCH_SET_BACK,
                                                           "python"), answer
 
@@ -1957,7 +1967,106 @@ async def test_a_batch_left_with_the_worker_stands_aside_once_the_switch_is_set_
     assert "written" in await staff._python(path), "held by the batch stood aside"
     async with pool.acquire() as conn:
         assert await conn.fetchval(
-            "SELECT claimed_at IS NULL FROM meta.k2_journal WHERE id = $1", old["id"])
+            "SELECT claimed_at FROM meta.k2_journal WHERE id = $1", old["id"]) == claimed_at, (
+            "a batch stood aside claimed again")
+
+
+async def _wait_claimed(pool, budget_s: float = 30.0) -> Dict[str, Any]:
+    deadline = asyncio.get_running_loop().time() + budget_s
+    while asyncio.get_running_loop().time() < deadline:
+        entry = await _last_live(pool)
+        if entry is not None and entry["claimed"]:
+            return entry
+        await asyncio.sleep(0.1)
+    raise AssertionError("no live batch claimed")
+
+
+@pytest.mark.asyncio
+async def test_a_claim_a_stopped_worker_left_is_claimed_again_and_written_after_a_restart(
+        live, tmp_path, monkeypatch):
+    """A deploy that lands between the worker's claim and its stamp. Kills: a
+    claim left by a worker that is gone holding its landing until a person
+    acts, a worker that takes over a claim without `waits`, and the late
+    answer never collected."""
+    pool, state = live
+    from core import k2_executor
+
+    path = tmp_path / "payloads.json"
+    path.write_text(staff.BATCHES[0][1], encoding="utf-8")
+    await _seed(pool, case=MANAGERS)
+    await _switch(pool, "python", MANAGERS.landing)
+    await staff._python(path)
+    by_python = await MANAGERS.rows(pool)
+
+    await _seed(pool, case=MANAGERS)
+    await _switch(pool, "rust", MANAGERS.landing)
+    entry = await _left_with_a_stopped_worker(
+        pool, state, monkeypatch, lambda: staff._python(path))
+    # The worker that stopped had claimed it, and a batch without `waits` too.
+    digest = bytes(32)
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE meta.k2_journal SET claimed_at = now() "
+                           "- interval '5 seconds' WHERE id = $1", entry["id"])
+        await conn.execute("INSERT INTO meta.k2_payloads (sha256, body) VALUES ($1, $2) "
+                           "ON CONFLICT DO NOTHING", digest, '{"id": 1, "name": "Стара"}')
+        unmarked = await conn.fetchval(
+            "INSERT INTO meta.k2_journal (landing, payloads, live, journalled_at, claimed_at) "
+            "VALUES ($1, ARRAY[$2::bytea], TRUE, now() - interval '10 seconds', "
+            "now() - interval '5 seconds') RETURNING id", LANDING, digest)
+        before = await conn.fetchval(
+            "SELECT claimed_at FROM meta.k2_journal WHERE id = $1", entry["id"])
+    held = await staff._python(path)
+    assert str(held.get("error", "")).startswith("BatchWaits"), "a claimed batch holds its step"
+
+    state["worker"] = _start_worker()
+    await _wait_answered(pool, entry["id"])
+    await asyncio.sleep(2)
+    assert await MANAGERS.rows(pool) == by_python, "the batch claimed again is not Python's write"
+    async with pool.acquire() as conn:
+        again = await conn.fetchval(
+            "SELECT claimed_at FROM meta.k2_journal WHERE id = $1", entry["id"])
+        other = await conn.fetchrow(
+            "SELECT claimed_at < now() - interval '4 seconds' AS old, replayed_at "
+            "FROM meta.k2_journal WHERE id = $1", unmarked)
+        await conn.execute("DELETE FROM meta.k2_journal WHERE id = $1", unmarked)
+        await conn.execute("DELETE FROM meta.k2_payloads WHERE sha256 = $1", digest)
+    assert again > before, "answered without being claimed again"
+    assert other["old"] and other["replayed_at"] is None, "a claim without `waits` taken over"
+
+    monkeypatch.setattr(k2_executor, "WAIT_S", 30.0)
+    assert "written" in await staff._python(path)
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(
+            "SELECT count(*) FROM meta.k2_journal WHERE live AND answer ? 'left'") == 0, (
+            "the late answer was never collected")
+
+
+@pytest.mark.asyncio
+async def test_a_stop_finishes_the_batch_in_flight(live, tmp_path):
+    """SIGTERM while the worker writes a batch, held on a lock. Kills: a stop
+    that drops the batch in flight and leaves its claim for the next worker."""
+    pool, state = live
+    path = tmp_path / "payloads.json"
+    path.write_text(staff.BATCHES[0][1], encoding="utf-8")
+    await _seed(pool, case=MANAGERS)
+    await _switch(pool, "rust", MANAGERS.landing)
+    locker = await pool.acquire()
+    try:
+        held = locker.transaction()
+        await held.start()
+        await locker.execute(f"LOCK TABLE {staff.LIVE} IN ACCESS EXCLUSIVE MODE")
+        handed = asyncio.create_task(staff._python(path))
+        entry = await _wait_claimed(pool)
+        state["worker"].terminate()
+        await asyncio.sleep(1.0)
+        await held.rollback()
+    finally:
+        await pool.release(locker)
+    assert "written" in await handed, "the batch in flight was not finished"
+    err = _stop(state["worker"])
+    assert state["worker"].returncode == 0, err[-2000:]
+    answered = await _last_live(pool)
+    assert answered["id"] == entry["id"] and answered["answered"], answered
 
 
 @pytest.mark.asyncio
