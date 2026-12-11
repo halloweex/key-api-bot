@@ -31,6 +31,19 @@ UTC = timezone.utc
 NOW = datetime.now(UTC).replace(microsecond=0)
 
 
+@pytest.fixture(autouse=True)
+def _not_switched(monkeypatch):
+    """The orders' write is Python's, as with `executor:k2:orders` unset. The
+    hand-over reads that switch from Postgres and, for a landing the worker
+    writes alone (К2 step 5b), raises when it cannot: unpatched, the suite
+    would need a Postgres, and in CI would open the process's pool on one
+    test's event loop for the next to inherit. The hand-over's own tests are
+    `test_k2_executor.py` and the live harness."""
+    from core import k2_executor
+
+    monkeypatch.setattr(k2_executor, "hand_over", AsyncMock(return_value=None))
+
+
 def _payload(oid: int, **over) -> dict:
     stamp = (NOW - timedelta(minutes=5)).isoformat()
     p = {

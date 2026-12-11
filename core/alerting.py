@@ -169,6 +169,11 @@ REGISTRY: Dict[str, ConditionSpec] = {
     # failed with the last success over six hours old, or no success for a
     # day. Warn.
     "bank_statement_sync_failing": _c("a bank statement import run succeeds"),
+    "finance_journal_sync_failing": _c("a finance journal import run succeeds"),
+    # The stock movements import (revision 0048), nightly as the journal's:
+    # two nights failed with the last success over 30 hours old, or none for
+    # 50 hours. Warn.
+    "goods_movements_sync_failing": _c("a goods movements import run succeeds"),
     # The buyers step stopped succeeding: no success for 90 min, or three
     # failures in a row that are neither KeyCRM nor data errors (chain 4 PR-1).
     "buyer_sync_stalled": _c("a buyers step that completes"),

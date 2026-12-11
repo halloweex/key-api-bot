@@ -3,30 +3,68 @@
 //! `rust` journals its batch `live` and waits for the answer this module
 //! stamps on the row (`core.k2_executor`).
 //!
-//! Every [`POLL`] the worker claims the oldest live row that is unanswered,
-//! unclaimed and younger than [`FRESH_S`] — one conditional UPDATE of
-//! `claimed_at`, the same row Python's take-back updates, so exactly one of
-//! the two wins — writes the batch live and stamps the answer on the row. The
-//! batch's own transactions are the landing's, as Python's writer has them.
-//! The loop opens no connection of its own: it takes the worker's pool, the
-//! one the hourly copy and the shadow's replay take (see [`serve`]).
+//! Every [`POLL`] the worker claims the oldest live row that is unanswered
+//! and unclaimed — one conditional UPDATE of `claimed_at`, the same row
+//! Python's take-back updates, so exactly one of the two wins — writes the
+//! batch live and stamps the answer on the row, merged into what the row
+//! already carries. The batch's own transactions are the landing's, as
+//! Python's writer has them. The loop opens no connection of its own: it
+//! takes the worker's pool, the one the hourly copy and the shadow's replay
+//! take (see [`serve`]).
 //!
-//! A row past [`FRESH_S`] is Python's again: Python takes it back at its
-//! `WAIT_S`, equal to [`FRESH_S`], and writes it itself, so a late worker never
-//! writes an old batch over a newer one. A claimed row is the worker's: Python
-//! waits for its answer, and raises if none comes. If the worker stops after
-//! its write and before its stamp, the tick fails and the next one hands the
-//! batch over again, which every К2 write takes as a batch already written.
+//! WHICH ROWS (К2 step 5b)
+//!
+//! A row Python left with the worker carries [`WAITS`] in its `answer`, and is
+//! claimed at any age: no Python reserve writes it, and Python journals no
+//! other batch of its landing while it waits, so writing it late writes
+//! nothing over a newer one. Python marks it `left` when it stops waiting;
+//! the stamp keeps both marks, which is how Python finds the answer later. A
+//! row without [`WAITS`] — a landing Python still takes back, or one
+//! journalled before step 5b — is claimed only while it is younger than
+//! [`FRESH_S`]: past that, Python takes it back at its `WAIT_S`, equal to
+//! [`FRESH_S`], and writes it itself, so a late worker never writes it. A
+//! claimed row is the worker's: Python waits for its answer.
+//!
+//! A CLAIM ITS PREDECESSOR LEFT (К2 step 5b)
+//!
+//! One worker runs. A row carrying [`WAITS`] that is still unanswered and was
+//! claimed before this process's loop first reached the database — `started`,
+//! the server's `now()`, read before its first claim — was claimed by a
+//! worker that is gone: a deploy or a crash between its claim and its stamp.
+//! It is claimed again, oldest first in the same one statement
+//! ([`CLAIM_SQL`]), and written: every К2 write takes a batch already written
+//! as written. Python journals no second batch of a landing while one waits,
+//! so the order of each landing's batches holds. A claim of this process's
+//! own is never taken again. Nor is a row without [`WAITS`]: Python takes
+//! such a batch back or fails its step, and writes the next.
+//!
+//! It cannot race Python standing a batch aside when the switch is set back
+//! to python (`core.k2_executor._STAND_ASIDE`, a claim over `CLAIM_WAIT_S`
+//! old, or none): both are one UPDATE of the row, under its row lock. The
+//! claim's `FOR UPDATE SKIP LOCKED` passes over a row Python is stamping,
+//! which is then answered; Python's statement, waiting on a row being
+//! claimed, reads it again and finds a claim seconds old, which it leaves.
+//! A batch claimed again then meets the switch as every claim does: set
+//! back, it is refused `switch` and Python writes.
+//!
+//! A STOP (К2 step 5b)
+//!
+//! On SIGTERM or ctrl-c the loop claims no more batches and finishes the one
+//! in flight; the process waits [`STOP_GRACE`] for it, under the ten seconds
+//! Docker gives a container's stop before SIGKILL (docker-compose.yml sets no
+//! other). A batch that outlives it keeps its claim, and the next worker
+//! claims it again.
 //!
 //! The worker writes only what it can write as Python would, and says
 //! [`REFUSED`] — before writing anything, or after rolling back what it began
 //! — with a [`Reason`] otherwise: the switch does not say `rust`, a payload
 //! is missing, the batch names no landing this build writes live, the chain's
-//! owner rows do not stand, or the write failed for good.
-//! Python writes those batches itself. A write of several transactions —
-//! chain 4's portions — may have committed some before it refuses, as
-//! Python's own would have; Python's write of the batch writes them again,
-//! the same rows.
+//! owner rows do not stand, or the write failed for good. Since step 5b
+//! Python writes such a batch only for a landing it still takes back, or
+//! when the switch was set back; any other refusal is written by nobody and
+//! fetched again by the landing's next sync. A write of several
+//! transactions — chain 4's portions — may have committed some before it
+//! refuses, as Python's own would have.
 //!
 //! WHAT IS NEVER A REFUSAL (К2 step 5a)
 //!
@@ -48,8 +86,12 @@
 //!   retry after a portion committed writes the same rows. Only a failure
 //!   that does not pass, or one that outlasts the budget, is a refusal.
 
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use ks_core::pg::{PgError, within};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
@@ -74,6 +116,9 @@ pub const CLAIM_WAIT_S: f64 = 120.0;
 /// that passes: well inside [`CLAIM_WAIT_S`], so the last attempt has the
 /// rest of Python's wait to finish in.
 pub const RETRY_BUDGET: Duration = Duration::from_secs(45);
+/// How long a stop waits for the batch in flight: under the ten seconds
+/// Docker gives a container's stop before SIGKILL.
+pub const STOP_GRACE: Duration = Duration::from_secs(8);
 /// The wait before each retry, the last one repeated.
 pub const BACKOFF: [Duration; 6] = [
     Duration::from_millis(250),
@@ -97,11 +142,25 @@ pub const TRANSIENT_SQLSTATES: [&str; 8] = [
     "40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03", "53300",
 ];
 
-const CLAIM_SQL: &str = "UPDATE meta.k2_journal SET claimed_at = now() WHERE id = ( \
-     SELECT id FROM meta.k2_journal WHERE live AND replayed_at IS NULL \
-       AND claimed_at IS NULL AND journalled_at > now() - make_interval(secs => $1) \
+/// Python's `core.k2_executor.WAITS`: the key of a row's `answer` that says
+/// Python left the batch with the worker, which claims it at any age.
+pub const WAITS: &str = "waits";
+
+/// The oldest live row the worker may claim, claimed: unanswered, and either
+/// unclaimed — left with the worker, or younger than [`FRESH_S`] — or left
+/// with it and claimed before `$2`, this loop's start, by a worker that is
+/// gone. `was` is the claim it took over, if any.
+const CLAIM_SQL: &str = "WITH c AS MATERIALIZED (SELECT id, claimed_at FROM meta.k2_journal \
+     WHERE live AND replayed_at IS NULL \
+       AND ((claimed_at IS NULL \
+             AND (answer ? 'waits' OR journalled_at > now() - make_interval(secs => $1))) \
+            OR (answer ? 'waits' AND claimed_at < $2)) \
      ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) \
-     RETURNING id, landing, force_update, skip_products";
+     UPDATE meta.k2_journal j SET claimed_at = now() FROM c WHERE j.id = c.id \
+     RETURNING j.id, j.landing, j.force_update, j.skip_products, c.claimed_at AS was";
+
+/// The server's clock, which `claimed_at` is stamped by.
+const NOW_SQL: &str = "SELECT now()";
 
 const REVISION_SQL: &str = "SELECT version_num FROM meta.alembic_version LIMIT 1";
 
@@ -120,8 +179,10 @@ const BODIES_SQL: &str = "SELECT cardinality(j.payloads)::bigint AS listed, \
 
 const SWITCH_SQL: &str = "SELECT value FROM meta.chain_watermarks WHERE key = $1";
 
-const STAMP_SQL: &str = "UPDATE meta.k2_journal SET replayed_at = now(), answer = $2::jsonb \
-     WHERE id = $1";
+/// The answer merged into the row's marks ([`WAITS`] and Python's `left`),
+/// which the answer's own keys never name.
+const STAMP_SQL: &str = "UPDATE meta.k2_journal SET replayed_at = now(), \
+     answer = COALESCE(answer, '{}'::jsonb) || $2::jsonb WHERE id = $1";
 
 /// The switch's row for a landing, as Python names it.
 pub fn switch_key(command: &str) -> String {
@@ -381,9 +442,11 @@ where
 pub async fn take_one(
     pool: &PgPool,
     timeout: Duration,
+    started: DateTime<Utc>,
 ) -> Result<Option<(i64, Value)>, sqlx::Error> {
     let Some(row) = sqlx::query(CLAIM_SQL)
         .bind(FRESH_S)
+        .bind(started)
         .fetch_optional(pool)
         .await?
     else {
@@ -391,6 +454,13 @@ pub async fn take_one(
     };
     let claimed = Instant::now();
     let id: i64 = row.try_get("id")?;
+    let was: Option<DateTime<Utc>> = row.try_get("was")?;
+    if let Some(was) = was {
+        tracing::warn!(
+            "К2 live: batch {id}, claimed at {was} by a worker that stopped before \
+             answering, is claimed again"
+        );
+    }
     let command: String = row.try_get("landing")?;
     let force_update: bool = row.try_get("force_update")?;
     let skip_products: bool = row.try_get("skip_products")?;
@@ -509,14 +579,20 @@ async fn answer(
 
 /// Every live batch that waits, oldest first; none while the database is at
 /// another revision, which is said once every [`REVISION_WARN_EVERY`].
-async fn drain(pool: &PgPool, timeout: Duration, warned: &mut Option<Instant>) {
+async fn drain(
+    pool: &PgPool,
+    timeout: Duration,
+    warned: &mut Option<Instant>,
+    started: &mut Option<DateTime<Utc>>,
+    stop: &AtomicBool,
+) {
     match revision_differs(pool).await {
         Ok(None) => *warned = None,
         Ok(Some(why)) => {
             if warned.is_none_or(|at| at.elapsed() >= REVISION_WARN_EVERY) {
                 tracing::warn!(
-                    "К2 live: no batch is claimed while {why}; Python takes each back after \
-                     {FRESH_S} s"
+                    "К2 live: no batch is claimed while {why}; a batch left with the worker \
+                     waits, and Python takes back the rest after {FRESH_S} s"
                 );
                 *warned = Some(Instant::now());
             }
@@ -527,10 +603,29 @@ async fn drain(pool: &PgPool, timeout: Duration, warned: &mut Option<Instant>) {
             return;
         }
     }
+    // Read once, before this process's first claim: every claim before it is
+    // a predecessor's.
+    let started = match started {
+        Some(at) => *at,
+        None => match sqlx::query_scalar::<_, DateTime<Utc>>(NOW_SQL)
+            .fetch_one(pool)
+            .await
+        {
+            Ok(at) => *started.insert(at),
+            Err(e) => {
+                tracing::error!("К2 live: the server's clock could not be read: {e}");
+                return;
+            }
+        },
+    };
     loop {
-        match take_one(pool, timeout).await {
+        // Between batches, never inside one.
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        match take_one(pool, timeout, started).await {
             Ok(Some((id, answer))) if answer.get(REFUSED).is_some() => {
-                tracing::warn!("К2 live: batch {id} refused, Python writes it: {answer}")
+                tracing::warn!("К2 live: batch {id} refused: {answer}")
             }
             Ok(Some((id, answer))) => tracing::info!("К2 live: batch {id}: {answer}"),
             Ok(None) => return,
@@ -554,13 +649,46 @@ async fn drain(pool: &PgPool, timeout: Duration, warned: &mut Option<Instant>) {
 /// other, and a run that needs both waits only for the batch's statement.
 /// With a pool of its own beside them (#444) the login was one short, and
 /// the shadow's replay could not connect.
-pub async fn serve(pool: PgPool, timeout: Duration) {
+///
+/// It returns once `stop` is set, after the batch in flight ([`stop_on`]).
+pub async fn serve(pool: PgPool, timeout: Duration, stop: Arc<AtomicBool>) {
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut warned = None;
+    let mut started = None;
     loop {
         poll.tick().await;
-        drain(&pool, timeout, &mut warned).await;
+        if stop.load(Ordering::SeqCst) {
+            tracing::info!("К2 live: stopped, no batch in flight");
+            return;
+        }
+        drain(&pool, timeout, &mut warned, &mut started, &stop).await;
+    }
+}
+
+/// A stop set when `signal` fires: [`serve`] claims nothing after it and
+/// finishes the batch in flight.
+pub fn stop_on<S>(signal: S) -> Arc<AtomicBool>
+where
+    S: Future<Output = ()> + Send + 'static,
+{
+    let stop = Arc::new(AtomicBool::new(false));
+    let set = stop.clone();
+    tokio::spawn(async move {
+        signal.await;
+        set.store(true, Ordering::SeqCst);
+    });
+    stop
+}
+
+/// The loop, stopped, given [`STOP_GRACE`] to finish the batch in flight.
+pub async fn stopped(live: tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(STOP_GRACE, live).await.is_err() {
+        tracing::warn!(
+            "К2 live: the batch in flight outlived the stop's {} s; it keeps its claim, and \
+             the next worker claims it again",
+            STOP_GRACE.as_secs()
+        );
     }
 }
 
@@ -583,12 +711,27 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fresh_unanswered_unclaimed_live_row_is_claimed_and_in_order() {
-        assert!(CLAIM_SQL.starts_with("UPDATE meta.k2_journal SET claimed_at = now()"));
+    fn an_unanswered_live_row_is_claimed_in_order_fresh_left_or_left_by_a_predecessor() {
+        assert!(CLAIM_SQL.contains("UPDATE meta.k2_journal j SET claimed_at = now() FROM c"));
         assert!(CLAIM_SQL.contains("WHERE live AND replayed_at IS NULL"));
-        assert!(CLAIM_SQL.contains("AND claimed_at IS NULL"));
-        assert!(CLAIM_SQL.contains("journalled_at > now() - make_interval(secs => $1)"));
+        assert!(CLAIM_SQL.contains(&format!(
+            "((claimed_at IS NULL AND (answer ? '{WAITS}' OR journalled_at > now() - \
+             make_interval(secs => $1))) OR (answer ? '{WAITS}' AND claimed_at < $2))"
+        )));
         assert!(CLAIM_SQL.contains("ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"));
+        assert!(CLAIM_SQL.ends_with("c.claimed_at AS was"));
+    }
+
+    #[test]
+    fn a_stop_waits_under_dockers_ten_seconds() {
+        assert!(STOP_GRACE < Duration::from_secs(10));
+        assert!(STOP_GRACE > POLL);
+    }
+
+    #[test]
+    fn the_answer_keeps_the_rows_marks() {
+        assert!(STAMP_SQL.contains("answer = COALESCE(answer, '{}'::jsonb) || $2::jsonb"));
+        assert!(STAMP_SQL.ends_with("WHERE id = $1"));
     }
 
     #[test]

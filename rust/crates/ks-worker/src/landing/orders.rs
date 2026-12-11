@@ -66,7 +66,9 @@
 //! WHAT IS NOT PORTED
 //!
 //! Each refuses the batch loudly, with nothing written and a failure
-//! counted on [`SHADOW_STATE`]: never a different row.
+//! counted on [`SHADOW_STATE`]: never a different row. The live write
+//! ([`live`], [`Gaps::Order`]) refuses only the order holding one of the
+//! values below, and writes the rest.
 //!
 //! - A timestamp with no offset when the worker's zone is one this build
 //!   cannot name ([`NAIVE_UNKNOWN_ZONE`]).
@@ -367,17 +369,72 @@ impl Field {
     }
 }
 
+/// A value's type as Python names it, `type(value).__name__`, for what
+/// `json.loads` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PyType {
+    Bool,
+    Int,
+    Float,
+    Str,
+    List,
+    Dict,
+}
+
+impl PyType {
+    /// The type Python holds a value serde_json read as: an integer serde_json
+    /// kept is an int, any other number a float.
+    pub fn of(value: &Value) -> Option<PyType> {
+        Some(match value {
+            Value::Null => return None,
+            Value::Bool(_) => PyType::Bool,
+            Value::Number(number) if number.is_i64() || number.is_u64() => PyType::Int,
+            Value::Number(_) => PyType::Float,
+            Value::String(_) => PyType::Str,
+            Value::Array(_) => PyType::List,
+            Value::Object(_) => PyType::Dict,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PyType::Bool => "bool",
+            PyType::Int => "int",
+            PyType::Float => "float",
+            PyType::Str => "str",
+            PyType::List => "list",
+            PyType::Dict => "dict",
+        }
+    }
+}
+
+/// A float a refusal names, by its bits: `repr()` writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloatBits(u64);
+
+impl FloatBits {
+    pub fn of(value: f64) -> FloatBits {
+        FloatBits(value.to_bits())
+    }
+
+    pub fn repr(self) -> String {
+        crate::py::float_repr(f64::from_bits(self.0))
+    }
+}
+
 /// Why it is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     Null,
-    /// Not an integer: a float, a boolean or text included.
-    NotInteger,
+    /// Not an integer: a float, a boolean or text included, by its type.
+    NotInteger(PyType),
     OutOfRange,
-    NotText,
+    /// Not text, by its type.
+    NotText(PyType),
     Nul,
-    NotFinite,
-    TooLarge,
+    /// The float `pg_numeric.refusal` names, where it names one.
+    NotFinite(Option<FloatBits>),
+    TooLarge(Option<FloatBits>),
     /// Not a number: a boolean, a list, an object, or text that spells none.
     NotANumber,
 }
@@ -390,22 +447,34 @@ pub enum Judged {
 }
 
 impl Judged {
-    fn text(self) -> String {
-        match self {
-            Judged::Refused(field, reason) => {
-                let reason = match reason {
-                    Reason::Null => "is NULL",
-                    Reason::NotInteger => "is not an integer",
-                    Reason::OutOfRange => "is outside its integer range",
-                    Reason::NotText => "is not text",
-                    Reason::Nul => "carries a NUL byte",
-                    Reason::NotFinite => "is not a finite number",
-                    Reason::TooLarge => "does not fit NUMERIC(12,2)",
-                    Reason::NotANumber => "is not a number",
-                };
-                format!("{} {reason}", field.name())
+    /// Python's words for it: `_row_refusal`'s, and `pg_numeric.refusal`'s
+    /// for a float. A header's or a line's are word for word Python's
+    /// (`contract/orders.json`); an expense's, which only the log says, name
+    /// no value.
+    pub fn text(self) -> String {
+        let (field, reason) = match self {
+            Judged::Refused(field, reason) => (field.name(), reason),
+            Judged::Gap(why) => return why.to_owned(),
+        };
+        let (precision, scale) = MONEY;
+        let fit = format!("does not fit NUMERIC({precision},{scale})");
+        match reason {
+            Reason::Null => format!("{field} is NULL"),
+            Reason::NotInteger(of) => format!("{field} is a {}, not an integer", of.name()),
+            Reason::OutOfRange => format!("{field} is outside its integer range"),
+            Reason::NotText(of) => format!("{field} is a {}, not text", of.name()),
+            Reason::Nul => format!("{field} carries a NUL byte"),
+            Reason::NotFinite(Some(value)) => {
+                format!("{field}={} is not a finite number", value.repr())
             }
-            Judged::Gap(why) => why.to_owned(),
+            Reason::NotFinite(None) => format!("{field} is not a finite number"),
+            Reason::TooLarge(Some(value)) => format!(
+                "{field}={} {fit}: it must round to under 10^{}",
+                value.repr(),
+                precision - scale
+            ),
+            Reason::TooLarge(None) => format!("{field} {fit}"),
+            Reason::NotANumber => format!("{field} is not a number"),
         }
     }
 }
@@ -752,6 +821,13 @@ pub fn expenses_raise(payload: &Value) -> bool {
     }
 }
 
+/// Where a whole number serde_json reads as a float is one: inside
+/// `(-2^63, 2^64)` it keeps an integer as one, and an integer just under
+/// `-2^63` reads as `-2^63`.
+fn kept_as_integer(n: f64) -> bool {
+    n > -9_223_372_036_854_775_808.0 && n < 18_446_744_073_709_551_616.0
+}
+
 /// `_int_refusal` for a value as Python holds it: none, or an int inside
 /// int4.
 fn int4(value: &Value, field: Field) -> Result<Option<i32>, Judged> {
@@ -763,13 +839,24 @@ fn int4(value: &Value, field: Field) -> Result<Option<i32>, Judged> {
                 .map(Some)
                 .map_err(|_| refuse(Reason::OutOfRange)),
             (None, Some(_)) => Err(refuse(Reason::OutOfRange)),
+            // A whole number past what serde_json keeps as an integer is an
+            // int Python's `json.dumps` wrote, which serde_json reads as a
+            // float; or a float of that size, which it cannot tell from one.
+            // Worded as the int, which it is out of either way.
+            (None, None)
+                if number
+                    .as_f64()
+                    .is_some_and(|n| n.fract() == 0.0 && !kept_as_integer(n)) =>
+            {
+                Err(refuse(Reason::OutOfRange))
+            }
             // A float, `-0.0` included: `k2_journal.encode` writes Python's
             // `-0` as `0`, and the text is read as Python reads it.
-            (None, None) => Err(refuse(Reason::NotInteger)),
+            (None, None) => Err(refuse(Reason::NotInteger(PyType::Float))),
         },
-        Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-            Err(refuse(Reason::NotInteger))
-        }
+        other => Err(refuse(Reason::NotInteger(
+            PyType::of(other).unwrap_or(PyType::Dict),
+        ))),
     }
 }
 
@@ -786,25 +873,29 @@ fn text(value: &Value, field: Field) -> Result<Option<String>, Judged> {
         Value::Null => Ok(None),
         Value::String(text) if text.contains('\0') => Err(Judged::Refused(field, Reason::Nul)),
         Value::String(text) => Ok(Some(text.clone())),
-        _ => Err(Judged::Refused(field, Reason::NotText)),
+        other => Err(Judged::Refused(
+            field,
+            Reason::NotText(PyType::of(other).unwrap_or(PyType::Dict)),
+        )),
     }
 }
 
 /// `_money_refusal` for a float, and the number sent: the float's shortest
 /// text, rounded to the cent.
 fn money(value: f64, field: Field) -> Result<Decimal, Judged> {
+    let named = Some(FloatBits::of(value));
     if !value.is_finite() {
-        return Err(Judged::Refused(field, Reason::NotFinite));
+        return Err(Judged::Refused(field, Reason::NotFinite(named)));
     }
     let (precision, scale) = MONEY;
     let number = Dec::of_float(value);
     if !number.fits(precision, scale) {
-        return Err(Judged::Refused(field, Reason::TooLarge));
+        return Err(Judged::Refused(field, Reason::TooLarge(named)));
     }
     number
         .quantize(scale)
         .to_decimal()
-        .ok_or(Judged::Refused(field, Reason::TooLarge))
+        .ok_or(Judged::Refused(field, Reason::TooLarge(named)))
 }
 
 fn sent<const N: usize>(discounts: &[Option<Dec>; N]) -> [Option<Decimal>; N] {
@@ -881,7 +972,12 @@ pub fn judge_line(line: &Line) -> Result<LineRow, Judged> {
         LineId::Int(id) => {
             i64::try_from(id).map_err(|_| Judged::Refused(Field::Id, Reason::OutOfRange))?
         }
-        LineId::Float(_) => return Err(Judged::Refused(Field::Id, Reason::NotInteger)),
+        LineId::Float(_) => {
+            return Err(Judged::Refused(
+                Field::Id,
+                Reason::NotInteger(PyType::Float),
+            ));
+        }
     };
     let order_id = int4(&line.order_id, Field::OrderId)?
         .ok_or(Judged::Refused(Field::OrderId, Reason::Null))?;
@@ -906,8 +1002,8 @@ pub fn judge_line(line: &Line) -> Result<LineRow, Judged> {
 pub struct Plan {
     /// The orders to decide on, each with its lines, where Python keeps them.
     pub orders: Vec<(OrderRow, Vec<LineRow>)>,
-    /// Every refused id, and why.
-    pub refusals: BTreeMap<Int, String>,
+    /// Every refused id, and why, in the order Python's dict holds them.
+    pub refusals: Refusals,
     /// The ids the parse refused.
     pub unparsed: BTreeSet<Int>,
     /// Payloads refused with no id an integer can be made of.
@@ -922,6 +1018,73 @@ pub struct Plan {
     /// or not, within int4, where every stored id lies.
     pub all_listed: BTreeSet<i32>,
 }
+
+/// Python's `refusals` dict: every refused id and why, in the order the dict
+/// holds them, an id where it was first refused with the words it was last
+/// refused in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Refusals {
+    words: BTreeMap<Int, String>,
+    order: Vec<Int>,
+}
+
+impl Refusals {
+    /// `refusals[key] = why`.
+    pub fn insert(&mut self, key: Int, why: String) {
+        if self.words.insert(key.clone(), why).is_none() {
+            self.order.push(key);
+        }
+    }
+
+    /// A refusal of this port's own, which never takes the place of words
+    /// Python has for the id.
+    fn insert_new(&mut self, key: Int, why: String) {
+        if !self.words.contains_key(&key) {
+            self.insert(key, why);
+        }
+    }
+
+    pub fn contains_key(&self, key: &Int) -> bool {
+        self.words.contains_key(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    /// The ids, in the dict's order.
+    pub fn keys(&self) -> impl Iterator<Item = &Int> {
+        self.order.iter()
+    }
+
+    /// `refusals.items()`: each id and its words, in the dict's order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Int, &str)> {
+        self.order
+            .iter()
+            .map(|key| (key, self.words.get(key).map_or("", String::as_str)))
+    }
+}
+
+/// What a value this port does not read costs ([`Gaps`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gaps {
+    /// The batch, refused whole: the shadow's rule.
+    Batch,
+    /// The order holding it, refused alone and counted unparseable: the
+    /// live write's, since К2 step 5 (`live`).
+    Order,
+}
+
+/// How an order the parse refuses, its expense list or a value this port
+/// does not read is worded where Python's words are CPython's exception
+/// text: words of the worker's own, behind Python's class of refusal.
+pub const UNPARSEABLE: &str = "unparseable";
+pub const UNPARSEABLE_EXPENSES: &str = "unparseable expenses: not a list of objects";
+pub const UNREAD: &str = "unparseable by this port";
 
 fn gap_at(index: usize, why: &'static str) -> Gap {
     Gap { index, why }
@@ -938,37 +1101,58 @@ fn key_of(value: &Value, index: usize) -> Result<Option<Int>, Gap> {
 /// The batch as Python handles it, up to its transaction. `Err` refuses
 /// the batch.
 pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Refused> {
-    plan_into(payloads, mode, "the shadow")
+    plan_into(payloads, mode, "the shadow", Gaps::Batch)
 }
 
 /// [`plan`], what it refuses or skips said as not written `into` the
-/// shadow, or into Postgres for the live write ([`live`]).
-pub fn plan_into(payloads: &[Value], mode: Mode, into: &str) -> Result<Plan, Refused> {
+/// shadow, or into Postgres for the live write ([`live`]); a value this
+/// port does not read costing what `gaps` says.
+pub fn plan_into(payloads: &[Value], mode: Mode, into: &str, gaps: Gaps) -> Result<Plan, Refused> {
     let mut plan = Plan::default();
     // `landed_orders`: every payload on its own.
     let mut landed: Vec<(usize, Header)> = Vec::new();
     let mut lines: Vec<Line> = Vec::new();
     for (index, payload) in payloads.iter().enumerate() {
-        match parse(payload, !mode.skip_products).map_err(|why| gap_at(index, why))? {
+        let id = match payload {
+            Value::Object(fields) => got(fields, "id", Value::Null),
+            _ => Value::Null,
+        };
+        let parsed = match parse(payload, !mode.skip_products) {
+            Ok(parsed) => parsed,
+            Err(why) if gaps == Gaps::Order => {
+                // Python writes this order; the worker cannot write it as
+                // Python would, and writes the rest. Refused as the parse
+                // refuses, its expenses and its listing with it.
+                match key_of(&id, index)? {
+                    Some(key) => {
+                        tracing::error!(
+                            "orders: order {} not written to {into}: {UNREAD}: {why}",
+                            key.text()
+                        );
+                        plan.refusals
+                            .insert_new(key.clone(), format!("{UNREAD}: {why}"));
+                        plan.unparsed.insert(key);
+                    }
+                    None => plan.unidentified += 1,
+                }
+                continue;
+            }
+            Err(why) => return Err(gap_at(index, why).into()),
+        };
+        match parsed {
             Parse::Landed(header, mine) => {
                 landed.push((index, *header));
                 lines.extend(mine);
             }
             Parse::Dropped => {}
-            Parse::Unparseable(field) => {
-                let id = match payload {
-                    Value::Object(fields) => got(fields, "id", Value::Null),
-                    _ => Value::Null,
-                };
-                match key_of(&id, index)? {
-                    Some(key) => {
-                        plan.refusals
-                            .insert(key.clone(), format!("unparseable: {field}"));
-                        plan.unparsed.insert(key);
-                    }
-                    None => plan.unidentified += 1,
+            Parse::Unparseable(field) => match key_of(&id, index)? {
+                Some(key) => {
+                    plan.refusals
+                        .insert(key.clone(), format!("{UNPARSEABLE}: {field}"));
+                    plan.unparsed.insert(key);
                 }
-            }
+                None => plan.unidentified += 1,
+            },
         }
     }
     // One header per id, the last copy, where the first stood.
@@ -1020,7 +1204,7 @@ pub fn plan_into(payloads: &[Value], mode: Mode, into: &str) -> Result<Plan, Ref
             match key {
                 Some(key) => {
                     plan.refusals
-                        .insert(key.clone(), "unparseable: expenses".to_owned());
+                        .insert(key.clone(), UNPARSEABLE_EXPENSES.to_owned());
                     plan.unparsed.insert(key.clone());
                     latest.remove(&key);
                 }
@@ -1622,10 +1806,21 @@ async fn write_group(
     })
 }
 
-/// A Python int for the answer: a number when it fits, else its text.
-fn int_json(key: &Int) -> Value {
-    key.as_i64()
-        .map_or_else(|| Value::String(key.text().to_owned()), Value::from)
+/// A Python int for an answer, a JSON number: exactly while it fits 64 bits,
+/// else as the float it was read from (serde_json reads such an int as one),
+/// which `int()` reads back.
+pub(crate) fn int_json(key: &Int) -> Value {
+    if let Some(n) = key.as_i64() {
+        return Value::from(n);
+    }
+    if let Ok(n) = key.text().parse::<u64>() {
+        return Value::from(n);
+    }
+    key.text()
+        .parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+        .map_or_else(|| Value::String(key.text().to_owned()), Value::Number)
 }
 
 /// The whole batch: the plan, then one transaction, or, after a value
@@ -1819,19 +2014,41 @@ mod tests {
         );
         assert_eq!(
             refused(base(json!({ "id": 1.0 }))),
-            Judged::Refused(Field::Id, Reason::NotInteger)
+            Judged::Refused(Field::Id, Reason::NotInteger(PyType::Float))
         );
         assert_eq!(
             refused(base(json!({ "buyer": { "id": true } }))),
-            Judged::Refused(Field::BuyerId, Reason::NotInteger)
+            Judged::Refused(Field::BuyerId, Reason::NotInteger(PyType::Bool))
+        );
+        // Python's words, `repr()` of the float named.
+        let words = |extra: Value| refused(base(extra)).text();
+        assert_eq!(
+            words(json!({ "grand_total": 1e10 })),
+            "grand_total=10000000000.0 does not fit NUMERIC(12,2): it must round to under 10^10"
         );
         assert_eq!(
-            refused(base(json!({ "grand_total": 1e10 }))),
-            Judged::Refused(Field::GrandTotal, Reason::TooLarge)
+            words(json!({ "grand_total": "nan" })),
+            "grand_total=nan is not a finite number"
         );
         assert_eq!(
-            refused(base(json!({ "grand_total": "nan" }))),
-            Judged::Refused(Field::GrandTotal, Reason::NotFinite)
+            words(json!({ "grand_total": "-Infinity" })),
+            "grand_total=-inf is not a finite number"
+        );
+        assert_eq!(
+            words(json!({ "source_id": "4" })),
+            "source_id is a str, not an integer"
+        );
+        assert_eq!(
+            words(json!({ "manager_comment": 5 })),
+            "manager_comment is a int, not text"
+        );
+        assert_eq!(
+            words(json!({ "promocode": [1] })),
+            "promocode is a list, not text"
+        );
+        assert_eq!(
+            words(json!({ "buyer": { "id": 2147483648_i64 } })),
+            "buyer_id is outside its integer range"
         );
         assert_eq!(
             refused(base(json!({ "promocode": "a\u{0}" }))),
@@ -1849,7 +2066,7 @@ mod tests {
         let minus_zero: Value = serde_json::from_str("-0.0").unwrap();
         assert_eq!(
             refused(base(json!({ "source_id": minus_zero }))),
-            Judged::Refused(Field::SourceId, Reason::NotInteger)
+            Judged::Refused(Field::SourceId, Reason::NotInteger(PyType::Float))
         );
         let row = judge(&landed(base(json!({ "grand_total": 2.675 }))).0).unwrap();
         assert_eq!(

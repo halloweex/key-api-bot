@@ -1908,7 +1908,7 @@
       ]
      }
     ],
-    "refused": "status_id",
+    "refused": "status_id is a float, not an integer",
     "line_refused": null
    }
   },
@@ -2040,7 +2040,7 @@
       ]
      }
     ],
-    "refused": "status_id",
+    "refused": "status_id is a bool, not an integer",
     "line_refused": null
    }
   },
@@ -2722,7 +2722,7 @@
       ]
      }
     ],
-    "refused": "status_group_id",
+    "refused": "status_group_id is outside its integer range",
     "line_refused": null
    }
   },
@@ -3008,7 +3008,7 @@
      "discount_data": "{\"loyalty\": {\"percent\": 5}}"
     },
     "lines": [],
-    "refused": "id",
+    "refused": "id is a str, not an integer",
     "line_refused": null
    }
   },
@@ -3140,10 +3140,10 @@
       ]
      }
     ],
-    "refused": "id",
+    "refused": "id is a float, not an integer",
     "line_refused": [
      0,
-     "id"
+     "id is a float, not an integer"
     ]
    }
   },
@@ -3275,10 +3275,10 @@
       ]
      }
     ],
-    "refused": "id",
+    "refused": "id is a bool, not an integer",
     "line_refused": [
      0,
-     "order_id"
+     "order_id is a bool, not an integer"
     ]
    }
   },
@@ -3486,11 +3486,209 @@
       ]
      }
     ],
-    "refused": "id",
+    "refused": "id is outside its integer range",
     "line_refused": [
      0,
-     "order_id"
+     "order_id is outside its integer range"
     ]
+   }
+  },
+  {
+   "label": "an id past u64, headers only",
+   "payload": {
+    "id": 18446744073709551621,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": false,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 18446744073709551621,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [],
+    "refused": "id is outside its integer range",
+    "line_refused": null
+   }
+  },
+  {
+   "label": "an id under i64, headers only",
+   "payload": {
+    "id": -9223372036854775809,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": false,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": -9223372036854775809,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [],
+    "refused": "id is outside its integer range",
+    "line_refused": null
    }
   },
   {
@@ -3621,7 +3819,7 @@
       ]
      }
     ],
-    "refused": "source_id",
+    "refused": "source_id is NULL",
     "line_refused": null
    }
   },
@@ -3884,7 +4082,7 @@
       ]
      }
     ],
-    "refused": "source_id",
+    "refused": "source_id is a str, not an integer",
     "line_refused": null
    }
   },
@@ -4827,7 +5025,7 @@
       ]
      }
     ],
-    "refused": "grand_total",
+    "refused": "grand_total=nan is not a finite number",
     "line_refused": null
    }
   },
@@ -4959,7 +5157,7 @@
       ]
      }
     ],
-    "refused": "grand_total",
+    "refused": "grand_total=-inf is not a finite number",
     "line_refused": null
    }
   },
@@ -5091,7 +5289,7 @@
       ]
      }
     ],
-    "refused": "grand_total",
+    "refused": "grand_total=10000000000.0 does not fit NUMERIC(12,2): it must round to under 10^10",
     "line_refused": null
    }
   },
@@ -5223,7 +5421,7 @@
       ]
      }
     ],
-    "refused": "grand_total",
+    "refused": "grand_total=9999999999.995 does not fit NUMERIC(12,2): it must round to under 10^10",
     "line_refused": null
    }
   },
@@ -7309,7 +7507,7 @@
       ]
      }
     ],
-    "refused": "buyer_id",
+    "refused": "buyer_id is a str, not an integer",
     "line_refused": null
    }
   },
@@ -7429,7 +7627,7 @@
       ]
      }
     ],
-    "refused": "buyer_id",
+    "refused": "buyer_id is outside its integer range",
     "line_refused": null
    }
   },
@@ -7893,7 +8091,7 @@
       ]
      }
     ],
-    "refused": "manager_id",
+    "refused": "manager_id is a float, not an integer",
     "line_refused": null
    }
   },
@@ -8025,7 +8223,7 @@
       ]
      }
     ],
-    "refused": "manager_comment",
+    "refused": "manager_comment is a int, not text",
     "line_refused": null
    }
   },
@@ -8157,7 +8355,7 @@
       ]
      }
     ],
-    "refused": "manager_comment",
+    "refused": "manager_comment carries a NUL byte",
     "line_refused": null
    }
   },
@@ -8421,7 +8619,814 @@
       ]
      }
     ],
-    "refused": "promocode",
+    "refused": "promocode is a int, not text",
+    "line_refused": null
+   }
+  },
+  {
+   "label": "a promocode that is a list is refused",
+   "payload": {
+    "id": 1001,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": [
+     "A"
+    ],
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": [
+      "A"
+     ],
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": "promocode is a list, not text",
+    "line_refused": null
+   }
+  },
+  {
+   "label": "a comment that is a float is refused",
+   "payload": {
+    "id": 1001,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": 1.5,
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": 1.5,
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": "manager_comment is a float, not text",
+    "line_refused": null
+   }
+  },
+  {
+   "label": "a comment that is an object is refused",
+   "payload": {
+    "id": 1001,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": {
+     "a": 1
+    },
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": {
+      "a": 1
+     },
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": "manager_comment is a dict, not text",
+    "line_refused": null
+   }
+  },
+  {
+   "label": "a source that is a list is refused",
+   "payload": {
+    "id": 1001,
+    "source_id": [
+     4
+    ],
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": [
+      4
+     ],
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": "source_id is a list, not an integer",
+    "line_refused": null
+   }
+  },
+  {
+   "label": "a source that is an object is refused",
+   "payload": {
+    "id": 1001,
+    "source_id": {
+     "id": 4
+    },
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": 4,
+     "name": "Менеджер"
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": {
+      "id": 4
+     },
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": 4,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": "source_id is a dict, not an integer",
+    "line_refused": null
+   }
+  },
+  {
+   "label": "a manager's id as true is refused",
+   "payload": {
+    "id": 1001,
+    "source_id": 4,
+    "status_id": 12,
+    "status_group_id": 4,
+    "grand_total": 3676.0,
+    "ordered_at": "2026-01-02T10:00:00+04:00",
+    "created_at": "2026-01-02 09:58:00+04:00",
+    "updated_at": "2026-01-02T11:00:00.000000Z",
+    "buyer": {
+     "id": 501,
+     "full_name": "Тестовий Покупець",
+     "phone": [
+      "+380000000001"
+     ],
+     "email": [],
+     "created_at": "2025-12-01T10:00:00+04:00",
+     "shipping": [
+      {
+       "city": "Київ"
+      }
+     ],
+     "loyalty": []
+    },
+    "manager": {
+     "id": true
+    },
+    "manager_comment": "UTM: utm_source=example",
+    "promocode": "TEST10",
+    "products_total": 4085,
+    "total_discount": 409,
+    "discount_amount": null,
+    "discount_percent": 10,
+    "discount_data": {
+     "loyalty": {
+      "percent": 5
+     }
+    },
+    "products": [
+     {
+      "name": "Крем",
+      "quantity": 2,
+      "price_sold": 1500.5,
+      "price": 1667.25,
+      "total_discount": 166.75,
+      "discount_percent": 10,
+      "discount_amount": null,
+      "offer": {
+       "product_id": 77,
+       "sku": "SKU-77"
+      }
+     },
+     {
+      "name": "Тонер",
+      "quantity": 1,
+      "price_sold": 675,
+      "offer": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": 9001,
+      "amount": 70,
+      "expense_type_id": 1
+     }
+    ]
+   },
+   "with_products": true,
+   "gap": false,
+   "python": {
+    "row": {
+     "id": 1001,
+     "source_id": 4,
+     "status_id": 12,
+     "status_group_id": "4",
+     "grand_total": "3676.0",
+     "ordered_at": "2026-01-02T10:00:00+04:00",
+     "created_at": "2026-01-02T09:58:00+04:00",
+     "updated_at": "2026-01-02T11:00:00+00:00",
+     "buyer_id": 501,
+     "manager_id": true,
+     "manager_comment": "UTM: utm_source=example",
+     "promocode": "TEST10",
+     "discounts": [
+      "4085.00",
+      "409.00",
+      null,
+      "10.0000"
+     ],
+     "discount_data": "{\"loyalty\": {\"percent\": 5}}"
+    },
+    "lines": [
+     {
+      "id": "1001000",
+      "order_id": 1001,
+      "product_id": 77,
+      "name": "Крем",
+      "quantity": "2",
+      "price_sold": "1500.5",
+      "discounts": [
+       "1667.25",
+       "166.7500",
+       "10.0000",
+       null,
+       null,
+       null
+      ]
+     },
+     {
+      "id": "1001001",
+      "order_id": 1001,
+      "product_id": null,
+      "name": "Тонер",
+      "quantity": "1",
+      "price_sold": "675.0",
+      "discounts": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ]
+     }
+    ],
+    "refused": "manager_id is a bool, not an integer",
     "line_refused": null
    }
   },
@@ -10668,7 +11673,7 @@
     "refused": null,
     "line_refused": [
      0,
-     "name"
+     "name is NULL"
     ]
    }
   },
@@ -10773,7 +11778,7 @@
     "refused": null,
     "line_refused": [
      0,
-     "name"
+     "name is a int, not text"
     ]
    }
   },
@@ -11144,7 +12149,7 @@
     "refused": null,
     "line_refused": [
      0,
-     "quantity"
+     "quantity is outside its integer range"
     ]
    }
   },
@@ -11311,7 +12316,7 @@
     "refused": null,
     "line_refused": [
      0,
-     "price_sold"
+     "price_sold=10000000000.0 does not fit NUMERIC(12,2): it must round to under 10^10"
     ]
    }
   },
@@ -11587,7 +12592,7 @@
     "refused": null,
     "line_refused": [
      0,
-     "product_id"
+     "product_id is a str, not an integer"
     ]
    }
   },
@@ -11713,7 +12718,7 @@
     "refused": null,
     "line_refused": [
      1,
-     "name"
+     "name is NULL"
     ]
    }
   },
@@ -11959,7 +12964,7 @@
      "discount_data": "{\"loyalty\": {\"percent\": 5}}"
     },
     "lines": [],
-    "refused": "id",
+    "refused": "id is a str, not an integer",
     "line_refused": null
    }
   },

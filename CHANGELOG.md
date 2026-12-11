@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.409
+
+- feat(k2): a stopped worker's claim is the next one's; a stop finishes its batch; orphans pruned
+- test(k2): the live answers read without a batch's step-5b marks
+- feat(k2): step 5b, the worker's write is the only one for six landings
+- wip(rust-k2): step 5b, the executor without a take-back (not done)
+
+
+## 3.0.408
+
+
+
+## 3.0.407
+
+- docs(cabinet): the robot only reads, whatever its user's rights
+- feat(stock): KeyCRM's stock movements other than sales, with their positions (revision 0048)
+- feat(rust-k2): step 5, an order refused costs that order alone
+
+
+## 3.0.406
+
+- fix(checkout): site orders counted to midnight; 240 minutes calibrated on 90 days of orders
+- feat(checkout): three checks that tell one person when buying on the site breaks
+
+
+## 3.0.405
+
+- fix(finance): a night may delete at most 5 % of a journal kind
+- feat(finance): the general expenses, through the robot (revision 0047)
+- feat(keycrm): the robot's session with KeyCRM's web cabinet (not wired yet)
+
+
 ## 3.0.404
 
 - test(rust-k2): a manager's -0 is Python's 0 on both sides now

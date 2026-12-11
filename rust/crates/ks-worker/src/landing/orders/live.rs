@@ -24,7 +24,9 @@
 //!    read under lock; the expenses' read under lock, the stale ones
 //!    deleted, what was deleted kept in `app.expense_deletions` under a
 //!    savepoint of its own with its stamp `capture.app.expense_deletions`
-//!    (none while `KS_ANALYTICS_CAPTURES` says off), the expenses that are
+//!    (none while `KS_ANALYTICS_CAPTURES` says off; a capture that fails is
+//!    rolled back alone, said at ERROR and stamped on that row, and the
+//!    write carries on, as Python's does), the expenses that are
 //!    new or moved written and `bronze.expenses` stamped; then the headers,
 //!    a version of every one that moved archived in `app.order_versions` by
 //!    Python's own statement (`change`, or `create` for a first sighting),
@@ -53,22 +55,40 @@
 //! [`REFUSED_ORDERS_KEY`], never `refused`: that key is the protocol's word
 //! for a batch the worker leaves to Python ([`k2_live::REFUSED`]).
 //!
+//! AN ORDER REFUSED COSTS THAT ORDER ALONE (К2 step 5)
+//!
+//! An order Python's parse or judgement refuses is answered in
+//! [`REFUSED_ORDERS_KEY`] as `[id, why]` and counted in [`FAILED_KEY`], in
+//! the order Python's `refusals` dict holds them, and the rest of the batch
+//! is written. Nothing parses the words: the repairs ledger them in
+//! `app.order_backfill_misses` behind a `Postgres refused: ` of their own,
+//! and the log says them. So they are Python's where Python writes them,
+//! word for word (`_row_refusal`, `pg_numeric.refusal`; `contract/orders.json`
+//! holds them), and the worker's own behind Python's prefix where Python's
+//! are CPython's exception text: `unparseable: <field>`,
+//! [`UNPARSEABLE_EXPENSES`]. A whole number past 64 bits, which serde_json
+//! reads as a float, is worded as the int `json.dumps` writes it as.
+//!
+//! An order holding a value this port does not read — in `discount_data`
+//! two keys that are one without NUL or a whole number of 2^63 or more, or
+//! `Decimal()` of an exponent of 10^9 or more — is one Python writes and the
+//! worker cannot: refused alone, [`UNREAD`], its expenses and listing with
+//! it, and counted unparseable, so that a window of nothing else fails its
+//! step (`OrdersRefused`) rather than moving the watermark past it. A refused
+//! expense is skipped and said, as Python skips it: it changes no answer.
+//!
 //! WHAT IS LEFT TO PYTHON
 //!
 //! Refused whole, before anything is written or with what was begun rolled
 //! back, for Python to write the batch itself:
 //!
-//! - a batch the shadow refuses: a gap, or one Python's write raises on;
-//! - a batch holding an order Python refuses, by the parse or the
-//!   judgement, or a payload with no id it can name. Python words why, the
-//!   repairs ledger those words in `app.order_backfill_misses`, and this port
-//!   does not word them as Python does. A refused expense is skipped and
-//!   said, as Python skips it: it changes no answer;
-//! - any statement that fails other than with a data error, the capture of
-//!   the deletions included: Python's own capture then runs, and stamps a
-//!   failure of its own in its own words. A failure that passes (a lost
-//!   connection, a lock or a deadlock) is written again by the live loop
-//!   first (`k2_live::RETRY_BUDGET`);
+//! - a batch the shadow refuses for a reason that is not one order's: JSON
+//!   serde_json does not read, a timestamp without an offset where the
+//!   worker's zone is one this build cannot name, an expense listing under
+//!   an order id past int4, or a batch Python's write raises on;
+//! - any statement that fails other than with a data error. A failure that
+//!   passes (a lost connection, a lock or a deadlock) is written again by
+//!   the live loop first (`k2_live::RETRY_BUDGET`);
 //! - a chain whose owner rows do not all stand: Python claims them, and
 //!   writes the chain's marker, which the worker cannot reach.
 //!
@@ -87,13 +107,14 @@ use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Transaction};
 
 use super::expenses::{self, ExpenseRow};
-use super::py::Int;
 use super::{
-    ANSWER_KEY, Deleted, Group, LIVE_EXPENSES_DELETE, LIVE_EXPENSES_STORED,
+    ANSWER_KEY, Deleted, Gaps, Group, LIVE_EXPENSES_DELETE, LIVE_EXPENSES_STORED,
     LIVE_EXPENSES_STORED_IDLE, LIVE_EXPENSES_UPSERT, LIVE_LINES_DELETE, LIVE_LINES_INSERT,
     LIVE_STORED, LIVE_STORED_IDLE, LIVE_UPSERT, LineRow, Mode, OrderRow, POSTGRES_REFUSED, Plan,
-    StoredExpense, decide, in_range, plan_into, stored_expense, unsendable, utc,
+    StoredExpense, decide, in_range, int_json, plan_into, stored_expense, unsendable, utc,
 };
+#[cfg(doc)]
+use super::{UNPARSEABLE_EXPENSES, UNREAD};
 use crate::catalogue_versions::captures_on;
 use crate::k2_live::{self, Reason};
 
@@ -142,6 +163,10 @@ pub const DELETIONS_CAPTURE_SQL: &str = "INSERT INTO app.expense_deletions (expe
 /// `analytics_captures.CAPTURE_TIMEOUT_S`: each of the capture's
 /// statements, its stamp included.
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
+/// [`CAPTURE_TIMEOUT`] as Postgres bounds each statement of the capture's
+/// savepoint: asyncpg's `timeout=` cancels a statement on the server, which
+/// dropping sqlx's future does not. A test holds the two equal.
+pub const CAPTURE_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '5s'";
 /// The answer's keys beside [`ANSWER_KEY`], `UpsertResult.count`: its other
 /// fields, then the expenses in their state, the writer's second return.
 pub const CHANGED_KEY: &str = "changed_ids";
@@ -152,9 +177,6 @@ pub const REFUSED_ORDERS_KEY: &str = "refused_orders";
 pub const UNPARSEABLE_KEY: &str = "unparseable";
 pub const DELETED_KEY: &str = "expenses_deleted";
 pub const EXPENSES_KEY: &str = "expenses";
-/// How many refused ids a refusal names.
-const SAMPLE: usize = 10;
-
 /// What the write did, in `UpsertResult`'s terms.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Written {
@@ -211,13 +233,10 @@ fn stopped(error: PgError) -> Stop {
 /// К2 step 4: the batch into the live tables as Python's writer writes it,
 /// and its answer; or a refusal (`k2_live::refusal`) for Python to write it.
 pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value], mode: Mode) -> Value {
-    let plan = match plan_into(payloads, mode, INTO) {
+    let plan = match plan_into(payloads, mode, INTO, Gaps::Order) {
         Ok(plan) => plan,
         Err(refused) => return k2_live::refusal(Reason::Write, refused.to_string()),
     };
-    if let Some(why) = refused_orders(&plan) {
-        return k2_live::refusal(Reason::Write, why);
-    }
     if plan.orders.is_empty() && plan.expenses.is_empty() && plan.listed.is_empty() {
         return answer(&plan, &Written::default());
     }
@@ -251,36 +270,21 @@ pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value], mod
     }
 }
 
-/// Why a batch holding an order Python refuses is Python's to write, or
-/// None for a batch with none.
-fn refused_orders(plan: &Plan) -> Option<String> {
-    let refused = plan.refusals.len() + plan.unidentified;
-    if refused == 0 {
-        return None;
-    }
-    let ids: Vec<&str> = plan.refusals.keys().map(Int::text).take(SAMPLE).collect();
-    let named = if ids.is_empty() {
-        String::new()
-    } else {
-        format!(" (ids {})", ids.join(", "))
-    };
-    Some(format!(
-        "the batch holds {refused} order(s) Python refuses{named}: Python words why, and the \
-         repairs ledger its words, which this port does not write as Python does"
-    ))
-}
-
 /// `UpsertResult` and the expenses in their state, as the worker answers
-/// them. A batch with an order the parse or the judgement refuses never
-/// gets here ([`refused_orders`]): its refusals, and Python's words for
-/// them, are Python's own answer. Those Postgres refused alone are said in
-/// Python's words, `Postgres refused: DataError`.
+/// them: the orders the parse and the judgement refused, each with why, in
+/// the order Python's `refusals` holds them, then those Postgres refused
+/// alone, `Postgres refused: DataError`.
 fn answer(plan: &Plan, written: &Written) -> Value {
-    debug_assert!(plan.refusals.is_empty() && plan.unidentified == 0);
-    let refused: Vec<Value> = written
-        .refused
+    let refused: Vec<Value> = plan
+        .refusals
         .iter()
-        .map(|id| json!([id, POSTGRES_REFUSED]))
+        .map(|(id, why)| json!([int_json(id), why]))
+        .chain(
+            written
+                .refused
+                .iter()
+                .map(|id| json!([id, POSTGRES_REFUSED])),
+        )
         .collect();
     json!({
         ANSWER_KEY: written.written.len() + written.skipped,
@@ -527,12 +531,7 @@ async fn write_in(
         .map_err(stopped)?;
     }
     if !deleted.is_empty() && captures_on() {
-        keep_deletions(tx, &deleted).await.map_err(|error| {
-            k2_live::refusal(
-                Reason::Write,
-                format!("the capture of the deleted expenses failed: {error}"),
-            )
-        })?;
+        keep_deletions(tx, timeout, &deleted).await;
     }
     if !changed.is_empty() || !stale.is_empty() {
         for cost in &changed {
@@ -716,36 +715,129 @@ async fn stamp(
 
 /// `analytics_captures.capture_in_transaction` for the deleted expenses:
 /// the rows the delete returned, in its order, and the capture's ok stamp,
-/// under a savepoint of their own.
+/// under a savepoint of their own, each statement given up by Postgres after
+/// [`CAPTURE_TIMEOUT`]. A capture that fails is rolled back alone, said at
+/// ERROR and stamped on [`DELETIONS_STATE`], as Python's is, and the write
+/// carries on: never a refusal. The stamp says sqlx's words, not asyncpg's,
+/// as the catalogue's history's does (`catalogue_versions`).
 async fn keep_deletions(
     tx: &mut Transaction<'_, Postgres>,
+    timeout: Duration,
+    deleted: &[Deleted],
+) {
+    let Err(error) = capture_deletions(tx, timeout, deleted).await else {
+        return;
+    };
+    let reason = error.to_string();
+    tracing::error!(
+        "capture failed: {LIVE_DELETIONS} rolled back alone, the writer's write carries on: \
+         {reason}"
+    );
+    if let Err(error) = stamp_failed(tx, timeout, &reason).await {
+        tracing::warn!(
+            "capture {LIVE_DELETIONS}: the failure could not be stamped either: {error}"
+        );
+    }
+}
+
+/// The capture's savepoint: its statements bounded, the transaction's own
+/// bound back before it is released, all of it rolled back on a failure.
+async fn capture_deletions(
+    tx: &mut Transaction<'_, Postgres>,
+    timeout: Duration,
     deleted: &[Deleted],
 ) -> Result<(), PgError> {
     let ids: Vec<i32> = deleted.iter().map(|row| row.0).collect();
     let orders: Vec<i32> = deleted.iter().map(|row| row.1).collect();
     let types: Vec<Option<i32>> = deleted.iter().map(|row| row.2).collect();
     let amounts: Vec<Decimal> = deleted.iter().map(|row| row.3).collect();
-    let mut savepoint = within(CAPTURE_TIMEOUT, (&mut **tx).begin()).await?;
-    let kept = within(
-        CAPTURE_TIMEOUT,
-        sqlx::query(DELETIONS_CAPTURE_SQL)
-            .bind(&ids)
-            .bind(&orders)
-            .bind(&types)
-            .bind(&amounts)
-            .execute(&mut *savepoint),
-    )
-    .await?
-    .rows_affected();
-    within(
-        CAPTURE_TIMEOUT,
-        sqlx::query(watermark::MARK_OK_SQL)
-            .bind(DELETIONS_STATE)
-            .bind(i64::try_from(kept).unwrap_or(i64::MAX))
-            .execute(&mut *savepoint),
-    )
-    .await?;
-    within(CAPTURE_TIMEOUT, savepoint.commit()).await
+    let mut savepoint = within(timeout, (&mut **tx).begin()).await?;
+    let kept = async {
+        within(
+            timeout,
+            sqlx::query(CAPTURE_TIMEOUT_SQL).execute(&mut *savepoint),
+        )
+        .await?;
+        let kept = within(
+            timeout,
+            sqlx::query(DELETIONS_CAPTURE_SQL)
+                .bind(&ids)
+                .bind(&orders)
+                .bind(&types)
+                .bind(&amounts)
+                .execute(&mut *savepoint),
+        )
+        .await?
+        .rows_affected();
+        within(
+            timeout,
+            sqlx::query(watermark::MARK_OK_SQL)
+                .bind(DELETIONS_STATE)
+                .bind(i64::try_from(kept).unwrap_or(i64::MAX))
+                .execute(&mut *savepoint),
+        )
+        .await?;
+        within(
+            timeout,
+            sqlx::query(STATEMENT_TIMEOUT_SQL).execute(&mut *savepoint),
+        )
+        .await?;
+        Ok::<(), PgError>(())
+    }
+    .await;
+    released(timeout, savepoint, kept).await
+}
+
+/// `_stamp_failed`: `RECORD_FAILURE_SQL` on the capture's row, inside the
+/// writer's transaction under a savepoint of its own, bounded as the
+/// capture is, so a stamp that fails costs the stamp and nothing else.
+async fn stamp_failed(
+    tx: &mut Transaction<'_, Postgres>,
+    timeout: Duration,
+    reason: &str,
+) -> Result<(), PgError> {
+    let kept: String = reason.chars().take(watermark::ERROR_CHARS).collect();
+    let mut savepoint = within(timeout, (&mut **tx).begin()).await?;
+    let stamped = async {
+        within(
+            timeout,
+            sqlx::query(CAPTURE_TIMEOUT_SQL).execute(&mut *savepoint),
+        )
+        .await?;
+        within(
+            timeout,
+            sqlx::query(watermark::MARK_FAILED_SQL)
+                .bind(DELETIONS_STATE)
+                .bind(&kept)
+                .execute(&mut *savepoint),
+        )
+        .await?;
+        within(
+            timeout,
+            sqlx::query(STATEMENT_TIMEOUT_SQL).execute(&mut *savepoint),
+        )
+        .await?;
+        Ok::<(), PgError>(())
+    }
+    .await;
+    released(timeout, savepoint, stamped).await
+}
+
+/// A savepoint released after its statements, or rolled back after one
+/// failed: a rollback that fails too leaves the transaction to its next
+/// statement, which says so.
+async fn released(
+    timeout: Duration,
+    savepoint: Transaction<'_, Postgres>,
+    done: Result<(), PgError>,
+) -> Result<(), PgError> {
+    match done {
+        Ok(()) => within(timeout, savepoint.commit()).await,
+        Err(error) => {
+            let _ = within(timeout, savepoint.rollback()).await;
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -767,17 +859,96 @@ mod tests {
         })
     }
 
+    fn live(payloads: &[Value]) -> Plan {
+        plan_into(payloads, Mode::default(), INTO, Gaps::Order).unwrap()
+    }
+
     #[test]
-    fn a_batch_holding_an_order_python_refuses_is_pythons_to_write() {
-        let clean = plan(&[order(json!(1)), order(json!(2))], Mode::default()).unwrap();
-        assert_eq!(refused_orders(&clean), None);
-        let mut bad = order(json!(3));
-        bad["source_id"] = Value::Null;
-        let refused = plan(&[order(json!(1)), bad], Mode::default()).unwrap();
-        let why = refused_orders(&refused).expect("a refused order is Python's to word");
-        assert!(why.starts_with("the batch holds 1 order(s) Python refuses (ids 3)"));
-        let nameless = plan(&[json!("not an order")], Mode::default()).unwrap();
-        assert!(refused_orders(&nameless).is_some(), "a payload with no id");
+    fn an_order_python_refuses_costs_that_order_and_is_answered_in_its_words() {
+        let mut nameless = order(json!(3));
+        nameless["source_id"] = Value::Null;
+        let mut unread = order(json!(4));
+        unread["products"] = Value::Null;
+        let mut costs = order(json!(6));
+        costs["expenses"] = json!("x");
+        let batch = live(&[
+            order(json!(1)),
+            nameless,
+            json!("not an order"),
+            unread,
+            costs,
+        ]);
+        let ids: Vec<i32> = batch.orders.iter().map(|(row, _)| row.id).collect();
+        assert_eq!(ids, [1], "the rest of the batch is written");
+        let answered = answer(&batch, &Written::default());
+        assert_eq!(
+            answered[REFUSED_ORDERS_KEY],
+            json!([
+                [4, "unparseable: products"],
+                [6, "unparseable expenses: not a list of objects"],
+                [3, "source_id is NULL"],
+            ]),
+            "the parse's, the expense lists', then the judgement's, as Python's dict holds them"
+        );
+        assert_eq!(answered[FAILED_KEY], 4, "the payload with no id is counted");
+        assert_eq!(answered[UNPARSEABLE_KEY], 3);
+    }
+
+    #[test]
+    fn a_value_this_port_does_not_read_costs_its_order_and_is_counted_unparseable() {
+        let mut keys = order(json!(7));
+        keys["discount_data"] = json!({ "a": 1, "a\u{0}": 2 });
+        let mut large = order(json!(8));
+        large["discount_data"] = json!({ "a": 1e19 });
+        large["expenses"] = json!([{ "id": 81, "amount": 1 }]);
+        let batch = live(&[order(json!(1)), keys, large]);
+        let ids: Vec<i32> = batch.orders.iter().map(|(row, _)| row.id).collect();
+        assert_eq!(ids, [1]);
+        assert!(
+            batch.expenses.is_empty() && batch.listed.is_empty(),
+            "an order refused takes its expenses and its listing with it"
+        );
+        assert_eq!(
+            batch.all_listed.iter().copied().collect::<Vec<_>>(),
+            [81],
+            "what it lists is never deleted"
+        );
+        let answered = answer(&batch, &Written::default());
+        assert_eq!(
+            answered[REFUSED_ORDERS_KEY],
+            json!([
+                [
+                    7,
+                    "unparseable by this port: discount_data: two keys that are one without NUL"
+                ],
+                [
+                    8,
+                    "unparseable by this port: discount_data: an integral number of 2^63 or more"
+                ],
+            ])
+        );
+        assert_eq!(answered[UNPARSEABLE_KEY], 2);
+        let shadow = plan(&[order(json!(1)), order(json!(7))], Mode::default());
+        assert!(shadow.is_ok());
+        let mut gap = order(json!(9));
+        gap["discount_data"] = json!({ "a": 1e19 });
+        assert!(
+            plan(&[order(json!(1)), gap], Mode::default()).is_err(),
+            "the shadow still refuses the batch"
+        );
+    }
+
+    #[test]
+    fn a_whole_number_past_64_bits_is_worded_as_pythons_int() {
+        let batch = live(&[serde_json::from_str(
+            r#"{"id": 100000000000000000000, "source_id": 4, "status_id": 1,
+                "ordered_at": "2026-02-01T10:00:00Z"}"#,
+        )
+        .unwrap()]);
+        assert_eq!(
+            answer(&batch, &Written::default())[REFUSED_ORDERS_KEY],
+            json!([[1e20, "id is outside its integer range"]])
+        );
     }
 
     #[test]
@@ -785,9 +956,21 @@ mod tests {
         let mut costs = order(json!(5));
         costs["expenses"] = json!([{ "id": 51, "amount": 1 }, { "id": 52, "amount": "x" }]);
         let batch = plan(&[costs], Mode::default()).unwrap();
-        assert_eq!(refused_orders(&batch), None);
+        assert!(batch.refusals.is_empty());
         let ids: Vec<i32> = batch.expenses.iter().map(|row| row.id).collect();
         assert_eq!(ids, [51]);
+    }
+
+    #[test]
+    fn the_capture_is_bounded_as_pythons_and_given_the_transactions_bound_back() {
+        assert_eq!(
+            CAPTURE_TIMEOUT_SQL,
+            format!(
+                "SET LOCAL statement_timeout = '{}s'",
+                CAPTURE_TIMEOUT.as_secs()
+            )
+        );
+        assert!(STATEMENT_TIMEOUT_SQL.starts_with("SET LOCAL statement_timeout = "));
     }
 
     #[test]

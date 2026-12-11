@@ -769,6 +769,8 @@ BLOCK_KEY_PREFIXES: "tuple[tuple[str, tuple[str, ...]], ...]" = (
     ("write_chains", ("report_ledger_pending",)),
     ("meta_ads", ("meta_ads_sync_failing",)),
     ("bank_statement", ("bank_statement_sync_failing",)),
+    ("finance_journal", ("finance_journal_sync_failing",)),
+    ("goods_movements", ("goods_movements_sync_failing",)),
 )
 
 # The keys a probe judges from its own answer, never from the payload: the
@@ -1040,6 +1042,77 @@ def check_bank_statement(payload: Optional[dict]) -> "list[tuple[str, str]]":
     return []
 
 
+# KeyCRM's payment journal (revision 0047, `core/finance_journal.py`), read
+# through the robot's session once a night. Failing: two nights in a row
+# failed, the last success over 30 hours old or never. Stalled: no success
+# for 50 hours, two nights, whether or not a run was attempted. KeyCRM keeps
+# the journal, so nothing is lost meanwhile: the next run reads all of it.
+FINANCE_JOURNAL_FAILURES = 2
+FINANCE_JOURNAL_FAILING_AGE_S = 30 * 3600
+FINANCE_JOURNAL_STALE_S = 50 * 3600
+
+
+def check_finance_journal(payload: Optional[dict]) -> "list[tuple[str, str]]":
+    """Judge `/api/health`'s `finance_journal` block: the nightly import
+    failing two nights in a row, or not succeeding for two nights. Warn:
+    KeyCRM keeps the journal and the next run reads all of it, but the
+    general expenses stop moving. An absent block, one that is not an
+    object, or an import that cannot run is nothing to judge."""
+    block = (payload or {}).get("finance_journal")
+    if not isinstance(block, dict) or block.get("configured") is not True:
+        return []
+    failures = _number(block.get("failures_since_ok")) or 0
+    ok_age = _number(block.get("last_ok_age_s"))
+    error = block.get("last_error_class")
+    named = f" ({error})" if isinstance(error, str) and error else ""
+    if failures >= FINANCE_JOURNAL_FAILURES and (
+            ok_age is None or ok_age > FINANCE_JOURNAL_FAILING_AGE_S):
+        since = ("it has never succeeded" if ok_age is None
+                 else f"the last success {_format_age(ok_age)} ago")
+        return [("finance_journal_sync_failing",
+                 f"Finance journal import failing: {failures} runs in a row{named}, {since}")]
+    if ok_age is not None and ok_age > FINANCE_JOURNAL_STALE_S:
+        return [("finance_journal_sync_failing",
+                 f"Finance journal import: no successful run for {_format_age(ok_age)}{named}")]
+    return []
+
+
+# KeyCRM's stock movements other than sales (revision 0048,
+# `core/goods_movements.py`), read through the same robot once a night, as
+# the journal is and judged as it is: two nights failed with the last
+# success over 30 hours old or never, or no success for 50 hours. KeyCRM
+# keeps the movements, so nothing is lost meanwhile. Positions still owed
+# are no failure: the first nights read the history a share at a time.
+GOODS_MOVEMENTS_FAILURES = 2
+GOODS_MOVEMENTS_FAILING_AGE_S = 30 * 3600
+GOODS_MOVEMENTS_STALE_S = 50 * 3600
+
+
+def check_goods_movements(payload: Optional[dict]) -> "list[tuple[str, str]]":
+    """Judge `/api/health`'s `goods_movements` block: the nightly import
+    failing two nights in a row, or not succeeding for two nights. Warn:
+    KeyCRM keeps the movements and the next run reads them, but the stock's
+    arrivals and write-offs stop moving. An absent block, one that is not an
+    object, or an import that cannot run is nothing to judge."""
+    block = (payload or {}).get("goods_movements")
+    if not isinstance(block, dict) or block.get("configured") is not True:
+        return []
+    failures = _number(block.get("failures_since_ok")) or 0
+    ok_age = _number(block.get("last_ok_age_s"))
+    error = block.get("last_error_class")
+    named = f" ({error})" if isinstance(error, str) and error else ""
+    if failures >= GOODS_MOVEMENTS_FAILURES and (
+            ok_age is None or ok_age > GOODS_MOVEMENTS_FAILING_AGE_S):
+        since = ("it has never succeeded" if ok_age is None
+                 else f"the last success {_format_age(ok_age)} ago")
+        return [("goods_movements_sync_failing",
+                 f"Goods movements import failing: {failures} runs in a row{named}, {since}")]
+    if ok_age is not None and ok_age > GOODS_MOVEMENTS_STALE_S:
+        return [("goods_movements_sync_failing",
+                 f"Goods movements import: no successful run for {_format_age(ok_age)}{named}")]
+    return []
+
+
 # ─── Orchestration ──────────────────────────────────────────────────────────
 
 async def run_canary(
@@ -1171,6 +1244,20 @@ async def run_canary(
             fail(key, message)
         if bank_failures and severity == "ok":
             severity = "warn"
+        # The finance journal import failing two nights: warn. KeyCRM keeps
+        # the journal; the general expenses stop moving meanwhile.
+        journal_failures = check_finance_journal(payload)
+        for key, message in journal_failures:
+            fail(key, message)
+        if journal_failures and severity == "ok":
+            severity = "warn"
+        # The goods movements import failing two nights: warn. KeyCRM keeps
+        # the movements; the stock's arrivals and write-offs stop moving.
+        movements_failures = check_goods_movements(payload)
+        for key, message in movements_failures:
+            fail(key, message)
+        if movements_failures and severity == "ok":
+            severity = "warn"
         # A delivered report whose ledger row is spooled: warn.
         ledger_failures = check_report_ledger_pending(payload)
         for key, message in ledger_failures:
@@ -1258,6 +1345,19 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
     ("bank_statement_sync_failing",
      "/api/health's bank_statement names the error class; grep 'Bank statement import' in web's log. "
      "StatementRefused names the operation and field KeyCRM changed. Then POST /api/jobs/bank_statement_sync/trigger"),
+    ("finance_journal_sync_failing",
+     "/api/health's finance_journal names the error class; grep 'Finance journal import' in web's log. "
+     "CabinetAuthError: the robot's KeyCRM user or its password in .env (KEYCRM_ROBOT_*); "
+     "JournalRefused names the entry and field KeyCRM changed; JournalIncomplete names the kind "
+     "that did not add up; JournalShrank, a night that would delete too much: the robot's "
+     "rights in KeyCRM narrowed? Then POST /api/jobs/finance_journal_sync/trigger"),
+    ("goods_movements_sync_failing",
+     "/api/health's goods_movements names the error class; grep 'Goods movements import' in web's log. "
+     "CabinetAuthError: the robot's KeyCRM user or its password in .env (KEYCRM_ROBOT_*); "
+     "MovementRefused names the movement and field KeyCRM changed; MovementsIncomplete names the "
+     "kind that did not add up, a kind KeyCRM added (counted, not kept), or the movements whose "
+     "positions were refused (bronze.goods_movements.lines_error). Then "
+     "POST /api/jobs/goods_movements_sync/trigger"),
     # Last: when an engine is down its own key names the cause, and a refusal
     # is what that cause cost the pages.
     ("read_refused",

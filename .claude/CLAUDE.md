@@ -107,6 +107,9 @@ KS_META_ACCESS_TOKEN=<system_user_token_with_ads_read>
 KS_META_AD_ACCOUNT_IDS=<ad_account_id>[,<another_ad_account_id>]
 KS_META_APP_SECRET=<app_secret>        # optional: adds appsecret_proof
 KS_META_API_VERSION=<vNN.N>            # optional: v27.0 unless set
+# The checkout watch, see "Checkout monitoring" (nobody is told while empty)
+KS_CHECKOUT_ALERT_RECIPIENTS=<telegram_id>[,<telegram_id>]
+KS_CHECKOUT_WATCH_PROBE=on             # optional: the probe is off unless on
 ```
 
 **Copies of `.env` on the server go to `/root/env-backups/key-api-bot/`, never
@@ -319,6 +322,8 @@ meta ──── the store's own bookkeeping
 - `bronze.products` / `bronze.categories` - The catalogue (hierarchical categories by parent_id); a product KeyCRM retires stays, never deleted
 - `bronze.expenses` / `bronze.expense_types` - Order-level expenses (delivery, commission, etc.)
 - `bronze.bank_transactions` - The bank statement KeyCRM holds, every operation both ways, signed `amount`, the payment's purpose in `description` (names people: admins only on any page); revision 0046
+- `bronze.finance_payments` - KeyCRM's payment journal, the entries no order carries (`kind`: `global` general expenses and incomes, `source`, `balance_adjustment`, `transfer`), each with its `expense_type_id`, read nightly by the robot from the web cabinet (descriptions name people: admins only on any page); revision 0047
+- `bronze.goods_movements` / `bronze.goods_movement_lines` - KeyCRM's stock movements other than sales (`event`: `edit`, `receipt`, `transfer`, `stocktaking` and the rest of «Рух товарів»), with each one's positions (`quantity` signed; `price` the document's own; `purchased_price` the offer's when read, not the movement day's), read nightly by the robot; never deleted, a movement KeyCRM stops listing keeps its row; revision 0048
 - `silver.orders` - One row per order with `sales_type` materialised and the Kyiv `order_date`; what every tab reads
 - `gold.daily_revenue` - Pre-aggregated daily revenue; `source_id IS NULL` is the roll-up, because distinct buyer counts do not add up across sources
 - `app.order_versions` - The only record that an order ever changed; append-only, fed from what a write actually changed
@@ -679,6 +684,58 @@ import collections, json, sys
 c = collections.Counter((r["m"], r["p"]) for r in map(json.loads, sys.stdin))
 for (m, p), n in c.most_common(): print(n, m, p)'
 ```
+
+### Checkout monitoring: is buying on the site broken? (2026-12-10)
+
+The owner asked to hear at once when buying on koreanstory.com.ua breaks.
+Three jobs of the web scheduler, every ten minutes on the clock
+(`core/checkout_watch.py`), each with its own switch:
+
+| Job | Watches | An incident when |
+|---|---|---|
+| `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 350 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`) |
+| `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, **off**) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
+| `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-24 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
+
+- **Who is told**: `KS_CHECKOUT_ALERT_RECIPIENTS` alone, Telegram ids typed
+  into `.env`, empty by default; while it is empty nothing is sent and the
+  checks log what they would have said. Never `ADMIN_USER_IDS`: an admin on
+  that list must not receive technical alerts (the owner's rule). So these
+  messages go through `send_admin_message_http` with the list, never through
+  `raise_alert`, whose Gate, escalator, journal and digest all speak to every
+  admin. `tests/unit/test_alert_recipients.py` counts the one send.
+- **One incident, one message**: the first confirmed failure is announced
+  once, and the next pass that sees it work once more ("✅ … works again"),
+  only if the first reached someone. A check that cannot look (GA4 or
+  Postgres refused it, the shop rate-limited the probe) for
+  `KS_CHECKOUT_BLIND_MINUTES` (180) says so once. The state is
+  `data/checkout-watch.json` (three entries), so a deploy inside an incident
+  neither repeats nor loses it.
+- **Why a streak and not one window** (GA4, 2026-10-10..12-09, minute by
+  minute): a 30-minute window with no add happened in 2-8 % of daytime
+  windows, because adds come from 3-4 people a half hour, in bursts; abroad
+  bots reached 6 813 product views without an add. From Ukraine the most
+  views between two adds in those 61 days was 305. Detection takes 80-125
+  daytime minutes, faster under heavier traffic.
+- **Why 240 minutes inside 09-24** (`bronze.orders`, 90 days to 2026-12-10,
+  2 517 site orders, the check simulated every ten minutes as the job runs):
+  240 minutes gave 7 incidents in 89 days, 210 gave 20, 300 one, 360 none.
+  KeyCRM lists a site order about 15 minutes after it is placed (31 at p99),
+  and the simulation waited for that. Orders come at 1.4-2.0 an hour from 09
+  to midnight, 23-24 as many as 09-10, so the last hour counts. An outage
+  that starts before 20:00 is told after 220-240 minutes; one that starts
+  later, the next morning.
+- **The probe's footprint**: one Shopify cart and one Chekly checkout a day
+  (Chekly keeps one checkout per cart token), no contact details, never
+  Chekly's `begin-checkout` (its server-side Meta and Google events), no
+  JavaScript, so no analytics visit. The shop's `products.json` answers this
+  server 429, so the probe finds an item through predictive search. Whether
+  Chekly's statistics count the daily checkout is not known.
+- **To turn it on**: add `KS_CHECKOUT_ALERT_RECIPIENTS` (and
+  `KS_CHECKOUT_WATCH_PROBE=on` for the probe) to `/opt/key-api-bot/.env`
+  after a backup of `.env`, then `docker compose up -d web`. Check
+  `/api/jobs` for the three jobs' results; `POST
+  /api/jobs/checkout_probe/trigger` runs the probe at once.
 
 ## Testing
 
@@ -2439,6 +2496,49 @@ whole reason the group is read from the source now.
   history lands over about a dozen runs, read a UTC
   month of `created_at` at a time, with no cursor — the counts per month are
   the progress
+- **The general expenses, through the robot** (the owner's «делаем робота»,
+  2026-12-08). KeyCRM's support confirmed that day that the public API has no
+  general expenses (FR-2169), no «Рух товарів» (FR-2955) and no receipts with
+  a purchase price (FR-3089), with no dates. The web cabinet reads all of them
+  from its own API, `https://koreanstory.api.keycrm.app`, with an employee's
+  session, so the robot logs in there as a KeyCRM user whose login the server
+  keeps: `core/keycrm_cabinet.py` (`POST /auth/login`, a refresh on a 401, a
+  logout on close, 3 s between requests, at most 50 rows a page whatever is
+  asked). It only reads, whatever the user's rights in KeyCRM: GET requests
+  and the login's three calls, nothing else, and a test walks it for that.
+  Its login is `KEYCRM_ROBOT_USERNAME` and `KEYCRM_ROBOT_PASSWORD` in `.env`,
+  typed there by the owner, never in a log or a stamp. It is undocumented:
+  what it cannot read fails loudly, by class.
+- The nightly `finance_journal_sync` keeps the payment journal's entries no
+  order carries in `bronze.finance_payments` (revision 0047,
+  `core/finance_journal.py`): `global` (general expenses and incomes, each
+  under an expense type), `source`, `balance_adjustment` and `transfer`, as
+  the cabinet's `filters[payment_type][]` names them. Not the order payments
+  (each embeds the order and the client's phone). It reads every kind whole
+  every night, about six minutes, because an entry can be edited, cancelled
+  or back-dated at any time and nothing filters by change; a kind read whole
+  whose ids add up to KeyCRM's total also loses what KeyCRM no longer lists,
+  at most 5 % of it a night (`JournalShrank`: narrowed rights would add up
+  too)
+- The nightly `goods_movements_sync` keeps KeyCRM's stock movements other
+  than sales in `bronze.goods_movements`, each one's positions in
+  `bronze.goods_movement_lines` (revision 0048, `core/goods_movements.py`):
+  manual edits, receipts, transfers, stocktakings and their cancellations,
+  as the cabinet's scalar `filters[event]` names them (its list form is
+  ignored and lists everything; an unknown kind answers nothing, so the run
+  counts all movements, the sales and the cancelled sales, and fails on a
+  kind it does not know). The list has no order a request can choose (every
+  `sort` ignored, `orderBy` a 500): it is by id, oldest first. Measured
+  2026-12-11: the cabinet's times carry no zone and are UTC; a position's
+  `quantity` is the signed change, and `in_fact = quantity_before +
+  quantity` always; its `price` is the document's purchase price in a
+  receipt and a stocktaking, the current retail price in a transfer, 0 in
+  this year's edits; its `purchased_price` is the offer's purchase price
+  when it was read, never the movement day's. A movement re-read with a
+  changed row owes its positions again; one KeyCRM stops listing keeps its
+  row (`last_seen_at` behind). The positions cost a request per movement,
+  newest first, at most 2 400 requests a night: the history since December
+  2023 (about 5 000) lands over the first three nights
 
 ### Scheduled checks and when they run (Europe/Kyiv)
 
@@ -2452,13 +2552,17 @@ whole reason the group is read from the source now.
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
 | `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
 | `bank_statement_sync` | every 1 h at :23, not 05:23 | The bank statement KeyCRM holds into `bronze.bank_transactions`: the last 7 days again, the totals compared, months that differ re-read (≤ 60 requests, 6 s apart); canary `bank_statement_sync_failing` (WARN) |
+| `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
+| `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
 | `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
-| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
+| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. With every landing switched (К2 step 5b) there is no shadow to compare: it holds nothing and journals a whole night with the live batches' findings, trimming the journal. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
 | `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |
 | `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0043). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
+| `checkout_cart_watch`, `checkout_orders_watch` | every 10 min at :00 | is buying on the site broken: product views with no add to cart (GA4 realtime), the daytime gap since the last site order; to `KS_CHECKOUT_ALERT_RECIPIENTS` alone (see "Checkout monitoring") |
+| `checkout_probe` | every 10 min at :05 | a cart, the storefront and Chekly's checkout as a customer meets them; off until `KS_CHECKOUT_WATCH_PROBE=on` |
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
 | `traffic_report` | daily 09:45 | last complete week's attribution to the admins — sends once, then quiet |
@@ -2551,9 +2655,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
   (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
   `products`, `offers`, `stocks`, `orders` and `buyers`, all eight of К2's
   landings since chain 4's buyers). A switched
-  writer journals its batch `live` and waits up to 30 s; the worker's live
-  loop (`k2_live.rs`, in `run`) looks every second and claims the oldest live
-  batch younger than 30 s
+  writer journals its batch `live` and waits for the answer; the worker's
+  live loop (`k2_live.rs`, in `run`) looks every second and claims the
+  oldest live batch it may — one left with it (`waits`, step 5b) at any age,
+  any other only while younger than 30 s
   (`claimed_at`), re-reads the switch and the revision, checks the chain's
   owner rows instead of claiming them, writes it as Python's writer does and
   stamps its answer, which Python returns as its own. A catalogue write
@@ -2591,10 +2696,21 @@ to a Rust worker on its own, and no job runs in two processes at once.
   savepoint inside a savepoint. Its answer is `UpsertResult` and the
   expenses in their state, read back as the writer's own return
   (`pg_orders_write.result_of_live_answer`); its refused orders are under
-  `refused_orders`, never `refused`, the protocol's word. It leaves to Python
-  a batch holding an order Python refuses (the repairs ledger Python's words
-  for it in `app.order_backfill_misses`), a value Postgres refuses (Python
-  writes it order by order) and a capture that fails. Revision 0042's grants
+  `refused_orders`, never `refused`, the protocol's word. Since К2 step 5
+  an order refused costs that order alone: one Python's parse or judgement
+  refuses is answered `[id, why]` and the rest written, in Python's words
+  (`_row_refusal`, `pg_numeric.refusal`, held by `contract/orders.json`)
+  and, where Python's are CPython's exception text, the worker's own behind
+  the same `unparseable: ` — nothing parses them; the repairs ledger them in
+  `app.order_backfill_misses` behind `Postgres refused: `. An order holding
+  a value the port does not read (`discount_data` with two keys that are one
+  without NUL or a whole number of 2^63 or more), which Python writes, is
+  refused alone, `unparseable by this port: …`, and counted unparseable. A
+  capture of the deleted expenses that fails is rolled back alone, stamped
+  on `capture.app.expense_deletions` in sqlx's words, and the write goes on,
+  as Python's. It refuses a batch whose JSON serde_json does not read, an
+  expense listing under an order id past int4, and a batch Python's write
+  raises on, which since step 5b nobody writes (below). Revision 0042's grants
   cover it; nothing is added. Orders are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
   The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the
@@ -2615,21 +2731,65 @@ to a Rust worker on its own, and no job runs in two processes at once.
   from it, Python's two limits. Its answer is `upsert_buyers`' return and the
   ids it skipped, `{"buyers", "skipped"}`, read back as the writer's own
   (`pg_buyers_write.result_of_live_answer`), so `BuyersRefused` and the
-  watermark are what Python's write makes them. It leaves to Python a batch
-  its shadow refuses or cannot say, one holding a `-0.0`, a classifier whose
+  watermark are what Python's write makes them. It refuses a batch its
+  shadow refuses or cannot say, one holding a `-0.0`, a classifier whose
   tables the build cannot use, and any failure but a data error, a lock the
-  worker's login gives up after its 5 s included. Revision 0042's grants
+  worker's login gives up after its 5 s included, which since step 5b nobody
+  writes (below). Revision 0042's grants
   cover it; nothing is added. Buyers are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
-  Python writes the batch
-  itself when the worker refuses it (`answer.reason`: `write`, `owner`,
-  `payloads` — named; `switch`, `revision`, `unported` — the protocol), or
-  has not claimed it in 30 s (taken back; then Python asks nobody for 5
-  minutes). Each is said at ERROR, counted on
-  `meta.mirror_state['rust_k2.live']`, and named by the night as
-  `rust_k2_live_fallback` (WARN, digest). A claimed batch never answered
-  raises in the writer after 120 s more, as a failed write does. The night
-  skips a switched landing's shadows. The worker may write no
+  **Since К2 step 5b (the owner's decision of 2026-12-08) the worker's
+  write is the only one**, for every landing but `categories` and
+  `expense-types` (`k2_executor.TAKES_BACK`), which the weekly full sync
+  alone writes and which keep step 4's reserve, below, until their first
+  live write; emptying the set is one line. For the other six:
+  - A batch is journalled carrying `waits` in its answer, and the worker
+    claims such a batch at any age. One unclaimed after 30 s, or claimed and
+    unanswered 120 s later, is left with the worker (`left`) and the step
+    skips the tick: no failure, no retry window, its watermark where it was,
+    its data fetched again once the batch is written. While a landing has
+    such a batch, its step asks before it fetches (`k2_executor.waiting`)
+    and journals nothing, so batches land in the order they were fetched.
+    The next hand-over collects a late answer: said, the state row stamped,
+    the orders' `changed_ids` counted with its own batch (the adaptive
+    backoff reads them); the search index and the buyers' selection read the
+    tables themselves.
+  - A claim the worker left unanswered — a deploy or a crash between its
+    claim and its stamp — is the next worker's: a batch left with it,
+    unanswered and claimed before the worker started, is claimed again,
+    oldest first, and written (every К2 write takes a batch already written
+    as written). A stop (SIGTERM) claims nothing more and gives the batch in
+    flight 8 s to finish, under Docker's ten (`k2_live::STOP_GRACE`).
+  - A refusal is nobody's write: `BatchRefused`, the step failing as a
+    failed write fails it, the data fetched again by the next sync. Two are
+    Python's on every landing (`k2_executor.PYTHON_WRITES`): `switch`, and
+    `owner`, a chain whose owner rows do not stand — its first write takes
+    the latch, and only Python takes it.
+  - A batch waiting over 10 minutes raises `rust_k2_live_waits`, a refusal
+    `rust_k2_live_refused`, both through the alert gate, one bucket and
+    group per landing, resolved by that landing's next written batch; the
+    night names both in the digest (WARN).
+  - `set k2:<landing> python` is the lever for both. Python writes, and the
+    batches left with the worker that it has not claimed, or claimed over
+    120 s ago and never answered, are stamped refused `switch` by Python:
+    none is written later over Python's write, nor holds the step once the
+    switch says rust again.
+  - Pruning never deletes a batch left with the worker (`waits`) not yet
+    answered. A live batch without `waits` nobody answered goes after an
+    hour (`rust_k2_shadow.ORPHAN_AGE_S`), past any hand-over: a step 4 batch
+    web gave up on, or one journalled before step 5b and never claimed.
+
+  For `categories` and `expense-types`, Python writes the batch itself when
+  the worker refuses it (`answer.reason`: `write`, `owner`, `payloads` —
+  named; `switch`, `revision`, `unported` — the protocol), or has not
+  claimed it in 30 s (taken back; then Python asks nobody for 5 minutes),
+  and so it does on any landing for `owner`. Each is said at ERROR, counted
+  on `meta.mirror_state['rust_k2.live']` (but `owner` on a landing outside
+  the reserve), and named by the night as `rust_k2_live_fallback` (WARN,
+  digest). A claimed batch never answered raises in the writer after 120 s
+  more, as a failed write does. The night skips a switched landing's
+  shadows; with every landing switched it compares nothing, holds no
+  writer, and journals a whole night with what the live batches say. The worker may write no
   `meta.chain_watermarks` row (no `executor:` switch is its to write). The
   loop takes the worker's own pool and opens no connection of its own: the
   login `ks_rust_worker` has four, the pool's two (`KS_PG_POOL_MAX`) and the
@@ -3190,7 +3350,10 @@ Cap what rebounds; only delete what stays deleted.
   акциях по понедельникам** (`KS_PROMO_ASK_RECIPIENTS`,
   `core.promo_asks.audience`, ревизия 0039). Правило не «нельзя расширять»,
   а «нельзя расширять молча»: список пишет человек, а не выводит код из прав
-  на вкладку.
+  на вкладку. С 10.12.2026 одно исключение *сужает*: проверки покупки на
+  сайте (`core/checkout_watch.py`) пишут только `KS_CHECKOUT_ALERT_RECIPIENTS`,
+  мимо Gate, эскалатора и журнала: одному из админов технические алерты
+  приходить не должны (правило владельца).
 - **Антишум**: health_*-блип канарейки ждёт второго зонда (`defer_flaky` —
   ежедневная 4.5-мин UTM-заморозка 05:15 и пересоздания при деплоях);
   «🫀» офсайта — еженедельно по пн; test:/deploy-test: бакеты не вызывают
@@ -5335,4 +5498,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-10 (the checkout watch: three jobs that tell `KS_CHECKOUT_ALERT_RECIPIENTS` when buying on the site breaks, `core/checkout_watch.py`); 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

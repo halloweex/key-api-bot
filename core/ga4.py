@@ -281,6 +281,11 @@ async def run_funnel(
         )
     except httpx.HTTPError as exc:
         raise GA4Unavailable(f"GA4 unreachable: {type(exc).__name__}") from exc
+    _raise_unless_ok(response)
+    return parse_funnel(response.json(), breakdown)
+
+
+def _raise_unless_ok(response: httpx.Response) -> None:
     if response.status_code != 200:
         # GA4's own message says which quota or permission; it names no secret.
         try:
@@ -288,4 +293,76 @@ async def run_funnel(
         except (ValueError, KeyError, TypeError):
             message = ""
         raise GA4Unavailable(f"GA4 answered {response.status_code}: {message}"[:300])
-    return parse_funnel(response.json(), breakdown)
+
+
+# ─── The last half hour, minute by minute ──────────────────────────────────
+#
+# The Realtime API sits in v1beta and reads the same scope. A standard
+# property sees 30 minutes of it: ``minutesAgo`` runs from "00", the minute
+# still being collected, to "29". It cannot count people per event
+# (``activeUsers`` beside ``eventName`` is refused), so what it gives is event
+# counts. Measured on 2026-12-10: one request of two events by minute, cut to
+# two countries, cost about 60 of the property's 200 000 realtime tokens a day.
+
+REALTIME_API = "https://analyticsdata.googleapis.com/v1beta"
+#: How far back a standard property's realtime report reaches, in minutes.
+REALTIME_MINUTES = 30
+
+
+def realtime_request(
+    events: Sequence[str], countries: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """The body of a realtime report: ``events`` counted per minute ago."""
+    expressions: list[Dict[str, Any]] = [{"filter": {
+        "fieldName": "eventName", "inListFilter": {"values": list(events)},
+    }}]
+    if countries:
+        expressions.append({"filter": {
+            "fieldName": "country", "inListFilter": {"values": list(countries)},
+        }})
+    return {
+        "dimensions": [{"name": "eventName"}, {"name": "minutesAgo"}],
+        "metrics": [{"name": "eventCount"}],
+        "dimensionFilter": {"andGroup": {"expressions": expressions}},
+        "minuteRanges": [{"startMinutesAgo": REALTIME_MINUTES - 1, "endMinutesAgo": 0}],
+        # Two events by thirty minutes at most; the limit only guards the shape.
+        "limit": 1000,
+    }
+
+
+def parse_realtime(payload: Dict[str, Any]) -> Dict[int, Dict[str, int]]:
+    """``{minutes ago: {event: count}}``; a minute with no event is absent."""
+    dims = [h.get("name") for h in payload.get("dimensionHeaders", [])]
+    out: Dict[int, Dict[str, int]] = {}
+    for row in payload.get("rows", []):
+        values = {name: v.get("value", "") for name, v in zip(dims, row.get("dimensionValues", []))}
+        ago = str(values.get("minutesAgo", "")).strip()
+        if not ago.isdigit():
+            continue
+        cells = row.get("metricValues", [])
+        count = int(float(cells[0].get("value", 0))) if cells else 0
+        minute = out.setdefault(int(ago), {})
+        event = str(values.get("eventName", ""))
+        minute[event] = minute.get(event, 0) + count
+    return out
+
+
+async def run_realtime(
+    client: httpx.AsyncClient,
+    token: str,
+    events: Sequence[str],
+    countries: Optional[Sequence[str]] = None,
+) -> Dict[int, Dict[str, int]]:
+    """The last 30 minutes of ``events``, parsed by ``parse_realtime``."""
+    url = f"{REALTIME_API}/properties/{property_id()}:runRealtimeReport"
+    try:
+        response = await client.post(
+            url,
+            json=realtime_request(events, countries),
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=TIMEOUT_S,
+        )
+    except httpx.HTTPError as exc:
+        raise GA4Unavailable(f"GA4 unreachable: {type(exc).__name__}") from exc
+    _raise_unless_ok(response)
+    return parse_realtime(response.json())
