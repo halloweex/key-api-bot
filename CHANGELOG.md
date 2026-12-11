@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.408
+
+
+
 ## 3.0.407
 
 - docs(cabinet): the robot only reads, whatever its user's rights
