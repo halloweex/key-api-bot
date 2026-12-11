@@ -1,0 +1,517 @@
+"""The checkout watch (`core/checkout_watch.py`): who is told, one message per
+incident, and the two checks that read data — GA4 realtime and the site's
+orders. Every value is invented."""
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+
+from core import checkout_watch as cw
+from core import ga4
+
+ROOT = Path(__file__).resolve().parents[2]
+KYIV = ZoneInfo("Europe/Kyiv")
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch):
+    for name in ("KS_CHECKOUT_ALERT_RECIPIENTS", "KS_CHECKOUT_WATCH_CART",
+                 "KS_CHECKOUT_WATCH_PROBE", "KS_CHECKOUT_WATCH_ORDERS",
+                 "KS_CHECKOUT_CART_VIEWS", "KS_CHECKOUT_CART_MINUTES",
+                 "KS_CHECKOUT_PROBE_FAILURES", "KS_CHECKOUT_ORDERS_GAP_MINUTES",
+                 "KS_CHECKOUT_ORDERS_HOURS", "KS_CHECKOUT_BLIND_MINUTES"):
+        monkeypatch.delenv(name, raising=False)
+    cw.reset_state()
+    yield
+    cw.reset_state()
+
+
+def _at(text: str) -> float:
+    """A Kyiv wall time as epoch seconds."""
+    return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=KYIV).timestamp()
+
+
+class Outbox:
+    """Stands in for the transport: what would have been sent."""
+
+    def __init__(self, delivered: int = 1) -> None:
+        self.sent: list[str] = []
+        self.delivered = delivered
+
+    async def __call__(self, text: str) -> int:
+        self.sent.append(text)
+        return self.delivered
+
+
+# ─── Who is told ────────────────────────────────────────────────────────────
+
+class TestRecipients:
+    def test_the_list_a_human_typed_and_nothing_else(self, monkeypatch):
+        monkeypatch.setenv("ADMIN_USER_IDS", "111,222")
+        monkeypatch.setenv("KS_CHECKOUT_ALERT_RECIPIENTS", " 333 ; 444,333, x1 ")
+        assert cw.recipients() == [333, 444]
+
+    def test_empty_by_default_is_nobody_never_the_admins(self, monkeypatch):
+        monkeypatch.setenv("ADMIN_USER_IDS", "111,222")
+        assert cw.recipients() == []
+
+    @pytest.mark.asyncio
+    async def test_a_send_goes_to_the_recipients_alone(self, monkeypatch):
+        seen = []
+
+        async def transport(text, parse_mode="HTML", *, chat_ids=None, **_):
+            seen.append((text, parse_mode, list(chat_ids) if chat_ids is not None else None))
+            return 1
+
+        monkeypatch.setattr("core.telegram_alerts.send_admin_message_http", transport)
+        monkeypatch.setenv("KS_CHECKOUT_ALERT_RECIPIENTS", "333")
+        assert await cw._send("hello") == 1
+        assert seen == [("hello", "HTML", [333])]
+
+    @pytest.mark.asyncio
+    async def test_with_nobody_listed_nothing_is_sent_at_all(self, monkeypatch):
+        """Not `chat_ids=None`, which the transport reads as every admin."""
+        async def transport(*_args, **_kwargs):
+            raise AssertionError("nothing may be sent without a recipient")
+
+        monkeypatch.setattr("core.telegram_alerts.send_admin_message_http", transport)
+        assert await cw._send("hello") == 0
+
+
+class TestTheOneSend:
+    """The guard `tests/unit/test_alert_recipients.py` runs over the module,
+    here in full: one `chat_ids=`, fed by `recipients()` alone, and no read of
+    the admin list anywhere in the module."""
+
+    def _tree(self) -> ast.Module:
+        return ast.parse((ROOT / "core/checkout_watch.py").read_text())
+
+    def test_one_send_and_its_audience_is_recipients(self):
+        tree = self._tree()
+        sends = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and any(kw.arg == "chat_ids" for kw in node.keywords)]
+        assert len(sends) == 1
+        (fn,) = [f for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef)
+                 and f.lineno <= sends[0].lineno <= (f.end_lineno or f.lineno)]
+        assert fn.name == "_send"
+        (value,) = [kw.value for kw in sends[0].keywords if kw.arg == "chat_ids"]
+        assert isinstance(value, ast.Name) and value.id == "readers"
+        binders = [n for n in ast.walk(fn) if isinstance(n, ast.Name)
+                   and n.id == "readers" and isinstance(n.ctx, ast.Store)]
+        assert len(binders) == 1
+        (assign,) = [n for n in ast.walk(fn) if isinstance(n, ast.Assign)
+                     and binders[0] in n.targets]
+        assert isinstance(assign.value, ast.Call) and isinstance(assign.value.func, ast.Name)
+        assert assign.value.func.id == "recipients"
+        for call in ast.walk(fn):
+            if isinstance(call, ast.Call):
+                assert all(kw.arg is not None for kw in call.keywords), "a ** splat"
+
+    def test_the_module_never_reads_the_admin_list(self):
+        tree = self._tree()
+        names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        names |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        names |= {alias.name for node in ast.walk(tree)
+                  if isinstance(node, ast.ImportFrom) for alias in node.names}
+        assert "ADMIN_USER_IDS" not in names
+        assert "send_admin_message" not in names and "raise_alert" not in names
+
+
+# ─── One incident, one message ──────────────────────────────────────────────
+
+def _fail(summary: str = "broken") -> cw.Verdict:
+    return cw.Verdict(cw.FAIL, summary, ("detail",))
+
+
+def _ok() -> cw.Verdict:
+    return cw.Verdict(cw.OK, "fine")
+
+
+class TestOneIncidentOneMessage:
+    @pytest.mark.asyncio
+    async def test_confirmed_once_announced_once_recovered_once(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.PROBE, _fail(), now=t, confirm_after=2, send=out)
+        assert out.sent == []  # one failure is not yet an incident
+        await cw.settle(cw.PROBE, _fail(), now=t + 600, confirm_after=2, send=out)
+        await cw.settle(cw.PROBE, _fail(), now=t + 1200, confirm_after=2, send=out)
+        assert len(out.sent) == 1 and out.sent[0].startswith("🛒 Checkout: broken")
+        assert out.sent[0].splitlines()[-1].startswith("→ ")
+        await cw.settle(cw.PROBE, _ok(), now=t + 1800, confirm_after=2, send=out)
+        await cw.settle(cw.PROBE, _ok(), now=t + 2400, confirm_after=2, send=out)
+        assert len(out.sent) == 2
+        assert out.sent[1] == "✅ Checkout works again: fine (stood 30 min)"
+
+    @pytest.mark.asyncio
+    async def test_a_cannot_look_between_two_failures_does_not_reset_the_count(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.PROBE, _fail(), now=t, confirm_after=2, send=out)
+        await cw.settle(cw.PROBE, cw.Verdict(cw.UNKNOWN, "429"), now=t + 600,
+                        confirm_after=2, send=out)
+        await cw.settle(cw.PROBE, _fail(), now=t + 1200, confirm_after=2, send=out)
+        assert len(out.sent) == 1
+
+    @pytest.mark.asyncio
+    async def test_an_ok_between_two_failures_does(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.PROBE, _fail(), now=t, confirm_after=2, send=out)
+        await cw.settle(cw.PROBE, _ok(), now=t + 600, confirm_after=2, send=out)
+        await cw.settle(cw.PROBE, _fail(), now=t + 1200, confirm_after=2, send=out)
+        assert out.sent == []
+
+    @pytest.mark.asyncio
+    async def test_an_alert_nobody_received_is_tried_again_and_never_recovered(self):
+        silent = Outbox(delivered=0)
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.ORDERS, _fail(), now=t, send=silent)
+        await cw.settle(cw.ORDERS, _fail(), now=t + 600, send=silent)
+        assert len(silent.sent) == 2
+        await cw.settle(cw.ORDERS, _ok(), now=t + 1200, send=silent)
+        assert len(silent.sent) == 2, "a recovery of an alert nobody read"
+
+    @pytest.mark.asyncio
+    async def test_pending_neither_starts_nor_ends_an_incident(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.CART, _fail(), now=t, send=out)
+        await cw.settle(cw.CART, cw.Verdict(cw.PENDING, "not yet"), now=t + 600, send=out)
+        assert len(out.sent) == 1
+        await cw.settle(cw.CART, _ok(), now=t + 1200, send=out)
+        assert len(out.sent) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_check_that_cannot_look_says_so_once_and_once_more_when_it_can(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        for step in range(0, 18):  # three hours of ten-minute runs, less one
+            await cw.settle(cw.CART, cw.Verdict(cw.UNKNOWN, "GA4 answered 403"),
+                            now=t + step * 600, blind_minutes=180, send=out)
+        assert out.sent == []
+        await cw.settle(cw.CART, cw.Verdict(cw.UNKNOWN, "GA4 answered 403"),
+                        now=t + 180 * 60, blind_minutes=180, send=out)
+        await cw.settle(cw.CART, cw.Verdict(cw.UNKNOWN, "GA4 answered 403"),
+                        now=t + 190 * 60, blind_minutes=180, send=out)
+        assert len(out.sent) == 1
+        assert out.sent[0].startswith("👁 Add to cart: cannot check for 3h 00m")
+        await cw.settle(cw.CART, cw.Verdict(cw.PENDING, "not yet"),
+                        now=t + 200 * 60, blind_minutes=180, send=out)
+        assert len(out.sent) == 2 and out.sent[1].startswith("✅ Add to cart: checking again")
+
+    @pytest.mark.asyncio
+    async def test_a_restart_inside_an_incident_neither_repeats_nor_loses_it(
+            self, monkeypatch, tmp_path):
+        monkeypatch.setenv("KS_ALERT_GATE_STATE_DIR", str(tmp_path))
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.ORDERS, _fail(), now=t, send=out)
+        assert json.loads((tmp_path / "checkout-watch.json").read_text())["orders"]["incident"]
+        cw.reset_state()  # the deploy
+        await cw.settle(cw.ORDERS, _fail(), now=t + 600, send=out)
+        assert len(out.sent) == 1
+        cw.reset_state()
+        await cw.settle(cw.ORDERS, _ok(), now=t + 1200, send=out)
+        assert len(out.sent) == 2 and out.sent[1].startswith("✅ Site orders works again")
+
+    @pytest.mark.asyncio
+    async def test_a_message_is_escaped_for_telegram_html(self):
+        out = Outbox()
+        await cw.settle(cw.ORDERS, _fail("a <b> & c"), now=_at("2026-12-10 12:00"), send=out)
+        assert "a &lt;b&gt; &amp; c" in out.sent[0]
+
+
+class TestTheRun:
+    @pytest.mark.asyncio
+    async def test_a_check_switched_off_asks_nothing(self, monkeypatch):
+        async def judge(*_):
+            raise AssertionError("asked")
+
+        monkeypatch.setitem(cw.JUDGES, "probe", judge)
+        assert (await cw.run(cw.PROBE))["reason"] == "switched_off"  # off by default
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_CART", "off")
+        monkeypatch.setitem(cw.JUDGES, "cart", judge)
+        assert (await cw.run(cw.CART))["reason"] == "switched_off"
+
+    @pytest.mark.asyncio
+    async def test_a_check_that_raises_is_a_check_that_cannot_look(self, monkeypatch):
+        async def judge(*_):
+            raise KeyError("boom")
+
+        monkeypatch.setitem(cw.JUDGES, "orders", judge)
+        result = await cw.run(cw.ORDERS, now=_at("2026-12-10 12:00"))
+        assert result["verdict"] == cw.UNKNOWN and "KeyError" in result["summary"]
+
+    def test_thresholds_come_from_the_environment_and_a_typo_keeps_the_default(
+            self, monkeypatch):
+        monkeypatch.setenv("KS_CHECKOUT_CART_VIEWS", "500")
+        monkeypatch.setenv("KS_CHECKOUT_ORDERS_HOURS", "10-22")
+        monkeypatch.setenv("KS_CHECKOUT_ORDERS_GAP_MINUTES", "four hours")
+        conf = cw.settings()
+        assert conf.cart_views == 500
+        assert conf.orders_hours == (10, 22)
+        assert conf.orders_gap_minutes == cw.ORDERS_GAP_MINUTES
+
+
+# ─── 1. Add to cart ─────────────────────────────────────────────────────────
+
+def _minutes(views: dict[int, int], adds: dict[int, int] | None = None) -> dict:
+    out: dict[int, dict[str, int]] = {}
+    for ago, n in views.items():
+        out.setdefault(ago, {})[cw.VIEW_ITEM] = n
+    for ago, n in (adds or {}).items():
+        out.setdefault(ago, {})[cw.ADD_TO_CART] = n
+    return out
+
+
+class TestAddToCart:
+    NOW = int(_at("2026-12-10 14:00") // 60)
+
+    def _judge(self, minutes, st, now_min, views=350, after=45):
+        return cw.cart_verdict(minutes, st, now_min=now_min, min_views=views,
+                               min_minutes=after)
+
+    def test_an_add_in_the_window_is_ok_and_counts_only_the_views_after_it(self):
+        st: dict = {}
+        verdict = self._judge(_minutes({k: 10 for k in range(30)}, {12: 3}), st, self.NOW)
+        assert verdict.status == cw.OK
+        assert st["views"] == 10 * 11  # minutes 1..11 ago; minute 0 is still open
+        assert st["stretch_start"] == self.NOW - 11
+
+    def test_the_count_carries_from_run_to_run_without_counting_a_minute_twice(self):
+        st: dict = {}
+        self._judge(_minutes({k: 4 for k in range(30)}, {25: 1}), st, self.NOW)
+        assert st["views"] == 4 * 24
+        # Ten minutes on: the add has left the window, ten new minutes came.
+        verdict = self._judge(_minutes({k: 4 for k in range(30)}), st, self.NOW + 10)
+        assert st["views"] == 4 * 34
+        assert verdict.status == cw.PENDING
+
+    def test_enough_views_and_long_enough_is_a_failure(self):
+        st: dict = {}
+        self._judge(_minutes({k: 12 for k in range(30)}, {29: 2}), st, self.NOW)
+        verdict = None
+        for step in range(1, 4):
+            verdict = self._judge(_minutes({k: 12 for k in range(30)}), st,
+                                  self.NOW + 10 * step)
+        assert verdict is not None and verdict.status == cw.FAIL
+        assert st["views"] >= 350
+        quiet = self.NOW + 30 - st["stretch_start"]
+        assert verdict.summary == f"{st['views']} product views and no add to cart for {quiet} min"
+        assert verdict.details[0].startswith("last add_to_cart ")
+
+    def test_a_burst_of_views_is_not_yet_long_enough(self):
+        st: dict = {}
+        verdict = self._judge(_minutes({k: 50 for k in range(30)}), st, self.NOW)
+        assert st["views"] == 50 * 29
+        assert verdict.status == cw.PENDING  # 29 minutes < 45
+
+    def test_a_gap_in_looking_starts_the_count_again_from_the_window(self):
+        st: dict = {}
+        self._judge(_minutes({k: 12 for k in range(30)}, {29: 1}), st, self.NOW)
+        self._judge(_minutes({k: 12 for k in range(30)}), st, self.NOW + 10)
+        before = st["views"]
+        # The next look comes 60 minutes later: what happened between is unknown.
+        verdict = self._judge(_minutes({k: 12 for k in range(30)}), st, self.NOW + 70)
+        assert st["views"] == 12 * 29 < before + 12 * 60
+        assert st["stretch_start"] == self.NOW + 70 - 29
+        assert st["last_add"] is None
+        assert verdict.status == cw.PENDING
+
+    def test_an_add_in_the_minute_still_open_counts_at_once(self):
+        st: dict = {"views": 900, "stretch_start": self.NOW - 200,
+                    "counted_through": self.NOW - 11}
+        verdict = self._judge(_minutes({0: 1}, {0: 1}), st, self.NOW)
+        assert verdict.status == cw.OK and st["views"] == 0
+
+
+class TestTheRealtimeReport:
+    def test_the_request_counts_two_events_per_minute_in_two_countries(self):
+        body = ga4.realtime_request(("view_item", "add_to_cart"), ("Ukraine", "(not set)"))
+        assert [d["name"] for d in body["dimensions"]] == ["eventName", "minutesAgo"]
+        assert body["metrics"] == [{"name": "eventCount"}]
+        assert body["minuteRanges"] == [{"startMinutesAgo": 29, "endMinutesAgo": 0}]
+        filters = [e["filter"] for e in body["dimensionFilter"]["andGroup"]["expressions"]]
+        assert {f["fieldName"]: f["inListFilter"]["values"] for f in filters} == {
+            "eventName": ["view_item", "add_to_cart"], "country": ["Ukraine", "(not set)"]}
+
+    def test_the_answer_is_read_minute_by_minute(self):
+        payload = {
+            "dimensionHeaders": [{"name": "eventName"}, {"name": "minutesAgo"}],
+            "metricHeaders": [{"name": "eventCount", "type": "TYPE_INTEGER"}],
+            "rows": [
+                {"dimensionValues": [{"value": "view_item"}, {"value": "05"}],
+                 "metricValues": [{"value": "12"}]},
+                {"dimensionValues": [{"value": "add_to_cart"}, {"value": "05"}],
+                 "metricValues": [{"value": "3"}]},
+                {"dimensionValues": [{"value": "view_item"}, {"value": "00"}],
+                 "metricValues": [{"value": "1"}]},
+                {"dimensionValues": [{"value": "view_item"}, {"value": "x"}],
+                 "metricValues": [{"value": "9"}]},
+            ],
+        }
+        assert ga4.parse_realtime(payload) == {
+            5: {"view_item": 12, "add_to_cart": 3}, 0: {"view_item": 1}}
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_is_ga4_unavailable_with_google_s_message(self, monkeypatch):
+        monkeypatch.setenv("KS_GA4_PROPERTY_ID", "123")
+        asked = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            asked.append(str(request.url))
+            return httpx.Response(403, json={"error": {"message": "no access"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(ga4.GA4Unavailable, match="403: no access"):
+                await ga4.run_realtime(client, "t", ("view_item",))
+        assert asked == [
+            "https://analyticsdata.googleapis.com/v1beta/properties/123:runRealtimeReport"]
+
+    @pytest.mark.asyncio
+    async def test_without_ga4_the_check_cannot_look(self, monkeypatch):
+        monkeypatch.setenv("KS_GA4_PROPERTY_ID", "")
+        verdict = await cw.judge_cart({}, _at("2026-12-10 12:00"), cw.settings())
+        assert verdict.status == cw.UNKNOWN and "not configured" in verdict.summary
+
+
+# ─── 3. Site orders ─────────────────────────────────────────────────────────
+
+class TestActiveMinutes:
+    def test_a_night_is_not_a_gap(self):
+        assert cw.active_minutes(_at("2026-12-09 22:00"), _at("2026-12-10 10:00"),
+                                 (9, 23)) == 60 + 60
+
+    def test_inside_one_day(self):
+        assert cw.active_minutes(_at("2026-12-10 08:30"), _at("2026-12-10 12:15"),
+                                 (9, 23)) == 195
+
+    def test_hours_to_midnight_count_the_last_hour(self):
+        assert cw.active_minutes(_at("2026-12-09 22:00"), _at("2026-12-10 10:00"),
+                                 (9, 24)) == 120 + 60
+
+    def test_the_spring_night_is_an_hour_short_and_the_autumn_one_an_hour_long(self):
+        assert cw.active_minutes(_at("2026-03-29 00:00"), _at("2026-03-30 00:00"),
+                                 (0, 24)) == 23 * 60
+        assert cw.active_minutes(_at("2026-10-25 00:00"), _at("2026-10-26 00:00"),
+                                 (0, 24)) == 25 * 60
+
+    def test_backwards_is_nothing(self):
+        assert cw.active_minutes(_at("2026-12-10 12:00"), _at("2026-12-10 11:00"),
+                                 (9, 23)) == 0
+
+
+class TestSiteOrders:
+    def _judge(self, last, now, synced=None, gap=240):
+        st: dict = {}
+        verdict = cw.orders_verdict(
+            {"last_order_at": _at(last) if last else None,
+             "sync_at": _at(synced) if synced else _at(now) - 60},
+            st, now=_at(now), gap_minutes=gap, hours=(9, 23))
+        return verdict, st
+
+    def test_a_recent_order_is_ok(self):
+        verdict, st = self._judge("2026-12-10 11:00", "2026-12-10 13:00")
+        assert verdict.status == cw.OK
+        assert st["last_order_at"] == _at("2026-12-10 11:00")
+
+    def test_a_daytime_gap_past_the_threshold_fails(self):
+        verdict, _ = self._judge("2026-12-10 10:00", "2026-12-10 14:10")
+        assert verdict.status == cw.FAIL
+        assert verdict.summary == "no site order for 4h 10m"
+        assert verdict.details[0] == "last at 10:00"
+
+    def test_by_default_the_hour_before_midnight_counts(self):
+        # 23-24 brings as many site orders as 09-10 (90 days to 2026-12-10).
+        assert cw.ORDERS_HOURS == (9, 24)
+        verdict = cw.orders_verdict(
+            {"last_order_at": _at("2026-12-10 19:20"), "sync_at": _at("2026-12-10 23:29")},
+            {}, now=_at("2026-12-10 23:30"), gap_minutes=240, hours=cw.ORDERS_HOURS)
+        assert verdict.status == cw.FAIL
+        assert verdict.details[1] == "250 min of it in 09-24"
+
+    def test_an_evening_order_and_a_quiet_night_is_not_a_failure_in_the_morning(self):
+        verdict, _ = self._judge("2026-12-09 21:30", "2026-12-10 10:00")
+        assert verdict.status == cw.OK  # 90 + 60 daytime minutes
+
+    def test_an_order_sync_that_stopped_is_no_verdict(self):
+        verdict, _ = self._judge("2026-12-10 08:00", "2026-12-10 14:00",
+                                 synced="2026-12-10 13:00")
+        assert verdict.status == cw.UNKNOWN
+        assert "has not landed for 1h 00m" in verdict.summary
+
+    def test_no_order_at_all_is_no_verdict(self):
+        verdict, _ = self._judge(None, "2026-12-10 14:00")
+        assert verdict.status == cw.UNKNOWN
+
+    @pytest.mark.asyncio
+    async def test_postgres_refused_is_no_verdict(self, monkeypatch):
+        async def refused():
+            raise ConnectionRefusedError("no")
+
+        monkeypatch.setattr(cw, "read_order_facts", refused)
+        verdict = await cw.judge_orders({}, _at("2026-12-10 12:00"), cw.settings())
+        assert verdict.status == cw.UNKNOWN and "ConnectionRefusedError" in verdict.summary
+
+    def test_the_query_asks_shopify_orders_and_the_sync_stamp(self):
+        sql = " ".join(cw.ORDER_FACTS_SQL.split())
+        assert "FROM bronze.orders WHERE source_id = $1" in sql
+        assert "key = 'last_sync_orders'" in sql
+
+    def test_the_order_step_s_success_is_read_without_starting_a_sync(self, monkeypatch):
+        import sys
+        import types
+
+        step = types.SimpleNamespace(last_ok_at=datetime(2026, 12, 10, 12, tzinfo=KYIV))
+        fake = types.ModuleType("core.sync_service")
+        setattr(fake, "_sync_service", types.SimpleNamespace(orders_step=step))
+        monkeypatch.setitem(sys.modules, "core.sync_service", fake)
+        assert cw._order_step_ok_at() == step.last_ok_at
+        monkeypatch.setitem(sys.modules, "core.sync_service", types.ModuleType("x"))
+        assert cw._order_step_ok_at() is None
+
+
+# ─── The schedule ───────────────────────────────────────────────────────────
+
+def _registered():
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+    from core.scheduler import SCHEDULER_TIMEZONE, BackgroundScheduler
+
+    scheduler = BackgroundScheduler()
+    scheduler._scheduler = AsyncIOScheduler(timezone=SCHEDULER_TIMEZONE)
+    asyncio.run(scheduler._register_jobs())
+    return scheduler
+
+
+class TestTheSchedule:
+    def test_each_check_is_its_own_job_every_ten_minutes(self):
+        s = _registered()
+        bodies = {"checkout_cart_watch": "_run_checkout_cart_watch",
+                  "checkout_probe": "_run_checkout_probe",
+                  "checkout_orders_watch": "_run_checkout_orders_watch"}
+        for job_id, body in bodies.items():
+            job = s._scheduler.get_job(job_id)
+            assert job is not None, job_id
+            assert job.func.__wrapped__.__name__ == body
+            assert s._trigger_cadence_s(job.trigger) == 600
+
+    def test_the_registered_job_runs_its_check(self, monkeypatch):
+        ran = []
+
+        async def fake_run(check, **_):
+            ran.append(check.name)
+            return {"verdict": "ok"}
+
+        monkeypatch.setattr(cw, "run", fake_run)
+        job = _registered()._scheduler.get_job("checkout_orders_watch")
+        assert asyncio.run(job.func()) == {"verdict": "ok"}
+        assert ran == ["orders"]
