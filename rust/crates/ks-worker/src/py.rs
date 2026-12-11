@@ -15,7 +15,12 @@
 //! - [`decimal_text`]: what `decimal.Decimal(str)` reads, up to the number.
 //! - [`int_of_text`]: `int(str)`, base 10.
 //! - [`isspace`] and [`strip`]: `str.isspace()` and `str.strip()`.
-//! - `str.title()`: [`title`], by CPython's casing.
+//! - `str.title()`: [`title`], by CPython's casing; `str.lower()`:
+//!   [`lower`], by the same.
+//! - `str.isdigit()`: [`isdigit`].
+//! - For К3's UTM parse ([`crate::utm`]), what `re` reads in a `str`
+//!   pattern: [`is_word`] is `\w` (and so `\b`), [`isspace`] is `\s` too,
+//!   and [`matches_ignoring_case`] a letter under `(?i:…)`.
 //!
 //! Each builtin reads whitespace and underscores by rules of its own, and
 //! they stay apart here: `float()` and `int()` take an underscore only
@@ -49,6 +54,13 @@ pub struct Unicode {
     case_ignorable: Vec<(u32, u32)>,
     lower: HashMap<char, String>,
     title: HashMap<char, String>,
+    /// What `re` matches `\w` with in a `str` pattern.
+    word: Vec<(u32, u32)>,
+    /// The characters `str.isdigit()` takes.
+    digit: Vec<(u32, u32)>,
+    /// Each letter `core/utm_classify.py` reads under `(?i:…)`, and every
+    /// character `re` matches it with.
+    ignorecase: HashMap<char, Vec<char>>,
 }
 
 impl Unicode {
@@ -103,6 +115,33 @@ impl Unicode {
                     .ok_or_else(|| format!("decimal_runs: {start} is not a code point"))
             })
             .collect::<Result<Vec<u32>, String>>()?;
+        let ignorecase = json
+            .get("ignorecase")
+            .and_then(Value::as_object)
+            .ok_or("ignorecase is not an object")?
+            .iter()
+            .map(|(letter, matched)| {
+                let mut letters = letter.chars();
+                let (Some(letter), None) = (letters.next(), letters.next()) else {
+                    return Err(format!("ignorecase: {letter} is not one letter"));
+                };
+                let matched = matched
+                    .as_array()
+                    .ok_or_else(|| format!("ignorecase: {letter} is not a list"))?
+                    .iter()
+                    .map(|hex| {
+                        hex.as_str()
+                            .ok_or_else(|| format!("ignorecase: {hex} is not text"))
+                            .and_then(code)
+                            .and_then(|code| {
+                                char::from_u32(code)
+                                    .ok_or_else(|| format!("ignorecase: {code:X} is no character"))
+                            })
+                    })
+                    .collect::<Result<Vec<char>, String>>()?;
+                Ok((letter, matched))
+            })
+            .collect::<Result<HashMap<char, Vec<char>>, String>>()?;
         Ok(Unicode {
             unicode_version: json
                 .get("unicode_version")
@@ -114,6 +153,9 @@ impl Unicode {
             case_ignorable: ranges("case_ignorable")?,
             lower: mapping("lower")?,
             title: mapping("title")?,
+            word: ranges("word")?,
+            digit: ranges("digit")?,
+            ignorecase,
         })
     }
 
@@ -192,6 +234,63 @@ fn final_sigma(chars: &[char], at: usize) -> char {
         final_ = after.is_none_or(|c| !is_cased(*c));
     }
     if final_ { '\u{3c2}' } else { '\u{3c3}' }
+}
+
+/// `str.lower()`: CPython's `do_lower`. Each character by its full mapping
+/// (`İ` lowercases to `i̇`, two characters), a capital sigma by the
+/// final-sigma rule (`handle_capital_sigma`).
+pub fn lower(text: &str) -> String {
+    const CAPITAL_SIGMA: char = '\u{3a3}';
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lowered = String::with_capacity(text.len());
+    for (at, &c) in chars.iter().enumerate() {
+        if c == CAPITAL_SIGMA {
+            lowered.push(final_sigma(&chars, at));
+        } else {
+            match UNICODE.lower.get(&c) {
+                Some(mapped) => lowered.push_str(mapped),
+                None => lowered.push(c),
+            }
+        }
+    }
+    lowered
+}
+
+/// `\w` in a `str` pattern (`SRE_UNI_IS_WORD`: `str.isalnum()` or `_`), as
+/// `re` itself matches it. Not Rust's `\w`, which takes the combining marks,
+/// the joiners and every connector punctuation and leaves out `½` and `²`.
+pub fn is_word(c: char) -> bool {
+    in_ranges(&UNICODE.word, u32::from(c))
+}
+
+/// `str.isdigit()`: one character or more, each a digit (a decimal one, or
+/// one like `²` or `①` that `int()` does not read).
+pub fn isdigit(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| in_ranges(&UNICODE.digit, u32::from(c)))
+}
+
+/// Whether `re` matches `c` with the letter `letter` under `(?i:…)` in a
+/// `str` pattern: `i` takes `İ` and `ı` as well as `I`. Answered only for
+/// the letters `core/utm_classify.py` reads so (the contract's
+/// `ignorecase`); any other is matched as itself.
+pub fn matches_ignoring_case(letter: char, c: char) -> bool {
+    match UNICODE.ignorecase.get(&letter) {
+        Some(matched) => matched.contains(&c),
+        None => c == letter,
+    }
+}
+
+/// The letters [`matches_ignoring_case`] answers from the interpreter.
+pub fn letters_ignoring_case() -> Vec<char> {
+    let mut letters: Vec<char> = UNICODE.ignorecase.keys().copied().collect();
+    letters.sort_unstable();
+    letters
 }
 
 /// `_PyUnicode_TransformDecimalAndSpaceToASCII`, which `float()` and

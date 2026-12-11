@@ -2,9 +2,12 @@
 
 `rust/contract/py.json` carries the Unicode tables `ks_worker::py` reads
 (decimal digits, whitespace, the cased and case-ignorable characters, the
-lower- and titlecase mappings) and CPython's answers to `int(str)`,
-`float(str)`, `Decimal(str)` and `str.title()` over text outside ASCII, which
-`rust/crates/ks-worker/tests/py_contract.rs` holds the port to (К2 step 5a).
+lower- and titlecase mappings; and for К3's UTM parse, the characters `re`
+matches its word and space classes and each case-insensitive letter with,
+and `str.isdigit()`'s) and CPython's answers to `int(str)`, `float(str)`,
+`Decimal(str)`, `str.title()` and `str.lower()` over text outside ASCII,
+which `rust/crates/ks-worker/tests/py_contract.rs` holds the port to (К2
+step 5a, К3 step 1).
 This holds the file to the Python the app runs: a CPython whose Unicode moved
 fails here first, with the command that regenerates the file — and the Rust
 suite then fails until the port follows.
