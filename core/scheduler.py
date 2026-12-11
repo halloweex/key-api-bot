@@ -1131,6 +1131,52 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: KeyCRM's payment journal, the entries no order carries
+        # (nightly at 02:20 Kyiv), revision 0047.
+        #
+        # Every kind read whole through the view-only robot's session, three
+        # seconds a request, about six minutes (`core/finance_journal.py`).
+        # Never raises: a failure is its stamp in `meta.mirror_state` and
+        # `/api/health`'s `finance_journal` block.
+        from core.finance_journal import RUN_AT as JOURNAL_RUN_AT
+
+        self._add_job(
+            job_id="finance_journal_sync",
+            name="Finance journal import",
+            description=("KeyCRM's general expenses and the journal's other entries no "
+                         "order carries, into bronze.finance_payments"),
+            func=self._run_finance_journal_sync,
+            trigger=CronTrigger(hour=JOURNAL_RUN_AT.hour, minute=JOURNAL_RUN_AT.minute),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Jobs: is buying on the site broken? (every ten minutes on the
+        # clock, `core/checkout_watch.py`)
+        #
+        # Three checks, each its own job and its own switch: add to cart in
+        # GA4 realtime, the checkout probe (off until KS_CHECKOUT_WATCH_PROBE
+        # is on: it puts an item in a cart), and the gap since the last site
+        # order. They tell KS_CHECKOUT_ALERT_RECIPIENTS and nobody else, keep
+        # one incident to one message in `data/checkout-watch.json`, and never
+        # raise. The probe runs five minutes off the other two.
+        from core import checkout_watch
+
+        for check, method, minute in (
+            (checkout_watch.CART, self._run_checkout_cart_watch, "*/10"),
+            (checkout_watch.PROBE, self._run_checkout_probe, "5-59/10"),
+            (checkout_watch.ORDERS, self._run_checkout_orders_watch, "*/10"),
+        ):
+            self._add_job(
+                job_id=check.job_id,
+                name=f"Checkout watch: {check.title.lower()}",
+                description=f"Alert when buying on the site breaks: {check.title.lower()}",
+                func=method,
+                trigger=CronTrigger(minute=minute),
+                max_instances=1,
+                coalesce=True,
+            )
+
         # Job: Memory monitor (every 30 minutes)
         # Reads cgroup memory stats and alerts admin via Telegram
         # when usage crosses warning/critical thresholds
@@ -1545,6 +1591,42 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await run_sync()
+
+    async def _run_finance_journal_sync(self) -> Dict[str, Any]:
+        """KeyCRM's payment journal, the entries no order carries (revision
+        0047, `core/finance_journal.py`).
+
+        Never raises, as `_run_bank_statement_sync` does not: a cabinet or
+        Postgres fault is the import's stamp and its result's `error`. No
+        heavy lock: it reads KeyCRM and writes only its own table."""
+        from core.finance_journal import run_sync
+
+        with correlation_context():
+            return await run_sync()
+
+    async def _run_checkout_cart_watch(self) -> Dict[str, Any]:
+        """Product views with no add to cart, from GA4 realtime
+        (`core/checkout_watch.py`). Never raises; no heavy lock."""
+        from core import checkout_watch
+
+        with correlation_context():
+            return await checkout_watch.run(checkout_watch.CART)
+
+    async def _run_checkout_probe(self) -> Dict[str, Any]:
+        """A cart, the storefront and Chekly's checkout, as a customer meets
+        them (`core/checkout_probe.py`). Never raises; no heavy lock."""
+        from core import checkout_watch
+
+        with correlation_context():
+            return await checkout_watch.run(checkout_watch.PROBE)
+
+    async def _run_checkout_orders_watch(self) -> Dict[str, Any]:
+        """The daytime gap since the last site order (`core/checkout_watch.py`).
+        Never raises; no heavy lock."""
+        from core import checkout_watch
+
+        with correlation_context():
+            return await checkout_watch.run(checkout_watch.ORDERS)
 
     async def _run_promo_weekly_ask(self) -> Dict[str, Any]:
         """Ask about the next two weeks' promotions, once an ISO week

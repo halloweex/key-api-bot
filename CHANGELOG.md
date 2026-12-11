@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.406
+
+- fix(checkout): site orders counted to midnight; 240 minutes calibrated on 90 days of orders
+- feat(checkout): three checks that tell one person when buying on the site breaks
+
+
+## 3.0.405
+
+- fix(finance): a night may delete at most 5 % of a journal kind
+- feat(finance): the general expenses, through the robot (revision 0047)
+- feat(keycrm): the robot's session with KeyCRM's web cabinet (not wired yet)
+
+
 ## 3.0.404
 
 - test(rust-k2): a manager's -0 is Python's 0 on both sides now
