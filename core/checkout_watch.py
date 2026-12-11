@@ -1,7 +1,7 @@
-"""Is buying on the site broken? Three checks, and one person told.
+"""Is buying on the site broken? Four checks, and one person told.
 
 The owner asked on 2026-12-10 to hear at once when buying on
-koreanstory.com.ua breaks. Three jobs of `core/scheduler.py`, every ten
+koreanstory.com.ua breaks. Four jobs of `core/scheduler.py`, every ten
 minutes, each with its own switch:
 
 1. **Add to cart** (`checkout_cart_watch`, GA4 realtime). Product views keep
@@ -30,6 +30,17 @@ minutes, each with its own switch:
    1.4-2.0 an hour from 09 to midnight, 23-24 as many as 09-10, so the last
    hour counts. An outage that starts before 20:00 is told after 220-240
    minutes; one that starts later, the next morning.
+4. **Chekly's script** (`checkout_script_watch`, the shop's cart page). The
+   page loads Chekly's script exactly once, from the block their app keeps
+   in the theme's `layout/theme.liquid`. With none, Chekly's redirect to its
+   checkout is gone, in Chekly's words, and what falls through to Shopify's
+   own checkout still makes orders, so the third check stays quiet. Twice is
+   what 2026-12-11 brought: the theme loaded the script from a snippet of
+   its own, Chekly's check looks in theme.liquid, their app added its block
+   there, and for an hour and a half every page started the script twice;
+   it has no guard against that. An incident after `SCRIPT_FAILURES` (2)
+   readings in a row. One GET of the page, about 140 KB on the wire: no
+   cart, no JavaScript, no analytics visit.
 
 **Who is told: `KS_CHECKOUT_ALERT_RECIPIENTS`, and nobody else.** Not through
 `core.alerting.raise_alert`: the Gate sends to every admin, the escalator
@@ -51,7 +62,7 @@ and once more when it can look again. The state survives restarts in
 `data/checkout-watch.json` (`KS_ALERT_GATE_STATE_DIR`, the Gate's directory;
 empty keeps it in memory, the test suite's setting): a deploy inside an
 incident neither repeats the alert nor loses the recovery. The file holds
-three entries, whatever happens.
+four entries, whatever happens.
 
 Never raises: a check that raises is an unknown verdict, logged.
 """
@@ -61,6 +72,7 @@ import html
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import time
@@ -117,6 +129,7 @@ async def _send(text: str) -> int:
 CART_VIEWS = 350
 CART_MINUTES = 45
 PROBE_FAILURES = 2
+SCRIPT_FAILURES = 2
 ORDERS_GAP_MINUTES = 240
 ORDERS_HOURS: Tuple[int, int] = (9, 24)
 SYNC_FRESH_MINUTES = 20
@@ -177,6 +190,7 @@ class Settings:
     cart_views: int
     cart_minutes: int
     probe_failures: int
+    script_failures: int
     orders_gap_minutes: int
     orders_hours: Tuple[int, int]
     blind_minutes: int
@@ -188,6 +202,7 @@ def settings() -> Settings:
         cart_views=_number("KS_CHECKOUT_CART_VIEWS", CART_VIEWS, 50, 100_000),
         cart_minutes=_number("KS_CHECKOUT_CART_MINUTES", CART_MINUTES, 10, 24 * 60),
         probe_failures=_number("KS_CHECKOUT_PROBE_FAILURES", PROBE_FAILURES, 1, 100),
+        script_failures=_number("KS_CHECKOUT_SCRIPT_FAILURES", SCRIPT_FAILURES, 1, 100),
         orders_gap_minutes=_number("KS_CHECKOUT_ORDERS_GAP_MINUTES", ORDERS_GAP_MINUTES,
                                    30, 24 * 60),
         orders_hours=_hours("KS_CHECKOUT_ORDERS_HOURS", ORDERS_HOURS),
@@ -244,7 +259,14 @@ ORDERS = Check(
     "right, place a test order",
     "check the order sync: /api/health and the web log",
 )
-CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS)
+SCRIPT = Check(
+    "script", "checkout_script_watch", "Chekly script", "KS_CHECKOUT_WATCH_SCRIPT", True,
+    "look at the theme's last changes (koreanstory-shopify): Chekly's block "
+    "belongs in layout/theme.liquid, once",
+    "open koreanstory.com.ua/cart yourself; if it loads, the shop is refusing "
+    "this server",
+)
+CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS, SCRIPT)
 
 
 def enabled(check: Check) -> bool:
@@ -605,9 +627,9 @@ def orders_verdict(facts: Dict[str, Optional[float]], st: Dict[str, Any], *,
 
 
 def _others_line() -> str:
-    """What the other two checks say, for the person deciding where to look."""
+    """What the other checks say, for the person deciding where to look."""
     parts = []
-    for check in (CART, PROBE):
+    for check in (CART, PROBE, SCRIPT):
         if not enabled(check):
             continue
         incident = _section(check.name).get("incident")
@@ -625,6 +647,94 @@ async def judge_orders(st: Dict[str, Any], now: float, conf: Settings) -> Verdic
                           hours=conf.orders_hours)
 
 
+# ─── 4. Chekly's script on the cart page ────────────────────────────────────
+
+STOREFRONT_PAGE = "https://koreanstory.com.ua/cart"
+STOREFRONT_AGENT = "KoreanStory-CheckoutWatch/1.0 (uptime check; reads one page, no cart)"
+STOREFRONT_TIMEOUT_S = 20.0
+#: The transport the page is asked through; None is the network. For tests.
+_storefront_transport: Optional[httpx.AsyncBaseTransport] = None
+
+_SCRIPT_TAG = re.compile(r"<script\b[^>]*>", re.IGNORECASE)
+_CHEKLY_SRC = re.compile(r"""\bsrc\s*=\s*["']?[^"'\s>]*chekly-script""", re.IGNORECASE)
+_THEME = re.compile(r"Shopify\.theme\s*=\s*(\{[^;]*?\})\s*;")
+
+
+def chekly_loaders(page: str) -> int:
+    """How many `<script>` tags on `page` load Chekly's script: those whose
+    `src` names chekly-script, or that carry Chekly's `data-chekly-script`.
+    A mention in the page's text is not a tag, and the theme's Liquid
+    comments never reach the page."""
+    count = 0
+    for tag in _SCRIPT_TAG.finditer(page):
+        text = tag.group(0)
+        if "data-chekly-script" in text.lower() or _CHEKLY_SRC.search(text):
+            count += 1
+    return count
+
+
+def _theme_of(page: str) -> Optional[str]:
+    """The published theme's name, from the page's `Shopify.theme`."""
+    match = _THEME.search(page)
+    if match is None:
+        return None
+    try:
+        theme = json.loads(match.group(1))
+    except ValueError:
+        return None
+    name = theme.get("name") if isinstance(theme, dict) else None
+    return str(name) if name else None
+
+
+def script_verdict(status: int, page: str, path: str = "/cart") -> Verdict:
+    """What the cart page says about Chekly's script.
+
+    Anything but the storefront's page answered 200 is no verdict: a 429 or a
+    challenge refuses this server, not the customers. A redirect to another
+    page of the shop (`/password`, when the shop is closed) is judged, and
+    named."""
+    if status != 200:
+        refused = ", rate limited" if status == 429 else ""
+        return Verdict(UNKNOWN, f"the cart page answered {status}{refused}")
+    if "Shopify.theme" not in page:
+        return Verdict(UNKNOWN, "the cart page is not the shop's storefront")
+    loaders = chekly_loaders(page)
+    theme = _theme_of(page)
+    details = []
+    if path.rstrip("/") != "/cart":
+        details.append(f"redirected to {path}")
+    if theme:
+        details.append(f"theme {theme}")
+    evidence = {"loaders": loaders, "theme": theme}
+    if loaders == 1:
+        return Verdict(OK, "loads once on the cart page", evidence=evidence)
+    summary = ("not on the cart page" if loaders == 0
+               else f"loads {loaders} times on the cart page")
+    return Verdict(FAIL, summary, tuple(details), evidence)
+
+
+async def read_storefront() -> Tuple[int, str, str]:
+    """The cart page: its status, its HTML and the path it ended on. Nothing
+    kept between runs and no JavaScript run: no cart, no analytics visit."""
+    async with httpx.AsyncClient(timeout=STOREFRONT_TIMEOUT_S,
+                                 headers={"User-Agent": STOREFRONT_AGENT},
+                                 follow_redirects=True,
+                                 transport=_storefront_transport) as http:
+        response = await http.get(STOREFRONT_PAGE)
+        return response.status_code, response.text, response.url.path
+
+
+async def judge_script(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
+    try:
+        status, page, path = await read_storefront()
+    except httpx.TimeoutException:
+        return Verdict(UNKNOWN,
+                       f"the cart page did not answer in {int(STOREFRONT_TIMEOUT_S)} s")
+    except httpx.HTTPError as exc:
+        return Verdict(UNKNOWN, f"the cart page is unreachable ({type(exc).__name__})")
+    return script_verdict(status, page, path)
+
+
 # ─── The jobs ───────────────────────────────────────────────────────────────
 
 Judge = Callable[[Dict[str, Any], float, Settings], Awaitable[Verdict]]
@@ -633,6 +743,7 @@ JUDGES: Dict[str, Judge] = {
     CART.name: judge_cart,
     PROBE.name: judge_probe,
     ORDERS.name: judge_orders,
+    SCRIPT.name: judge_script,
 }
 
 
@@ -651,7 +762,8 @@ async def run(check: Check, *, now: Optional[float] = None) -> Dict[str, Any]:
     try:
         return await settle(
             check, verdict, now=now,
-            confirm_after=conf.probe_failures if check is PROBE else 1,
+            confirm_after={PROBE.name: conf.probe_failures,
+                           SCRIPT.name: conf.script_failures}.get(check.name, 1),
             blind_minutes=conf.blind_minutes)
     except Exception as exc:  # noqa: BLE001 — never the scheduler's failure
         logger.exception("checkout watch %s could not settle", check.name)
