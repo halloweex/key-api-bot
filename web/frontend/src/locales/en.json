@@ -435,7 +435,7 @@
   "inventory.turnover.topExcess": "Top Capital Traps",
   "inventory.turnover.turnoverRatio": "Turnover Ratio",
   "inventory.turnover.zeroVelocity": "Zero Velocity",
-  "inventory.uncategorized": "Uncategorized",
+  "category.none": "Uncategorized",
   "inventory.sectionsLabel": "Inventory sections",
   "inventory.section.restock": "Restock",
   "inventory.section.overview": "Overview",
