@@ -184,7 +184,7 @@ class HealthResponse(BaseModel):
         None,
         description=(
             "The nightly import of KeyCRM's payment journal, the entries no "
-            "order carries, through the view-only robot (revision 0047, job "
+            "order carries, through the robot's session (revision 0047, job "
             "`finance_journal_sync`). `{\"configured\": false}` without "
             "`KEYCRM_ROBOT_USERNAME`, `KEYCRM_ROBOT_PASSWORD` or `KS_PG_DSN`. "
             "Configured, also: `last_ok_age_s` and `last_attempt_age_s` "
@@ -199,7 +199,7 @@ class HealthResponse(BaseModel):
         None,
         description=(
             "The nightly import of KeyCRM's stock movements other than sales, "
-            "with their positions, through the view-only robot (revision "
+            "with their positions, through the robot's session (revision "
             "0048, job `goods_movements_sync`). `{\"configured\": false}` "
             "without `KEYCRM_ROBOT_USERNAME`, `KEYCRM_ROBOT_PASSWORD` or "
             "`KS_PG_DSN`. Configured, also: `last_ok_age_s` and "

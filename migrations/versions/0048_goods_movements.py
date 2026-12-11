@@ -13,7 +13,8 @@ was the owner's next choice on 2026-12-11. KeyCRM's public API has no stock
 movements (its support, 2026-12-08: the feature requests FR-2955 and FR-3089,
 with no date). The web cabinet lists them, `GET /stocks/movements` (KeyCRM's
 «Рух товарів»), each movement's positions at `GET /stocks/inventories/{id}`,
-and the view-only robot (`core/keycrm_cabinet.py`) reads both.
+and the robot's session (`core/keycrm_cabinet.py`), which only reads, reads
+both.
 
 Read as the robot on 2026-12-11: about 4 900 manual stock edits (`edit`,
 from the first stock entered in December 2023 to this week), a few dozen
@@ -147,7 +148,7 @@ CREATE TABLE IF NOT EXISTS bronze.goods_movements (
 )""",
     """
 COMMENT ON TABLE bronze.goods_movements IS
-  'KeyCRM''s stock movements of the kinds no sale is (manual edits, receipts, transfers between warehouses, stocktakings and their cancellations), as the web cabinet''s GET /stocks/movements lists them to a view-only robot user (revision 0048). comment names people. Never deleted: one KeyCRM stops listing keeps its row with an old last_seen_at. One writer, core.goods_movements.'""",
+  'KeyCRM''s stock movements of the kinds no sale is (manual edits, receipts, transfers between warehouses, stocktakings and their cancellations), as the web cabinet''s GET /stocks/movements lists them to the robot''s session (revision 0048). comment names people. Never deleted: one KeyCRM stops listing keeps its row with an old last_seen_at. One writer, core.goods_movements.'""",
     """
 COMMENT ON COLUMN bronze.goods_movements.created_at IS
   'When the movement was made, in UTC. The cabinet writes it with no zone, and it is UTC.'""",
@@ -173,7 +174,7 @@ CREATE TABLE IF NOT EXISTS bronze.goods_movement_lines (
 )""",
     """
 COMMENT ON TABLE bronze.goods_movement_lines IS
-  'The positions of bronze.goods_movements, as the web cabinet serves them to the view-only robot (revision 0048). Replaced per movement when the movement is re-read. One writer, core.goods_movements.'""",
+  'The positions of bronze.goods_movements, as the web cabinet serves them to the robot''s session (revision 0048). Replaced per movement when the movement is re-read. One writer, core.goods_movements.'""",
     """
 COMMENT ON COLUMN bronze.goods_movement_lines.quantity IS
   'The signed change. A transfer lists each offer twice, out of one warehouse and into the other.'""",

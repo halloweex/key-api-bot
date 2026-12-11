@@ -3,8 +3,9 @@ nightly: the job `goods_movements_sync` (revision 0048).
 
 KeyCRM's public API has no stock movements (its support, 2026-12-08: the
 feature requests FR-2955 and FR-3089, with no date). The web cabinet lists
-them, KeyCRM's «Рух товарів», and the view-only robot (`core/keycrm_cabinet.py`)
-reads them as it reads the payment journal (`core/finance_journal.py`). This
+them, KeyCRM's «Рух товарів», and the robot's session (`core/keycrm_cabinet.py`),
+which only reads, reads them as it reads the payment journal
+(`core/finance_journal.py`). This
 job keeps the kinds a sale is not (`EVENTS`, as the cabinet's filter names
 them) in `bronze.goods_movements`, and each one's positions in
 `bronze.goods_movement_lines`. The sales and the cancelled sales stay out:

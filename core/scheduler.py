@@ -1134,8 +1134,9 @@ class BackgroundScheduler:
         # Job: KeyCRM's payment journal, the entries no order carries
         # (nightly at 02:20 Kyiv), revision 0047.
         #
-        # Every kind read whole through the view-only robot's session, three
-        # seconds a request, about six minutes (`core/finance_journal.py`).
+        # Every kind read whole through the robot's session, which only
+        # reads, three seconds a request, about six minutes
+        # (`core/finance_journal.py`).
         # Never raises: a failure is its stamp in `meta.mirror_state` and
         # `/api/health`'s `finance_journal` block.
         from core.finance_journal import RUN_AT as JOURNAL_RUN_AT

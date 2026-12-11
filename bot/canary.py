@@ -1043,7 +1043,7 @@ def check_bank_statement(payload: Optional[dict]) -> "list[tuple[str, str]]":
 
 
 # KeyCRM's payment journal (revision 0047, `core/finance_journal.py`), read
-# through the view-only robot once a night. Failing: two nights in a row
+# through the robot's session once a night. Failing: two nights in a row
 # failed, the last success over 30 hours old or never. Stalled: no success
 # for 50 hours, two nights, whether or not a run was attempted. KeyCRM keeps
 # the journal, so nothing is lost meanwhile: the next run reads all of it.
