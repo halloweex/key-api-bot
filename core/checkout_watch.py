@@ -1,7 +1,7 @@
-"""Is buying on the site broken? Four checks, and one person told.
+"""Is buying on the site broken? Five checks, and one person told.
 
 The owner asked on 2026-12-10 to hear at once when buying on
-koreanstory.com.ua breaks. Four jobs of `core/scheduler.py`, every ten
+koreanstory.com.ua breaks. Five jobs of `core/scheduler.py`, every ten
 minutes, each with its own switch:
 
 1. **Add to cart** (`checkout_cart_watch`, GA4 realtime). Product views keep
@@ -41,6 +41,31 @@ minutes, each with its own switch:
    it has no guard against that. An incident after `SCRIPT_FAILURES` (2)
    readings in a row. One GET of the page, about 140 KB on the wire: no
    cart, no JavaScript, no analytics visit.
+5. **Going to checkout** (`checkout_begin_watch`, GA4 realtime). Adds to
+   cart keep coming and nobody reaches a checkout. On 2026-12-12, from 01:59
+   to 12:05, «Оформити замовлення» in the cart drawer did nothing: the
+   expired fortune wheel's guard took the click. Views and adds went on, so
+   the first check stayed quiet, and the third would have spoken at about
+   13:00. What fell was `begin_checkout`: from Ukraine there was none after
+   00:57. In 90 days every one from Ukraine came from a checkout: Chekly's
+   page, Chekly's server, or Shopify's own checkout pages, never the
+   storefront. Counted as minutes with an add to cart, not as adds: each add
+   arrives as three events, and one person adding a dozen products is a
+   burst. Counted since the last `begin_checkout` from Ukraine and the
+   visitors GA4 could not place. Abroad, bots open Shopify's checkout all
+   night, which would reset the count.
+   Calibrated on 2026-09-13..12-15, minute by minute, as the job runs. An
+   incident needs `BEGIN_ADD_MINUTES` (30) minutes with an add and
+   `BEGIN_MINUTES` (90) minutes inside `BEGIN_HOURS` (09-24 Kyiv) since the
+   last checkout, and is raised only inside those hours. Five incidents in
+   those 94 days besides 12.12, and in none of them did an order arrive
+   without a checkout before it: GA4 missed no checkout there. On 12.12 it
+   fires at 11:00. A checkout broken at 10, 13, 16 or 19 o'clock on any of
+   those days is told after a median 130-180 minutes; the third check needs
+   about 240. At 25 minutes it is told half an hour sooner and fires 9
+   times besides, three of them in the three days after 12.12. A single
+   checkout ends an incident: on 12.12 somebody reached the checkout another
+   way at 11:21, with the drawer still broken.
 
 **Who is told: `KS_CHECKOUT_ALERT_RECIPIENTS`, and nobody else.** Not through
 `core.alerting.raise_alert`: the Gate sends to every admin, the escalator
@@ -62,7 +87,7 @@ and once more when it can look again. The state survives restarts in
 `data/checkout-watch.json` (`KS_ALERT_GATE_STATE_DIR`, the Gate's directory;
 empty keeps it in memory, the test suite's setting): a deploy inside an
 incident neither repeats the alert nor loses the recovery. The file holds
-four entries, whatever happens.
+five entries, whatever happens.
 
 Never raises: a check that raises is an unknown verdict, logged.
 """
@@ -133,6 +158,9 @@ SCRIPT_FAILURES = 2
 ORDERS_GAP_MINUTES = 240
 ORDERS_HOURS: Tuple[int, int] = (9, 24)
 SYNC_FRESH_MINUTES = 20
+BEGIN_ADD_MINUTES = 30
+BEGIN_MINUTES = 90
+BEGIN_HOURS: Tuple[int, int] = (9, 24)
 BLIND_MINUTES = 180
 
 _warned: set = set()
@@ -193,6 +221,9 @@ class Settings:
     script_failures: int
     orders_gap_minutes: int
     orders_hours: Tuple[int, int]
+    begin_add_minutes: int
+    begin_minutes: int
+    begin_hours: Tuple[int, int]
     blind_minutes: int
 
 
@@ -206,6 +237,10 @@ def settings() -> Settings:
         orders_gap_minutes=_number("KS_CHECKOUT_ORDERS_GAP_MINUTES", ORDERS_GAP_MINUTES,
                                    30, 24 * 60),
         orders_hours=_hours("KS_CHECKOUT_ORDERS_HOURS", ORDERS_HOURS),
+        begin_add_minutes=_number("KS_CHECKOUT_BEGIN_ADD_MINUTES", BEGIN_ADD_MINUTES,
+                                  5, 24 * 60),
+        begin_minutes=_number("KS_CHECKOUT_BEGIN_MINUTES", BEGIN_MINUTES, 10, 24 * 60),
+        begin_hours=_hours("KS_CHECKOUT_BEGIN_HOURS", BEGIN_HOURS),
         blind_minutes=_number("KS_CHECKOUT_BLIND_MINUTES", BLIND_MINUTES, 30, 7 * 24 * 60),
     )
 
@@ -266,7 +301,14 @@ SCRIPT = Check(
     "open koreanstory.com.ua/cart yourself; if it loads, the shop is refusing "
     "this server",
 )
-CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS, SCRIPT)
+BEGIN = Check(
+    "begin", "checkout_begin_watch", "Going to checkout", "KS_CHECKOUT_WATCH_BEGIN", True,
+    "add a product on the site yourself and press «Оформити замовлення» in the "
+    "cart drawer and on /cart; if nothing opens, look at the theme's last "
+    "changes (koreanstory-shopify)",
+    "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
+)
+CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS, SCRIPT, BEGIN)
 
 
 def enabled(check: Check) -> bool:
@@ -436,19 +478,21 @@ async def settle(check: Check, verdict: Verdict, *, now: float,
 
 VIEW_ITEM = "view_item"
 ADD_TO_CART = "add_to_cart"
+BEGIN_CHECKOUT = "begin_checkout"
 
 
-async def read_realtime() -> Dict[int, Dict[str, int]]:
-    """The last 30 minutes of product views and adds, from Ukraine and the
-    visitors GA4 could not place (`core.ga4.SCOPES["ua"]`, the funnel's)."""
+async def read_realtime(
+        events: Tuple[str, ...] = (VIEW_ITEM, ADD_TO_CART)) -> Dict[int, Dict[str, int]]:
+    """The last 30 minutes of `events` (product views and adds, unless
+    asked otherwise), from Ukraine and the visitors GA4 could not place
+    (`core.ga4.SCOPES["ua"]`, the funnel's)."""
     from core import ga4
 
     if not ga4.configured():
         raise ga4.GA4Unavailable("GA4 is not configured")
     async with httpx.AsyncClient() as client:
         token = await ga4.access_token(client)
-        return await ga4.run_realtime(client, token, (VIEW_ITEM, ADD_TO_CART),
-                                      ga4.SCOPES["ua"])
+        return await ga4.run_realtime(client, token, events, ga4.SCOPES["ua"])
 
 
 def cart_verdict(minutes: Dict[int, Dict[str, int]], st: Dict[str, Any], *,
@@ -603,6 +647,11 @@ def active_minutes(start: float, end: float, hours: Tuple[int, int]) -> int:
     return int(total // 60)
 
 
+def inside_hours(now: float, hours: Tuple[int, int]) -> bool:
+    """Whether an instant falls inside `hours` in Kyiv."""
+    return hours[0] <= datetime.fromtimestamp(now, KYIV).hour < hours[1]
+
+
 def orders_verdict(facts: Dict[str, Optional[float]], st: Dict[str, Any], *,
                    now: float, gap_minutes: int, hours: Tuple[int, int],
                    sync_fresh_minutes: int = SYNC_FRESH_MINUTES) -> Verdict:
@@ -629,7 +678,7 @@ def orders_verdict(facts: Dict[str, Optional[float]], st: Dict[str, Any], *,
 def _others_line() -> str:
     """What the other checks say, for the person deciding where to look."""
     parts = []
-    for check in (CART, PROBE, SCRIPT):
+    for check in (CART, BEGIN, PROBE, SCRIPT):
         if not enabled(check):
             continue
         incident = _section(check.name).get("incident")
@@ -735,6 +784,84 @@ async def judge_script(st: Dict[str, Any], now: float, conf: Settings) -> Verdic
     return script_verdict(status, page, path)
 
 
+# ─── 5. Going to checkout, from GA4 realtime ────────────────────────────────
+
+def begin_verdict(minutes: Dict[int, Dict[str, int]], st: Dict[str, Any], *,
+                  now: float, min_add_minutes: int, min_minutes: int,
+                  hours: Tuple[int, int], window: int = 30) -> Verdict:
+    """The minutes with an add to cart since the last `begin_checkout`, kept
+    across runs, beside the minutes since it inside `hours`.
+
+    `minutes` is `{minutes ago: {event: count}}` for the last `window`
+    minutes. Minute 0 is still being collected, so its adds wait for the
+    next run; a checkout in it counts at once. A minute counts once, however
+    many adds it held. A run that misses more than the window starts the
+    count again from the window, as the first check does: what happened in
+    the gap is not known.
+
+    An incident is raised only inside `hours`. At night a count that is
+    enough says so in its summary and waits for the first run of the
+    morning; an incident raised before midnight stays open, since only a
+    checkout ends it."""
+    now_min = int(now // 60)
+
+    def added(ago: int) -> int:
+        return 1 if int((minutes.get(ago) or {}).get(ADD_TO_CART, 0) or 0) > 0 else 0
+
+    complete = range(1, window)
+    checkouts = sorted(ago for ago, events in minutes.items()
+                       if int(events.get(BEGIN_CHECKOUT, 0) or 0) > 0)
+    if checkouts:
+        last = now_min - checkouts[0]
+        st.update(last_checkout=last, stretch_start=last + 1,
+                  counted_through=now_min - 1,
+                  add_minutes=sum(added(ago) for ago in complete if now_min - ago > last))
+        return Verdict(OK, f"a checkout at {_hhmm(last * 60)}",
+                       evidence={"add_minutes_since_checkout": st["add_minutes"]})
+
+    window_start = now_min - (window - 1)
+    counted = st.get("counted_through")
+    if (not isinstance(counted, int) or counted < window_start - 1
+            or not isinstance(st.get("stretch_start"), int)):
+        st.update(stretch_start=window_start, last_checkout=None,
+                  add_minutes=sum(added(ago) for ago in complete))
+    else:
+        st["add_minutes"] = int(st.get("add_minutes") or 0) + sum(
+            added(ago) for ago in complete if now_min - ago > counted)
+    st["counted_through"] = now_min - 1
+    start = int(st["stretch_start"]) * 60
+    adds = int(st["add_minutes"])
+    daytime = active_minutes(start, now, hours)
+    evidence = {"add_minutes_since_checkout": adds,
+                "daytime_minutes_since_checkout": daytime}
+    due = adds >= min_add_minutes and daytime >= min_minutes
+    if due and inside_hours(now, hours):
+        last = st.get("last_checkout")
+        details = [f"last begin_checkout {_hhmm(last * 60)}" if isinstance(last, int)
+                   else f"none since {_hhmm(start)}"]
+        last_order = _section(ORDERS.name).get("last_order_at")
+        if isinstance(last_order, (int, float)):
+            details.append(f"last site order {_hhmm(last_order)}")
+        details.append("GA4 realtime, Ukraine")
+        return Verdict(FAIL, f"no checkout for {_span(now - start)}, while {adds} minutes "
+                             f"had adds to cart", tuple(details), evidence)
+    pending = f"{adds} minutes with adds to cart in {_span(now - start)} since the last checkout"
+    if due:
+        pending += f", told from {hours[0]:02d}:00"
+    return Verdict(PENDING, pending, evidence=evidence)
+
+
+async def judge_begin(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
+    from core.ga4 import GA4Unavailable
+
+    try:
+        minutes = await read_realtime((ADD_TO_CART, BEGIN_CHECKOUT))
+    except GA4Unavailable as exc:
+        return Verdict(UNKNOWN, f"GA4 realtime: {exc}")
+    return begin_verdict(minutes, st, now=now, min_add_minutes=conf.begin_add_minutes,
+                         min_minutes=conf.begin_minutes, hours=conf.begin_hours)
+
+
 # ─── The jobs ───────────────────────────────────────────────────────────────
 
 Judge = Callable[[Dict[str, Any], float, Settings], Awaitable[Verdict]]
@@ -744,6 +871,7 @@ JUDGES: Dict[str, Judge] = {
     PROBE.name: judge_probe,
     ORDERS.name: judge_orders,
     SCRIPT.name: judge_script,
+    BEGIN.name: judge_begin,
 }
 
 
