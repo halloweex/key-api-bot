@@ -58,7 +58,13 @@ pytestmark = [needs_worker, needs_store]
 # again here because CI makes the worker's login after the migrations.
 REVISION = migration_replay.load(migration_replay.VERSIONS / "0049_k3_shadow.py")
 SHADOW_DDL = REVISION.SHADOW_DDL
-SHADOW_GRANTS = REVISION.SHADOW_GRANTS
+# And 0042's grant of the revision the worker checks before every run
+# (`k2_live::revision_differs`), which production's login has held since
+# 0042: CI makes the login after every migration has run.
+SHADOW_GRANTS = (*REVISION.SHADOW_GRANTS, *(
+    grant for grant in migration_replay.load(
+        migration_replay.VERSIONS / "0042_k2_live.py").LIVE_GRANTS
+    if " ON meta.alembic_version " in grant))
 LIVE_STATE_ROWS = ("silver.orders", "gold.daily_revenue", "silver.order_utm")
 CLEARED = ("silver.order_utm", "silver.orders", "app.order_channel_verdicts",
            "gold.daily_revenue", "meta.derivation_runs", *SHADOW_TABLES.values(),
