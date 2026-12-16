@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.414
+
+- test(k2): the harness's reserve tests after categories and expense types left it
+- feat(k2): categories and expense types leave Python's reserve
+
+
 ## 3.0.413
 
 - fix(scheduler): end a cut-short wait for the heavy-job lock in Postgres too
