@@ -171,7 +171,14 @@ VERSION_TABLE = "alembic_version"
 # image-only rollback below it needs `alembic downgrade 0047_finance_payments`
 # with the 0048 migrate image first; the downgrade moves the stamp and keeps
 # the tables, which an older image never names.
-REQUIRED_REVISION = "0048_goods_movements"
+#
+# 0049 is К3's shadow (the Rust plan, revision 4, step 3): five `*_rust`
+# tables beside the ones `pg_warehouse_derive` writes — Silver, Gold, the UTM
+# verdicts, the derivation's journal and the verdict log — and the Rust
+# worker's grants on them. No image before it names any of them, so an
+# image-only rollback below it needs only `alembic downgrade
+# 0048_goods_movements` with the 0049 migrate image, which drops them.
+REQUIRED_REVISION = "0049_k3_shadow"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

@@ -19,7 +19,8 @@
   "silver.orders": "silver.orders_rust",
   "gold.daily_revenue": "gold.daily_revenue_rust",
   "silver.order_utm": "silver.order_utm_rust",
-  "meta.derivation_runs": "meta.derivation_runs_rust"
+  "meta.derivation_runs": "meta.derivation_runs_rust",
+  "app.order_channel_verdicts": "app.order_channel_verdicts_rust"
  },
  "targets": {
   "live": {
@@ -90,16 +91,43 @@
      "parsed_at"
     ],
     "chunk": 5000
+   },
+   "capture": {
+    "lock_timeout": "SET LOCAL lock_timeout = '20000ms'",
+    "advisory": "SELECT pg_advisory_xact_lock($1)",
+    "advisory_key": 118142646187117,
+    "clock": "SELECT clock_timestamp()",
+    "unlogged": "\nSELECT u.order_id, u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign, o.manager_comment\nFROM silver.order_utm u\nLEFT JOIN bronze.orders o ON o.id = u.order_id\nWHERE NOT EXISTS (SELECT 1 FROM app.order_channel_verdicts v\n                  WHERE v.order_id = u.order_id)\n",
+    "insert": "\nWITH \nlatest AS (\n    SELECT DISTINCT ON (v.order_id) v.order_id, v.traffic_type, v.platform, v.utm_source, v.utm_medium, v.utm_campaign, v.row_hash\n    FROM app.order_channel_verdicts v\n    ORDER BY v.order_id, v.known_from DESC, v.id DESC\n)\nINSERT INTO app.order_channel_verdicts\n       (order_id, known_from, rule_version, change_kind,\n        traffic_type, platform, utm_source, utm_medium, utm_campaign, row_hash)\nSELECT d.order_id, $1::timestamptz,\n       CASE WHEN d.is_first AND d.order_id = ANY($4::int[]) THEN $5::text\n            ELSE $2::text END,\n       CASE WHEN d.is_first THEN 'first' ELSE $3::text END,\n       d.traffic_type, d.platform, d.utm_source, d.utm_medium, d.utm_campaign, ('x' || substr(md5(COALESCE(d.traffic_type, '\\N') || chr(31) || COALESCE(d.platform, '\\N') || chr(31) || COALESCE(d.utm_source, '\\N') || chr(31) || COALESCE(d.utm_medium, '\\N') || chr(31) || COALESCE(d.utm_campaign, '\\N')), 1, 15))::bit(60)::bigint\nFROM (\nSELECT COALESCE(u.order_id, l.order_id) AS order_id,\n       l.order_id IS NULL AS is_first,\n       u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign\nFROM silver.order_utm u\nFULL JOIN latest l ON l.order_id = u.order_id\nWHERE l.order_id IS NULL\n   OR (u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign) IS DISTINCT FROM (l.traffic_type, l.platform, l.utm_source, l.utm_medium, l.utm_campaign)\n) d\nORDER BY d.order_id\n",
+    "check": "\nWITH \nlatest AS (\n    SELECT DISTINCT ON (v.order_id) v.order_id, v.traffic_type, v.platform, v.utm_source, v.utm_medium, v.utm_campaign, v.row_hash\n    FROM app.order_channel_verdicts v\n    ORDER BY v.order_id, v.known_from DESC, v.id DESC\n),\ndiffering AS (\nSELECT COALESCE(u.order_id, l.order_id) AS order_id,\n       l.order_id IS NULL AS is_first,\n       u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign\nFROM silver.order_utm u\nFULL JOIN latest l ON l.order_id = u.order_id\nWHERE l.order_id IS NULL\n   OR (u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign) IS DISTINCT FROM (l.traffic_type, l.platform, l.utm_source, l.utm_medium, l.utm_campaign)\n),\nmishashed AS (\n    SELECT l.order_id FROM latest l WHERE l.row_hash <> ('x' || substr(md5(COALESCE(l.traffic_type, '\\N') || chr(31) || COALESCE(l.platform, '\\N') || chr(31) || COALESCE(l.utm_source, '\\N') || chr(31) || COALESCE(l.utm_medium, '\\N') || chr(31) || COALESCE(l.utm_campaign, '\\N')), 1, 15))::bit(60)::bigint\n)\nSELECT (SELECT count(*) FROM differing) AS differing,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM differing\n                                         ORDER BY order_id LIMIT 5) s) AS differing_ids,\n       (SELECT count(*) FROM mishashed) AS mishashed,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM mishashed\n                                         ORDER BY order_id LIMIT 5) s) AS mishashed_ids\n",
+    "watermark_ok": "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n",
+    "state_row": "capture.app.order_channel_verdicts",
+    "rule_version": "r2",
+    "kind": "change",
+    "earlier_rules": "pre-r2",
+    "self_check_mark": "self_check: ",
+    "verdict_columns": [
+     "traffic_type",
+     "platform",
+     "utm_source",
+     "utm_medium",
+     "utm_campaign"
+    ],
+    "unlogged_columns": [
+     "order_id",
+     "traffic_type",
+     "platform",
+     "utm_source",
+     "utm_medium",
+     "utm_campaign",
+     "manager_comment"
+    ]
    }
   },
   "shadow": {
    "signal": {
     "read_owed": "SELECT requested, built, built_at FROM meta.derivation_signal WHERE layer = $1",
     "last_attempt": "SELECT max(started_at) FROM meta.derivation_runs_rust WHERE layer = $1",
-    "complete": "\n        UPDATE meta.derivation_signal\n           SET built = GREATEST(built, LEAST($1, requested)), built_at = now()\n         WHERE layer = $2\n        ",
-    "heal": "\n    UPDATE meta.mirror_state\n       SET failures_since_ok = 0,\n           last_error        = NULL,\n           last_attempted_at = now(),\n           last_ok_at        = now()\n     WHERE table_name = $1\n       AND failures_since_ok > 0\n       AND last_attempted_at < $2::timestamptz - $3::interval\n",
-    "heal_state_row": "rust_shadow.meta.derivation_signal",
-    "heal_margin_s": 30.0,
     "tail_ok": "\n    UPDATE meta.mirror_state\n       SET failures_since_ok = 0,\n           last_error        = NULL,\n           last_attempted_at = now(),\n           last_ok_at        = now()\n     WHERE table_name = $1\n       AND failures_since_ok > 0\n",
     "tail_state_row": "rust_shadow.meta.derivation_runs",
     "built": "SELECT requested_seen, ended_at FROM meta.derivation_runs_rust\nWHERE layer = $1 AND error IS NULL ORDER BY id DESC LIMIT 1"
@@ -161,8 +189,48 @@
      "parsed_at"
     ],
     "chunk": 5000
+   },
+   "capture": {
+    "lock_timeout": "SET LOCAL lock_timeout = '20000ms'",
+    "advisory": "SELECT pg_advisory_xact_lock($1)",
+    "advisory_key": 30244517423902034,
+    "clock": "SELECT clock_timestamp()",
+    "unlogged": "\nSELECT u.order_id, u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign, o.manager_comment\nFROM silver.order_utm_rust u\nLEFT JOIN bronze.orders o ON o.id = u.order_id\nWHERE NOT EXISTS (SELECT 1 FROM app.order_channel_verdicts_rust v\n                  WHERE v.order_id = u.order_id)\n",
+    "insert": "\nWITH \nlatest AS (\n    SELECT DISTINCT ON (v.order_id) v.order_id, v.traffic_type, v.platform, v.utm_source, v.utm_medium, v.utm_campaign, v.row_hash\n    FROM app.order_channel_verdicts_rust v\n    ORDER BY v.order_id, v.known_from DESC, v.id DESC\n)\nINSERT INTO app.order_channel_verdicts_rust\n       (order_id, known_from, rule_version, change_kind,\n        traffic_type, platform, utm_source, utm_medium, utm_campaign, row_hash)\nSELECT d.order_id, $1::timestamptz,\n       CASE WHEN d.is_first AND d.order_id = ANY($4::int[]) THEN $5::text\n            ELSE $2::text END,\n       CASE WHEN d.is_first THEN 'first' ELSE $3::text END,\n       d.traffic_type, d.platform, d.utm_source, d.utm_medium, d.utm_campaign, ('x' || substr(md5(COALESCE(d.traffic_type, '\\N') || chr(31) || COALESCE(d.platform, '\\N') || chr(31) || COALESCE(d.utm_source, '\\N') || chr(31) || COALESCE(d.utm_medium, '\\N') || chr(31) || COALESCE(d.utm_campaign, '\\N')), 1, 15))::bit(60)::bigint\nFROM (\nSELECT COALESCE(u.order_id, l.order_id) AS order_id,\n       l.order_id IS NULL AS is_first,\n       u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign\nFROM silver.order_utm_rust u\nFULL JOIN latest l ON l.order_id = u.order_id\nWHERE l.order_id IS NULL\n   OR (u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign) IS DISTINCT FROM (l.traffic_type, l.platform, l.utm_source, l.utm_medium, l.utm_campaign)\n) d\nORDER BY d.order_id\n",
+    "check": "\nWITH \nlatest AS (\n    SELECT DISTINCT ON (v.order_id) v.order_id, v.traffic_type, v.platform, v.utm_source, v.utm_medium, v.utm_campaign, v.row_hash\n    FROM app.order_channel_verdicts_rust v\n    ORDER BY v.order_id, v.known_from DESC, v.id DESC\n),\ndiffering AS (\nSELECT COALESCE(u.order_id, l.order_id) AS order_id,\n       l.order_id IS NULL AS is_first,\n       u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign\nFROM silver.order_utm_rust u\nFULL JOIN latest l ON l.order_id = u.order_id\nWHERE l.order_id IS NULL\n   OR (u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign) IS DISTINCT FROM (l.traffic_type, l.platform, l.utm_source, l.utm_medium, l.utm_campaign)\n),\nmishashed AS (\n    SELECT l.order_id FROM latest l WHERE l.row_hash <> ('x' || substr(md5(COALESCE(l.traffic_type, '\\N') || chr(31) || COALESCE(l.platform, '\\N') || chr(31) || COALESCE(l.utm_source, '\\N') || chr(31) || COALESCE(l.utm_medium, '\\N') || chr(31) || COALESCE(l.utm_campaign, '\\N')), 1, 15))::bit(60)::bigint\n)\nSELECT (SELECT count(*) FROM differing) AS differing,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM differing\n                                         ORDER BY order_id LIMIT 5) s) AS differing_ids,\n       (SELECT count(*) FROM mishashed) AS mishashed,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM mishashed\n                                         ORDER BY order_id LIMIT 5) s) AS mishashed_ids\n",
+    "watermark_ok": "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n",
+    "state_row": "rust_shadow.capture.app.order_channel_verdicts",
+    "rule_version": "r2",
+    "kind": "change",
+    "earlier_rules": "pre-r2",
+    "self_check_mark": "self_check: ",
+    "verdict_columns": [
+     "traffic_type",
+     "platform",
+     "utm_source",
+     "utm_medium",
+     "utm_campaign"
+    ],
+    "unlogged_columns": [
+     "order_id",
+     "traffic_type",
+     "platform",
+     "utm_source",
+     "utm_medium",
+     "utm_campaign",
+     "manager_comment"
+    ]
    }
   }
+ },
+ "seed": {
+  "isolation": "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+  "seeded": "SELECT last_ok_at FROM meta.mirror_state WHERE table_name = $1",
+  "utm_clear": "DELETE FROM silver.order_utm_rust",
+  "utm_copy": "INSERT INTO silver.order_utm_rust (order_id, utm_source, utm_medium, utm_campaign, utm_content, utm_term, utm_lang, fbp, fbc, ttp, fbclid, traffic_type, platform, parsed_at)\nSELECT order_id, utm_source, utm_medium, utm_campaign, utm_content, utm_term, utm_lang, fbp, fbc, ttp, fbclid, traffic_type, platform, parsed_at FROM silver.order_utm",
+  "verdicts_clear": "DELETE FROM app.order_channel_verdicts_rust",
+  "verdicts_copy": "INSERT INTO app.order_channel_verdicts_rust (order_id, known_from, rule_version, change_kind, traffic_type, platform, utm_source, utm_medium, utm_campaign, row_hash)\nSELECT order_id, known_from, rule_version, change_kind, traffic_type, platform, utm_source, utm_medium, utm_campaign, row_hash FROM app.order_channel_verdicts ORDER BY id",
+  "state_row": "rust_shadow.k3.seed"
  },
  "due_cases": [
   [{"requested": 1, "built": 1, "built_at": null, "last_attempt": null, "now": "2026-12-11T10:00:00+00:00", "floor_s": 600, "first_tick": false, "force": false}, [true, "heartbeat"]],

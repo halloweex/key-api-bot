@@ -16,7 +16,14 @@ sent, and the file `rust/contract/derive.json` carries:
   (`SHADOW_TABLES`, each live name with `_rust`), its state rows
   (`rust_shadow.<table>`, as К1's and К2's), its own advisory key, and the
   one statement only the shadow has: what it last built
-  (`SHADOW_BUILT_SQL`), since the live signal's `built` is Python's;
+  (`SHADOW_BUILT_SQL`), since the live signal's `built` is Python's; the
+  live job's writes to the signal are not among them;
+* `capture`, in each target: the verdict log's capture after the parse
+  (`pg_utm_parse.capture_verdicts`), and the constants it binds;
+* `seed`: what only the shadow does, once (step 3): the live UTM table and
+  verdict log copied into their shadows in one snapshot, so the shadow's
+  incremental parse starts where the live one stands — a verdict the live
+  table keeps from earlier rules is kept in the shadow too;
 * the job's constants: the heartbeat, the floor and its variable, the
   journal's bound, the known sales types, the high-water key;
 * `due_cases`: `pg_derivation.due`'s answer over a grid of its inputs.
@@ -52,8 +59,13 @@ SHADOW_TABLES: Dict[str, str] = {
     "gold.daily_revenue": "gold.daily_revenue_rust",
     "silver.order_utm": "silver.order_utm_rust",
     "meta.derivation_runs": "meta.derivation_runs_rust",
+    "app.order_channel_verdicts": "app.order_channel_verdicts_rust",
 }
 SHADOW_STATE_PREFIX = "rust_shadow."
+# The seed's own state row: its `last_ok_at` is when the shadow's UTM table
+# and verdict log were last copied from the live ones, and a row without one
+# is a shadow the worker seeds before its next parse.
+SEED_STATE_ROW = SHADOW_STATE_PREFIX + "k3.seed"
 # The shadow parse's own advisory key, so it never waits on, or holds up, a
 # live parse: `int.from_bytes(b"ks:utmR", "big")`, beside the live
 # `ADVISORY_LOCK_KEY`, `int.from_bytes(b"ks:utm", "big")`.
@@ -88,7 +100,10 @@ class _Connection:
     def _answer(self) -> Any:
         return self._answers.pop(0)
 
-    async def execute(self, sql: str, *args: Any) -> str:
+    def is_in_transaction(self) -> bool:
+        return False
+
+    async def execute(self, sql: str, *args: Any, **_options: Any) -> str:
         self.calls.append(("execute", sql, args))
         return "UPDATE 1"
 
@@ -277,6 +292,72 @@ def _utm_parse() -> Dict[str, Any]:
             "state_row": mark_args[0], "columns": list(p.UTM_COLUMNS), "chunk": p.CHUNK}
 
 
+def _capture() -> Dict[str, Any]:
+    from core import pg_utm_parse as p
+    from core.analytics_captures import SELF_CHECK_MARK, state_row
+
+    check = {"differing": 0, "differing_ids": None, "mishashed": 0, "mishashed_ids": None}
+    with patch.dict("os.environ", {"KS_ANALYTICS_CAPTURES": "on"}):
+        calls = _record(lambda c: p.capture_verdicts(c, full=False), [AT, [], check])
+    calls.take("transaction")
+    lock, _ = calls.take("execute", "SET LOCAL lock_timeout")
+    advisory, advisory_args = calls.take("execute", "SELECT pg_advisory_xact_lock")
+    clock, _ = calls.take("fetchval", "SELECT clock_timestamp()")
+    unlogged, _ = calls.take("fetch", "SELECT u.order_id")
+    insert, insert_args = calls.take("execute", "WITH")
+    verdict_check, _ = calls.take("fetchrow", "WITH")
+    mark, mark_args = calls.take("execute", "INSERT INTO meta.mirror_state")
+    calls.done()
+    assert advisory_args == (p.ADVISORY_LOCK_KEY,)
+    assert insert_args == (AT, p.RULE_VERSION, p.CHANGE, [], p.earlier_rules())
+    assert mark_args == (state_row(p.VERDICTS_TABLE), 1)
+    assert _verdict_log_columns() == _inserted_columns(insert, p.VERDICTS_TABLE)
+    return {"lock_timeout": lock, "advisory": advisory, "advisory_key": p.ADVISORY_LOCK_KEY,
+            "clock": clock, "unlogged": unlogged, "insert": insert, "check": verdict_check,
+            "watermark_ok": mark, "state_row": mark_args[0],
+            "rule_version": p.RULE_VERSION, "kind": p.CHANGE,
+            "earlier_rules": p.earlier_rules(), "self_check_mark": SELF_CHECK_MARK,
+            "verdict_columns": list(p.VERDICT_COLUMNS),
+            "unlogged_columns": ["order_id", *p.VERDICT_COLUMNS, "manager_comment"]}
+
+
+# The verdict log's columns, the allocator's id apart, in the capture's order.
+def _verdict_log_columns() -> Tuple[str, ...]:
+    from core import pg_utm_parse as p
+
+    return ("order_id", "known_from", "rule_version", "change_kind",
+            *p.VERDICT_COLUMNS, "row_hash")
+
+
+
+def _inserted_columns(sql: str, table: str) -> Tuple[str, ...]:
+    found = re.search(rf"INSERT INTO {re.escape(table)}\s*\(([^)]*)\)", sql)
+    assert found, sql
+    return tuple(c.strip() for c in found.group(1).split(","))
+
+
+def _seed() -> Dict[str, Any]:
+    """The seed's statements: the live UTM table and the verdict log into
+    their shadows, in one REPEATABLE READ snapshot, under the shadow parse's
+    key. The live tables are read and nothing live is locked."""
+    from core import pg_utm_parse as p
+
+    utm = ", ".join(p.UTM_COLUMNS)
+    log = ", ".join(_verdict_log_columns())
+    utm_shadow = SHADOW_TABLES[p.UTM_TABLE]
+    log_shadow = SHADOW_TABLES[p.VERDICTS_TABLE]
+    return {
+        "isolation": "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        "seeded": "SELECT last_ok_at FROM meta.mirror_state WHERE table_name = $1",
+        "utm_clear": f"DELETE FROM {utm_shadow}",
+        "utm_copy": f"INSERT INTO {utm_shadow} ({utm})\nSELECT {utm} FROM {p.UTM_TABLE}",
+        "verdicts_clear": f"DELETE FROM {log_shadow}",
+        "verdicts_copy": (f"INSERT INTO {log_shadow} ({log})\n"
+                          f"SELECT {log} FROM {p.VERDICTS_TABLE} ORDER BY id"),
+        "state_row": SEED_STATE_ROW,
+    }
+
+
 # ─── the shadow's names ──────────────────────────────────────────────────────
 
 def _shadow_text(sql: str) -> str:
@@ -299,9 +380,10 @@ def _shadow(live: Any, *, key: str = "") -> Any:
 
 
 def _target(signal: Dict[str, Any], rebuilds: Dict[str, Any], validation: Dict[str, Any],
-            journal: Dict[str, Any], utm: Dict[str, Any]) -> Dict[str, Any]:
+            journal: Dict[str, Any], utm: Dict[str, Any],
+            capture: Dict[str, Any]) -> Dict[str, Any]:
     return {"signal": signal, **rebuilds, "validation": validation, "journal": journal,
-            "utm": utm}
+            "utm": utm, "capture": capture}
 
 
 # ─── due ─────────────────────────────────────────────────────────────────────
@@ -342,10 +424,16 @@ def render() -> str:
     from core import pg_derivation as d
     from core.duckdb_constants import KNOWN_SALES_TYPES
 
-    live = _target(_signal(), _rebuilds(), _validation(), _journal(), _utm_parse())
+    live = _target(_signal(), _rebuilds(), _validation(), _journal(), _utm_parse(),
+                   _capture())
     shadow = _shadow(live)
     shadow["signal"]["read_owed"] = live["signal"]["read_owed"]  # the live signal, read
     shadow["signal"]["built"] = SHADOW_BUILT_SQL
+    # What only the live job does: settle the signal and heal a dropped mark.
+    # The shadow reads the live signal and never writes it, so these are not
+    # the shadow's statements. Clearing its own journal's failures is.
+    for key in ("complete", "heal", "heal_state_row", "heal_margin_s"):
+        del shadow["signal"][key]
     # Each shadow statement names a shadow table wherever its live one named
     # a live table: no live table it writes is left in any of them.
     for step, table in (("silver", "silver.orders"), ("gold", "gold.daily_revenue")):
@@ -368,6 +456,7 @@ def render() -> str:
         "known_sales_types": list(KNOWN_SALES_TYPES),
         "shadow_tables": SHADOW_TABLES,
         "targets": {"live": live, "shadow": shadow},
+        "seed": _seed(),
         "due_cases": _due_cases(),
     }
     head = json.dumps({k: v for k, v in contract.items() if k != "due_cases"},

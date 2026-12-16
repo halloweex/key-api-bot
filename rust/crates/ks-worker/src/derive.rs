@@ -1,9 +1,17 @@
-//! К3 step 1, second half (the plan, revision 4): the `pg_warehouse_derive`
-//! job as library code, with no traffic. One run is what Python's
-//! `_derive_pg_layers` does (`core/scheduler.py`): read the signal, decide
-//! ([`due`]), rebuild Silver, then Gold, validate both from one snapshot,
-//! journal the run, and then — whatever the derivation did — parse the UTM
-//! tags of what changed ([`crate::utm`]).
+//! К3 (the plan, revision 4): the `pg_warehouse_derive` job, into the
+//! shadow. One run is what Python's `_derive_pg_layers` does
+//! (`core/scheduler.py`): read the signal, decide ([`due`]), rebuild Silver,
+//! then Gold, validate both from one snapshot, journal the run, and then —
+//! whatever the derivation did — parse the UTM tags of what changed
+//! ([`crate::utm`]) and, the parse committed, append what it moved to the
+//! verdict log (`pg_utm_parse.capture_verdicts`).
+//!
+//! Step 3 runs it in production: the long-running worker runs one every
+//! [`PERIOD`] while `KS_WORKER_SHADOW` lists [`NAME`], under the lease
+//! `derive:shadow` (К0), and `core/rust_k3_shadow.py` judges the shadow
+//! against the live tables at night. The shadow's UTM table and verdict log
+//! start as copies of the live ones ([`Seed`]), taken before the first
+//! parse, so its incremental parse starts where the live one stands.
 //!
 //! Postgres runs the SQL, and every statement sent is Python's own text:
 //! `contract/derive.json`, recorded from Python's steps by
@@ -36,7 +44,14 @@ use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 
-use crate::{k2_live, utm};
+use crate::{catalogue_versions, k2_live, utm};
+
+/// The job's name where `KS_WORKER_SHADOW` lists it, and its lease's
+/// (`derive:shadow`).
+pub const NAME: &str = "derive";
+/// The scheduler's `IntervalTrigger(minutes=1)` for `pg_warehouse_derive`:
+/// how often the worker asks whether the shadow is owed.
+pub const PERIOD: Duration = Duration::from_secs(60);
 
 /// The file, as built into this binary.
 pub const DERIVE_JSON: &str = include_str!("../../../contract/derive.json");
@@ -81,6 +96,9 @@ pub struct Statements {
     pub journal_bound: String,
     /// The validation's failure row: the journal's, as Python's.
     pub runs_state_row: String,
+    /// `pg_derivation.clear_tail_failures`: that row's count reset after a
+    /// run that journalled itself.
+    pub tail_ok: String,
     pub utm_lock_timeout: String,
     pub utm_advisory: String,
     pub utm_advisory_key: i64,
@@ -89,6 +107,42 @@ pub struct Statements {
     pub utm_count: String,
     pub utm_watermark_ok: String,
     pub utm_state_row: String,
+    pub capture: Capture,
+}
+
+/// The verdict log's capture after a parse: `pg_utm_parse._append_verdicts`
+/// in `analytics_captures.run_own_transaction`'s transaction.
+#[derive(Debug)]
+pub struct Capture {
+    pub lock_timeout: String,
+    pub advisory: String,
+    pub advisory_key: i64,
+    pub clock: String,
+    pub unlogged: String,
+    pub insert: String,
+    pub check: String,
+    pub watermark_ok: String,
+    pub state_row: String,
+    pub rule_version: String,
+    pub kind: String,
+    pub earlier_rules: String,
+    pub self_check_mark: String,
+    /// The five columns a verdict is, in `VERDICT_COLUMNS`' order.
+    pub verdict_columns: Vec<String>,
+}
+
+/// What only the shadow does, before its first parse: the live UTM table and
+/// verdict log copied into their shadows in one REPEATABLE READ snapshot,
+/// under the shadow parse's key. Nothing live is locked.
+#[derive(Debug)]
+pub struct Seed {
+    pub isolation: String,
+    pub seeded: String,
+    pub utm_clear: String,
+    pub utm_copy: String,
+    pub verdicts_clear: String,
+    pub verdicts_copy: String,
+    pub state_row: String,
 }
 
 /// `derive.json`, read.
@@ -103,6 +157,7 @@ pub struct Contract {
     pub high_water: String,
     pub known_sales_types: Vec<String>,
     pub shadow: Statements,
+    pub seed: Seed,
 }
 
 impl Contract {
@@ -132,6 +187,63 @@ impl Contract {
                 })
                 .collect::<Result<_, _>>()?,
             shadow: Statements::read(shadow)?,
+            seed: Seed::read(json.get("seed").ok_or("seed is missing")?)?,
+        })
+    }
+}
+
+impl Seed {
+    fn read(seed: &Value) -> Result<Seed, String> {
+        let text = |pointer: &str| text_at(seed, pointer);
+        Ok(Seed {
+            isolation: text("/isolation")?,
+            seeded: text("/seeded")?,
+            utm_clear: text("/utm_clear")?,
+            utm_copy: text("/utm_copy")?,
+            verdicts_clear: text("/verdicts_clear")?,
+            verdicts_copy: text("/verdicts_copy")?,
+            state_row: text("/state_row")?,
+        })
+    }
+}
+
+impl Capture {
+    fn read(capture: &Value) -> Result<Capture, String> {
+        let text = |pointer: &str| text_at(capture, pointer);
+        let verdict_columns: Vec<String> = capture
+            .get("verdict_columns")
+            .and_then(Value::as_array)
+            .ok_or("capture.verdict_columns is not a list")?
+            .iter()
+            .map(|c| {
+                c.as_str()
+                    .map(str::to_owned)
+                    .ok_or("a verdict column is not text")
+            })
+            .collect::<Result<_, _>>()?;
+        if let Some(unknown) = verdict_columns
+            .iter()
+            .find(|c| !utm::VERDICT_COLUMNS.contains(&c.as_str()))
+        {
+            return Err(format!(
+                "{unknown}: a verdict column the parse does not write"
+            ));
+        }
+        Ok(Capture {
+            lock_timeout: text("/lock_timeout")?,
+            advisory: text("/advisory")?,
+            advisory_key: int_at(capture, "/advisory_key")?,
+            clock: text("/clock")?,
+            unlogged: text("/unlogged")?,
+            insert: text("/insert")?,
+            check: text("/check")?,
+            watermark_ok: text("/watermark_ok")?,
+            state_row: text("/state_row")?,
+            rule_version: text("/rule_version")?,
+            kind: text("/kind")?,
+            earlier_rules: text("/earlier_rules")?,
+            self_check_mark: text("/self_check_mark")?,
+            verdict_columns,
         })
     }
 }
@@ -172,6 +284,7 @@ impl Statements {
             journal_insert: text("/journal/insert")?,
             journal_bound: text("/journal/bound")?,
             runs_state_row: text("/signal/tail_state_row")?,
+            tail_ok: text("/signal/tail_ok")?,
             utm_lock_timeout: text("/utm/lock_timeout")?,
             utm_advisory: text("/utm/advisory")?,
             utm_advisory_key: int_at(target, "/utm/advisory_key")?,
@@ -180,6 +293,7 @@ impl Statements {
             utm_count: text("/utm/count")?,
             utm_watermark_ok: text("/utm/watermark_ok")?,
             utm_state_row: text("/utm/state_row")?,
+            capture: Capture::read(target.get("capture").ok_or("capture is missing")?)?,
         })
     }
 }
@@ -298,13 +412,18 @@ fn failed(stage: &'static str) -> impl Fn(PgError) -> Failed {
 
 /// One run of the job against `target`, its answer in Python's keys:
 /// `{"skipped": true, "reason": …}`, or the derivation's result with the
-/// parse's under `order_utm`. `first_tick` is the process's first run.
+/// parse's under `order_utm`, and the shadow's own two beside it: the
+/// capture's under `order_channel_verdicts`, and the seed's under `seed`
+/// when this run took one. `first_tick` is the process's first run; `seed`
+/// copies the live UTM table and verdict log again before the parse, which
+/// a shadow never seeded does anyway.
 pub async fn run(
     pool: &PgPool,
     target: Target,
     settings: &Settings,
     force: bool,
     first_tick: bool,
+    seed: bool,
 ) -> Value {
     let statements = target.statements();
     let trigger = match decide(pool, statements, settings, force, first_tick).await {
@@ -312,10 +431,41 @@ pub async fn run(
         Err(skip) => return skip,
     };
     let mut result = derive(pool, statements, settings, &trigger).await;
-    result.insert(
-        "order_utm".to_owned(),
-        parse_utm(pool, statements, settings).await,
-    );
+    match ensure_seeded(pool, statements, &CONTRACT.seed, settings.timeout, seed).await {
+        Ok(copied) => {
+            if let Some((utm_rows, verdict_rows)) = copied {
+                result.insert(
+                    "seed".to_owned(),
+                    json!({"order_utm": utm_rows, "order_channel_verdicts": verdict_rows}),
+                );
+            }
+        }
+        Err(error) => {
+            // No parse into a table that is not the live one's copy: its
+            // first parse would read every order as new.
+            let error = format!("seed: {error}");
+            tracing::error!("К3 shadow: the seed failed: {error}");
+            watermark::mark_failed(pool, settings.timeout, &CONTRACT.seed.state_row, &error).await;
+            result.insert(
+                "seed".to_owned(),
+                json!({"status": "error", "error": error}),
+            );
+            result.insert(
+                "order_utm".to_owned(),
+                json!({"status": "error", "error": "not parsed: the shadow is not seeded"}),
+            );
+            return Value::Object(result);
+        }
+    }
+    let parsed = parse_utm(pool, statements, settings).await;
+    let committed = parsed.get("status").is_none();
+    result.insert("order_utm".to_owned(), parsed);
+    if committed {
+        result.insert(
+            "order_channel_verdicts".to_owned(),
+            capture_verdicts(pool, &statements.capture, settings).await,
+        );
+    }
     Value::Object(result)
 }
 
@@ -455,6 +605,7 @@ async fn derive(
         )
         .await
         .map_err(failed("validation"))?;
+        clear_tail_failures(pool, s, settings.timeout).await;
         Ok::<_, Failed>((run_id, passed))
     }
     .await;
@@ -504,6 +655,21 @@ async fn derive(
         }
     }
     result
+}
+
+/// `pg_derivation.clear_tail_failures`: never fails the run, which has
+/// already succeeded; a count left standing is cleared by the next one.
+async fn clear_tail_failures(pool: &PgPool, s: &'static Statements, timeout: Duration) {
+    let cleared = within(
+        timeout,
+        sqlx::query(static_text(&s.tail_ok))
+            .bind(s.runs_state_row.as_str())
+            .execute(pool),
+    )
+    .await;
+    if let Err(error) = cleared {
+        tracing::warn!("derivation tail failures not cleared (shadow): {error}");
+    }
 }
 
 /// The counts a run journals: `silver_rows`, `gold_rows`, `gold_cells`.
@@ -774,9 +940,9 @@ async fn journal(
 /// `pg_utm_parse.parse_incremental`: in one transaction, the lock bound and
 /// the parse's advisory key, what is new or changed, each parsed by
 /// [`utm::columns`] and upserted, the table's count and its state row. The
-/// verdict log's capture after it is the next step's: the shadow keeps no
-/// log yet. Never raises: a failure is the parse's own, stamped on its
-/// state row, never the derivation's.
+/// verdict log's capture follows it once it has committed
+/// ([`capture_verdicts`]). Never raises: a failure is the parse's own,
+/// stamped on its state row, never the derivation's.
 async fn parse_utm(pool: &PgPool, s: &'static Statements, settings: &Settings) -> Value {
     let started = Instant::now();
     match parse_utm_once(pool, s, settings.timeout).await {
@@ -843,6 +1009,244 @@ async fn parse_utm_once(
     .await?;
     within(timeout, tx.commit()).await?;
     Ok((records.len(), total))
+}
+
+// ─── the seed ────────────────────────────────────────────────────────────────
+
+/// Seeds the shadow when asked to, or when it never was (the seed's state
+/// row has no success): the counts copied, or None when it was seeded.
+async fn ensure_seeded(
+    pool: &PgPool,
+    s: &'static Statements,
+    seed: &'static Seed,
+    timeout: Duration,
+    force: bool,
+) -> Result<Option<(u64, u64)>, PgError> {
+    if !force {
+        let seeded: Option<Option<DateTime<Utc>>> = within(
+            timeout,
+            sqlx::query_scalar(static_text(&seed.seeded))
+                .bind(seed.state_row.as_str())
+                .fetch_optional(pool),
+        )
+        .await?;
+        if matches!(seeded, Some(Some(_))) {
+            return Ok(None);
+        }
+    }
+    copy_live(pool, s, seed, timeout).await.map(Some)
+}
+
+/// One transaction: the snapshot's isolation, the shadow parse's lock bound
+/// and key, each shadow cleared and copied from its live table, the shadow
+/// UTM table's state row and the seed's. The UTM rows and verdicts copied.
+async fn copy_live(
+    pool: &PgPool,
+    s: &'static Statements,
+    seed: &'static Seed,
+    timeout: Duration,
+) -> Result<(u64, u64), PgError> {
+    let mut tx = within(timeout, pool.begin()).await?;
+    let conn: &mut PgConnection = &mut tx;
+    for statement in [&seed.isolation, &s.utm_lock_timeout] {
+        within(
+            timeout,
+            sqlx::query(static_text(statement)).execute(&mut *conn),
+        )
+        .await?;
+    }
+    within(
+        timeout,
+        sqlx::query(static_text(&s.utm_advisory))
+            .bind(s.utm_advisory_key)
+            .execute(&mut *conn),
+    )
+    .await?;
+    within(
+        timeout,
+        sqlx::query(static_text(&seed.utm_clear)).execute(&mut *conn),
+    )
+    .await?;
+    let utm_rows = within(
+        timeout,
+        sqlx::query(static_text(&seed.utm_copy)).execute(&mut *conn),
+    )
+    .await?
+    .rows_affected();
+    within(
+        timeout,
+        sqlx::query(static_text(&seed.verdicts_clear)).execute(&mut *conn),
+    )
+    .await?;
+    let verdict_rows = within(
+        timeout,
+        sqlx::query(static_text(&seed.verdicts_copy)).execute(&mut *conn),
+    )
+    .await?
+    .rows_affected();
+    let count = i64::try_from(utm_rows).unwrap_or(i64::MAX);
+    for (statement, state_row) in [
+        (&s.utm_watermark_ok, &s.utm_state_row),
+        (&s.watermark_ok, &seed.state_row),
+    ] {
+        within(
+            timeout,
+            sqlx::query(static_text(statement))
+                .bind(state_row.as_str())
+                .bind(count)
+                .execute(&mut *conn),
+        )
+        .await?;
+    }
+    within(timeout, tx.commit()).await?;
+    Ok((utm_rows, verdict_rows))
+}
+
+// ─── the verdict log ─────────────────────────────────────────────────────────
+
+/// Why a capture kept nothing.
+enum Refused {
+    /// Its self-check: `CaptureRefused`.
+    SelfCheck(String),
+    Pg(PgError),
+}
+
+impl From<PgError> for Refused {
+    fn from(error: PgError) -> Refused {
+        Refused::Pg(error)
+    }
+}
+
+/// `pg_utm_parse.capture_verdicts(conn, full=False)` after a committed
+/// parse: with `KS_ANALYTICS_CAPTURES` off, nothing (`run_own_transaction`'s
+/// `False`); else the rows appended, or the failure stamped on the
+/// capture's state row and answered. Never raises.
+async fn capture_verdicts(pool: &PgPool, c: &'static Capture, settings: &Settings) -> Value {
+    if !catalogue_versions::captures_on() {
+        return json!({"skipped": "captures are off"});
+    }
+    match capture_once(pool, c, settings.timeout).await {
+        Ok(appended) => json!({"appended": appended}),
+        Err(refused) => {
+            let reason = match refused {
+                Refused::SelfCheck(text) => format!("{}CaptureRefused: {text}", c.self_check_mark),
+                Refused::Pg(error) => error.to_string(),
+            };
+            tracing::error!("capture failed: {} (shadow): {reason}", c.state_row);
+            watermark::mark_failed(pool, settings.timeout, &c.state_row, &reason).await;
+            json!({"status": "error", "error": reason})
+        }
+    }
+}
+
+/// `_append_verdicts` in a transaction of its own: the parse's lock bound and
+/// key, the clock, the orders not logged yet and which of them the current
+/// rules would not decide as stored, the rows, the self-check, the stamp.
+async fn capture_once(
+    pool: &PgPool,
+    c: &'static Capture,
+    timeout: Duration,
+) -> Result<u64, Refused> {
+    let mut tx = within(timeout, pool.begin()).await?;
+    let conn: &mut PgConnection = &mut tx;
+    within(
+        timeout,
+        sqlx::query(static_text(&c.lock_timeout)).execute(&mut *conn),
+    )
+    .await?;
+    within(
+        timeout,
+        sqlx::query(static_text(&c.advisory))
+            .bind(c.advisory_key)
+            .execute(&mut *conn),
+    )
+    .await?;
+    let known_from: DateTime<Utc> = within(
+        timeout,
+        sqlx::query_scalar(static_text(&c.clock)).fetch_one(&mut *conn),
+    )
+    .await?;
+    let unlogged = within(
+        timeout,
+        sqlx::query(static_text(&c.unlogged)).fetch_all(&mut *conn),
+    )
+    .await?;
+    let earlier = not_these_rules(&unlogged, &c.verdict_columns).map_err(PgError::Sql)?;
+    let appended = within(
+        timeout,
+        sqlx::query(static_text(&c.insert))
+            .bind(known_from)
+            .bind(c.rule_version.as_str())
+            .bind(c.kind.as_str())
+            .bind(earlier)
+            .bind(c.earlier_rules.as_str())
+            .execute(&mut *conn),
+    )
+    .await?
+    .rows_affected();
+    let check = within(
+        timeout,
+        sqlx::query(static_text(&c.check)).fetch_one(&mut *conn),
+    )
+    .await?;
+    let count = |name: &str| check.try_get::<i64, _>(name).map_err(PgError::Sql);
+    let ids = |name: &str| {
+        check
+            .try_get::<Option<Vec<i32>>, _>(name)
+            .map(Option::unwrap_or_default)
+            .map_err(PgError::Sql)
+    };
+    let (differing, mishashed) = (count("differing")?, count("mishashed")?);
+    if differing != 0 || mishashed != 0 {
+        // Dropped without a commit: nothing appended.
+        return Err(Refused::SelfCheck(format!(
+            "{differing} order(s) whose latest captured verdict is not the shadow UTM \
+             table's after the capture (e.g. {:?}), {mishashed} whose latest row_hash is not \
+             its columns' (e.g. {:?}); nothing appended",
+            ids("differing_ids")?,
+            ids("mishashed_ids")?,
+        )));
+    }
+    within(
+        timeout,
+        sqlx::query(static_text(&c.watermark_ok))
+            .bind(c.state_row.as_str())
+            .bind(i64::try_from(appended).unwrap_or(i64::MAX))
+            .execute(&mut *conn),
+    )
+    .await?;
+    within(timeout, tx.commit()).await?;
+    Ok(appended)
+}
+
+/// `pg_utm_parse.not_these_rules`: of the orders not logged yet, those whose
+/// stored verdict is not what [`utm::columns`] makes of their comment today.
+fn not_these_rules(
+    records: &[sqlx::postgres::PgRow],
+    verdict_columns: &[String],
+) -> Result<Vec<i32>, sqlx::Error> {
+    let index: Vec<usize> = verdict_columns
+        .iter()
+        .map(|name| {
+            utm::VERDICT_COLUMNS
+                .iter()
+                .position(|column| column == name)
+                .expect("Capture::read holds every verdict column to the parse's")
+        })
+        .collect();
+    let mut out = Vec::new();
+    for record in records {
+        let comment: Option<String> = record.try_get("manager_comment")?;
+        let decided = utm::columns(comment.as_deref());
+        for (name, &at) in verdict_columns.iter().zip(&index) {
+            let stored: Option<String> = record.try_get(name.as_str())?;
+            if decided[at] != stored {
+                out.push(record.try_get::<i32, _>("order_id")?);
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

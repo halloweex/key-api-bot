@@ -15,11 +15,19 @@ and the worker writes the shadows there as this login. A landing module
 renders its statements from its `SHADOW_*` constants, so no statement's text
 names a table; the guard reads the names from those constants and holds them
 to the harnesses' grants and the revision's.
+
+К3's shadow is the second: revision 0049 creates and grants the shadows of
+what `pg_warehouse_derive` writes, and the derivation's statements are
+Python's own text in `rust/contract/derive.json`, not the sources, so the
+guard reads them there: every table they write is a shadow or the state
+rows, every live table they read is granted SELECT, and each shadow's
+privileges are exactly what its statements do.
 """
 from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -268,6 +276,79 @@ def test_k2s_shadows_and_journal_are_the_revisions():
         for table in re.findall(r'^pub const LIVE_[A-Z_]*: &str = "([a-z_]+\.[a-z_]+)";',
                                 source, re.M):
             assert table in LIVE_GRANTED, (module, table)
+
+
+# К3 step 3's revision, and the derivation's statements it grants.
+K3_REVISION = REPO / "migrations" / "versions" / "0049_k3_shadow.py"
+DERIVE = json.loads((REPO / "rust" / "contract" / "derive.json").read_text())
+WRITES = r"\b(?:INTO|UPDATE|DELETE\s+FROM)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)"
+
+
+def _derive_statements() -> list:
+    """Every statement the shadow sends: its target's and the seed's, the
+    state rows' names apart."""
+    found: list = []
+
+    def walk(value, key=""):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, k)
+        elif isinstance(value, str) and not key.endswith("state_row"):
+            found.append(value)
+
+    walk(DERIVE["targets"]["shadow"])
+    walk(DERIVE["seed"])
+    return found
+
+
+def _k3_privileges(grants) -> dict:
+    out: dict = {}
+    for privileges, clause in (re.match(r"GRANT (.*?) ON (?:SEQUENCE )?(.*) TO ks_rust_worker$",
+                                        g).groups() for g in grants
+                               if not g.startswith("GRANT USAGE ON SCHEMA")):
+        for table in clause.split(","):
+            out.setdefault(table.strip(), set()).update(
+                p.strip() for p in privileges.split(","))
+    return out
+
+
+def test_k3s_shadow_writes_only_its_tables_and_reads_what_0049_grants():
+    """The shadow derivation writes its five tables and the state rows,
+    nothing live; reads the live tables 0049 grants it SELECT on, no more and
+    no fewer; and each shadow carries exactly the privileges its statements
+    use. Kills: a live table written, a read nobody granted (the worker would
+    fail in production, not in a harness that grants as the revision does),
+    or a grant nothing needs."""
+    revision = _load(K3_REVISION, "k3_shadow_revision")
+    statements = _derive_statements()
+    shadows = set(revision.SHADOWS.values())
+    read = {t for s in statements for t in re.findall(READS, s)}
+    written = {t for s in statements for t in re.findall(WRITES, s)}
+    assert written == shadows | {"meta.mirror_state"}
+    assert set(revision.LIVE_READS) == read - shadows - {"meta.mirror_state"}
+    granted = _k3_privileges(revision.SHADOW_GRANTS)
+    for table in shadows:
+        mine = [s for s in statements if table in s]
+        need = {"SELECT"}
+        if any(re.search(rf"INSERT INTO {re.escape(table)}\b(?!_)", s) for s in mine):
+            need.add("INSERT")
+        if any(re.search(rf"DELETE FROM {re.escape(table)}\b(?!_)", s) for s in mine):
+            need.add("DELETE")
+        if any(re.search(rf"INSERT INTO {re.escape(table)}\b(?!_)", s) and "DO UPDATE" in s
+               for s in mine):
+            need.add("UPDATE")
+        assert granted.pop(table) == need, table
+    sequence = revision.VERDICTS_SEQUENCE
+    assert granted.pop(sequence) == {"USAGE"}
+    assert granted == {table: {"SELECT"} for table in revision.LIVE_READS}
+    assert revision.SHADOW_GRANTS[0] == (
+        "GRANT USAGE ON SCHEMA bronze, silver, gold, app, meta TO ks_rust_worker")
+    # The state rows it stamps are the shadow's, and its key is not the live
+    # parse's.
+    shadow, live = DERIVE["targets"]["shadow"], DERIVE["targets"]["live"]
+    assert shadow["utm"]["advisory_key"] == shadow["capture"]["advisory_key"]
+    assert shadow["utm"]["advisory_key"] != live["utm"]["advisory_key"]
+    assert DERIVE["seed"]["state_row"].startswith("rust_shadow.")
 
 
 def test_usage_on_exactly_their_schemas():

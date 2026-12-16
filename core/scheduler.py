@@ -907,6 +907,30 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: К3's shadow judged at night (the Rust plan, revision 4, К3
+        # step 3). The Rust worker runs pg_warehouse_derive into a `_rust`
+        # table beside each table the job writes; this compares Silver, Gold,
+        # the UTM verdicts and the verdict log with the live tables, tolerance
+        # zero, once both sides have derived from the rows as they stand.
+        # Attempts at 02:50, 03:50 and 04:50 Kyiv; the first that compares
+        # everything, or finds a difference, journals layer `rust_k3_shadow`.
+        # Stands down unless KS_WORKER_SHADOW lists derive. WARN only, read in
+        # the 09:00 digest (core/rust_k3_shadow.py).
+        from core.rust_k3_shadow import (
+            ATTEMPT_HOURS as K3_SHADOW_HOURS,
+            ATTEMPT_MINUTE as K3_SHADOW_MINUTE,
+        )
+        self._add_job(
+            job_id="rust_k3_shadow_check",
+            name="Rust shadow: К3's derivation compared",
+            description="Compare the Rust worker's shadow of Silver, Gold, the UTM verdicts "
+                        "and the verdict log with the live tables",
+            func=self._run_rust_k3_shadow_check,
+            trigger=CronTrigger(hour=K3_SHADOW_HOURS, minute=K3_SHADOW_MINUTE),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: Half-written order repair (every 2 h)
         # Orders with revenue and no line items. Detection is a table scan of
         # our own data, so an idle run costs nothing; a working one costs one
@@ -1551,6 +1575,18 @@ class BackgroundScheduler:
         failure history.
         """
         from core.rust_k2_shadow import run_nightly
+
+        with correlation_context():
+            return await run_nightly()
+
+    async def _run_rust_k3_shadow_check(self) -> Dict[str, Any]:
+        """К3's shadow derivation against the live tables, once comparable.
+
+        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
+        optional, and its faults are the run's result, not the scheduler's
+        failure history. No heavy lock: it reads, and holds nothing.
+        """
+        from core.rust_k3_shadow import run_nightly
 
         with correlation_context():
             return await run_nightly()
@@ -3813,6 +3849,10 @@ class BackgroundScheduler:
             from core import rust_k2_shadow
             if rust_k2_shadow.configured():
                 layers.append(rust_k2_shadow.LAYER)
+            # К3's, the same way.
+            from core import rust_k3_shadow
+            if rust_k3_shadow.configured():
+                layers.append(rust_k3_shadow.LAYER)
             # The beat and every layer's runs, from Postgres (chain 9): the
             # beat inherited from the copy of DuckDB's `sync_metadata` while
             # `meta.chain_watermarks` lacks it.
