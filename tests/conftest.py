@@ -65,6 +65,11 @@ os.environ["KS_META_APP_SECRET"] = ""
 # name, which without this is the developer's hostname and makes any assertion
 # about a rendered message machine-dependent.
 os.environ["KS_INSTANCE"] = "test-instance"
+# The heavy-job lock's Postgres half (`core/heavy_lock.py`) off for the suite:
+# a scheduler a test leaves holding its lock would otherwise hold the advisory
+# key on a session nobody closes, and every later test that takes the lock
+# under a DSN would wait on it. The lock's own tests turn it back on.
+os.environ["KS_HEAVY_LOCK_IN_POSTGRES"] = "off"
 
 # The Gate persists its decision state under data/ by default; two thousand
 # tests taking turns rewriting a real file would be both slow and a way for

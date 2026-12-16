@@ -256,7 +256,9 @@ async def _heavy_lock(wait_s: float):
 
     Yields True with the lock held, False when it could not be had in time.
     `wait_for` over `acquire` cannot leak it: asyncio.Lock marks itself taken
-    only after the waiter returns normally, so a timeout leaves it free.
+    only after the waiter returns normally, and `HeavyJobLock` gives back both
+    its locks when cancelled while it waits for Postgres's, so a timeout
+    leaves it free.
     """
     from core.scheduler import get_scheduler
 
