@@ -435,7 +435,7 @@
   "inventory.turnover.topExcess": "Найбільші пастки капіталу",
   "inventory.turnover.turnoverRatio": "Оборотність",
   "inventory.turnover.zeroVelocity": "Без продажів",
-  "inventory.uncategorized": "Без категорії",
+  "category.none": "Без категорії",
   "inventory.sectionsLabel": "Розділи інвентаризації",
   "inventory.section.restock": "Дозамовлення",
   "inventory.section.overview": "Огляд",

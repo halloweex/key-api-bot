@@ -435,7 +435,7 @@
   "inventory.turnover.topExcess": "Крупнейшие ловушки капитала",
   "inventory.turnover.turnoverRatio": "Оборачиваемость",
   "inventory.turnover.zeroVelocity": "Без продаж",
-  "inventory.uncategorized": "Без категории",
+  "category.none": "Без категории",
   "inventory.sectionsLabel": "Разделы инвентаризации",
   "inventory.section.restock": "Дозаказ",
   "inventory.section.overview": "Обзор",
