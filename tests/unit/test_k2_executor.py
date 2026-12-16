@@ -385,7 +385,7 @@ def test_a_step_that_cannot_ask_goes_on_to_the_hand_over():
         assert asyncio.run(k2_executor.waiting("orders")) is None
 
 
-def test_the_reserve_is_two_landings_until_their_first_live_write():
+def test_no_landing_keeps_the_reserve_since_the_last_two_wrote_live():
     assert k2_executor.TAKES_BACK == ()  # the fixture's
     import ast
 
@@ -393,7 +393,7 @@ def test_the_reserve_is_two_landings_until_their_first_live_write():
     takes_back = [node.value for node in tree.body if isinstance(node, ast.AnnAssign)
                   and getattr(node.target, "id", None) == "TAKES_BACK"]
     assert len(takes_back) == 1
-    assert ast.literal_eval(takes_back[0]) == ("categories", "expense-types")
+    assert ast.literal_eval(takes_back[0]) == ()
 
 
 # ─── Common to both ─────────────────────────────────────────────────────────

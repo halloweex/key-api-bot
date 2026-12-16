@@ -81,7 +81,9 @@ stamps the row while it is still unanswered and unclaimed — and written by
 Python, which then asks nobody for `DOWN_S`; one the worker refuses is
 written by Python too. Without `WAITS` the worker claims such a row only
 while it is younger than `WAIT_S`, so a late worker never writes it over a
-newer one. Emptying the set is that landing's step 5b, one line.
+newer one. Emptying the set is that landing's step 5b, one line. It is empty
+since categories and expense types, the last two, had their first live write
+in the weekly full sync of 2026-12-13.
 
 Since step 5a the worker refuses no batch for a reason that passes: while
 the database is at a revision other than its build's it claims nothing; and
@@ -133,9 +135,10 @@ LEFT = "left"
 LATE = "late"
 
 # The landings Python still takes back and writes when the worker does not
-# answer, until each has had a live write: the weekly full sync writes them,
-# and neither had one when step 5b shipped. Emptying it is their step 5b.
-TAKES_BACK: Tuple[str, ...] = ("categories", "expense-types")
+# answer, until each has had a live write. Empty since categories and expense
+# types had theirs, in the weekly full sync of 2026-12-13: their step 5b. The
+# reserve's code stays until step 5c deletes Python's writers.
+TAKES_BACK: Tuple[str, ...] = ()
 
 # The landings the worker writes live, each added with its port's live write
 # and its two-database harness. A switch on any other landing does nothing:
