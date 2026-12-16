@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.413
+
+- fix(scheduler): end a cut-short wait for the heavy-job lock in Postgres too
+- feat(scheduler): hold the heavy-job lock in Postgres too
+
+
 ## 3.0.412
 
 - test(rust-k3): grant the revision check's read as production's login holds it
