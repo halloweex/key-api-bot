@@ -77,8 +77,10 @@ async def test_two_holders_take_turns_on_the_key(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_bounded_wait_that_runs_out_leaves_the_key_to_its_holder(monkeypatch):
     """The admin's bounded wait, cut short while another process holds the
-    key. Kills: the waiting session left behind, which would take the key
-    the moment the holder lets go, with nobody to release it."""
+    key. Kills: the waiting session left behind — a backend waiting on a lock
+    does not read its socket, so without `client_connection_check_interval`
+    it stays queued and takes the key the moment the holder lets go, with
+    nobody to release it."""
     monkeypatch.setenv(heavy_lock.SWITCH_ENV, "on")
     holder, waiter = HeavyJobLock(), HeavyJobLock()
     await holder.acquire()

@@ -158,6 +158,29 @@ async def test_postgres_is_not_asked_without_a_dsn_or_switched_off(monkeypatch, 
     assert opened == [] and not lock.locked()
 
 
+@pytest.mark.asyncio
+async def test_the_session_is_named_and_checks_its_client(monkeypatch):
+    """Kills: a session `pg_stat_activity` cannot name, or one whose backend
+    keeps waiting for the key after a cancelled wait closed it, and takes
+    the key later with nobody to release it."""
+    import asyncpg
+
+    given = {}
+
+    async def connect(dsn, **options):
+        given.update(options, dsn=dsn)
+        return _Session()
+
+    monkeypatch.setenv("KS_PG_DSN", "postgresql://nobody@127.0.0.1:9/none")
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    await heavy_lock._connect()
+    assert given["dsn"] == "postgresql://nobody@127.0.0.1:9/none"
+    assert given["server_settings"] == {
+        "application_name": heavy_lock.APPLICATION_NAME,
+        "client_connection_check_interval": str(heavy_lock.CLIENT_CHECK_MS)}
+    assert given["timeout"] == heavy_lock.CONNECT_TIMEOUT_S
+
+
 def test_the_scheduler_holds_this_lock():
     from core.scheduler import BackgroundScheduler
 

@@ -44,7 +44,12 @@ The in-process lock alone applies, as before this module, in two cases:
 
 When the connection cannot be made, or the wait is cancelled, the
 in-process lock is released and the error is raised: the heavy job does not
-run this time, and the next tick asks again. Every holder writes Postgres,
+run this time, and the next tick asks again. A wait cut short closes its
+session, but a backend waiting on a lock does not read its socket, so it
+would stay queued for the key and take it the moment the holder let go,
+with nobody to release it. So the session asks Postgres to check its client
+every `CLIENT_CHECK_MS` (`client_connection_check_interval`, Postgres 14 and
+later), and the orphaned wait ends within that. Every holder writes Postgres,
 so a Postgres it cannot reach would have failed the job anyway, and running
 the job unguarded is the one thing this lock exists to prevent.
 
@@ -72,6 +77,9 @@ HEAVY_LOCK_KEY = int.from_bytes(b"ks:heavy", "big")
 APPLICATION_NAME = "ks-heavy-job-lock"
 LOCK_SQL = "SELECT pg_advisory_lock($1)"
 CONNECT_TIMEOUT_S = 10
+# How often a session's backend checks that the client is still there while
+# it waits for the key: a wait whose session closed ends within this.
+CLIENT_CHECK_MS = 1000
 
 SWITCH_ENV = "KS_HEAVY_LOCK_IN_POSTGRES"
 _OFF = frozenset({"off", "0", "false"})
@@ -97,8 +105,10 @@ async def _connect() -> Any:
 
     from core.pg import dsn
 
-    return await asyncpg.connect(dsn(), timeout=CONNECT_TIMEOUT_S,
-                                 server_settings={"application_name": APPLICATION_NAME})
+    return await asyncpg.connect(dsn(), timeout=CONNECT_TIMEOUT_S, server_settings={
+        "application_name": APPLICATION_NAME,
+        "client_connection_check_interval": str(CLIENT_CHECK_MS),
+    })
 
 
 async def _hold() -> Any:
