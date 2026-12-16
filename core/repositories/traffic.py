@@ -731,9 +731,10 @@ class TrafficMixin:
         """
         evidence = []
 
-        # Priority 1: Ad click trackers (strongest signal)
+        # Priority 1: Meta's click trackers (a click from Facebook or
+        # Instagram, an ad or not: since r3 they alone make an order pixel-only)
         if fbc:
-            evidence.append({'field': '_fbc', 'value': fbc, 'reason': 'Ad click tracked'})
+            evidence.append({'field': '_fbc', 'value': fbc, 'reason': 'Facebook/Instagram click cookie'})
         if fbclid:
             evidence.append({'field': 'fbclid', 'value': fbclid, 'reason': 'Facebook click ID'})
 

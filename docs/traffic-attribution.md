@@ -58,14 +58,21 @@ CLI-скрипт сносит `silver_order_utm` целиком и ре-парс
 и не доказывает текущую сессию):
 
 - **paid_confirmed** — явные признаки: `fbads*`/Advantage+, TikTok-воронки
-  (TOF/MOF/BOF в campaign), `google + cpc*`, `facebook/fb + cpc/paid/paid_social/sales`.
-- **paid_likely** — косвенные: `_fbc`/`fbclid` без UTM, либо generic `medium=cpc/paid`
-  без известного паттерна.
+  (TOF/MOF/BOF в campaign), `google + cpc*`, `facebook/fb + cpc/paid/paid_social/sales`;
+  с правил r3 (16.12.2026) — ещё метка клика Google Ads (`gclid`, `gbraid`,
+  `wbraid`) у заказа без UTM.
+- **paid_likely** — generic `medium=cpc/paid/ppc` без известного паттерна.
+  До r3 сюда же шли `_fbc`/`fbclid` без UTM; теперь это pixel_only (ниже).
 - **manager** — campaign начинается с `sales_manager_`.
 - **organic** — email/Klaviyo, Instagram, соцсети с `medium=social/organic`,
   Google Shopping `product_sync`, ИИ-ассистенты (ChatGPT и др. по `utm_source`,
   добавлено 29.04.2026).
-- **pixel_only** — только пассивный пиксель `_fbp`/`ttp`.
+- **pixel_only** — только куки пикселей (`_fbp`, `_fbc`, `ttp`) или `fbclid`.
+  `_fbc`/`fbclid` Meta ставит после любого перехода из Facebook и Instagram —
+  с рекламы, из профиля, сторис, от менеджера, — а реклама магазина размечена
+  UTM, так что клик Meta без меток почти никогда не реклама: из 77 таких
+  заказов 19.10–16.12.2026, найденных в GA4 по `checkout_id`, рекламой Meta
+  GA4 назвал 3.
 - **unknown** — трекинга нет.
 
 Платформы: facebook, tiktok, google, instagram, telegram, email, ai, manager, other.

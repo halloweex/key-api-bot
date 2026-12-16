@@ -736,17 +736,49 @@ def _utc(row):
     return (*head, parsed_at.astimezone(timezone.utc))
 
 
+# The golden's orders whose verdict a rule change moved after DuckDB recorded
+# it, and what the rules say now. DuckDB's parse is gone, so its file cannot
+# be recorded again; it stays as recorded, and the move is stated here, where
+# the comparison reads it. r3 (2026-12-16): `_fbc` or `fbclid` without tags is
+# pixel-only, no longer likely-paid Facebook — the four tuples marked `# r3`
+# in `PARSE_GOLDEN`.
+_MOVED_SINCE_DUCKDB = {
+    9: (("paid_likely", "facebook"), ("pixel_only", "unattributed")),
+    31: (("paid_likely", "facebook"), ("pixel_only", "unattributed")),
+    33: (("paid_likely", "facebook"), ("pixel_only", "unattributed")),
+    63: (("paid_likely", "facebook"), ("pixel_only", "unattributed")),
+}
+
+
 def _duckdbs(round_):
     """DuckDB's rows for one round of the golden, keyed and typed as the
-    Postgres rows are read back."""
+    Postgres rows are read back, with the verdicts rule changes moved since
+    (`_MOVED_SINCE_DUCKDB`) — each checked to be what DuckDB stored first."""
     doc = json.loads((Path(__file__).parent / "golden" / "utm_parse.json")
                      .read_text(encoding="utf-8"))
     assert doc["columns"] == list(UTM_COLUMNS)
+    verdict = slice(UTM_COLUMNS.index("traffic_type"), UTM_COLUMNS.index("platform") + 1)
     rows = {}
     for row in doc[round_]["rows"]:
         *head, parsed_at = row
+        if row[0] in _MOVED_SINCE_DUCKDB:
+            was, now = _MOVED_SINCE_DUCKDB[row[0]]
+            assert tuple(head[verdict]) == was, (row[0], head[verdict])
+            head[verdict] = now
         rows[row[0]] = (*head, datetime.fromisoformat(parsed_at).astimezone(timezone.utc))
     return set(doc[round_]["parsed_ids"]), rows
+
+
+def test_the_moved_verdicts_are_the_goldens():
+    """The ids above name the tuples the golden moved, and no other."""
+    for oid, (_was, now) in _MOVED_SINCE_DUCKDB.items():
+        assert PARSE_GOLDEN[oid - 1][2][-2:] == now
+    doc = json.loads((Path(__file__).parent / "golden" / "utm_parse.json")
+                     .read_text(encoding="utf-8"))
+    recorded = {row[0]: tuple(row[-3:-1]) for row in doc["round1"]["rows"]}
+    moved = {oid for oid, (_, _, golden_row) in enumerate(PARSE_GOLDEN, start=1)
+             if oid in recorded and golden_row[-2:] != recorded[oid]}
+    assert moved == set(_MOVED_SINCE_DUCKDB)
 
 
 async def _postgres_rows(conn):

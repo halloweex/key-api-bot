@@ -27,7 +27,10 @@ here changes in the same commit as the rule, deliberately, and the commit says
 which stored verdicts it moves — `scripts/utm_reclassify_dryrun.py` counts
 them. The first such change, 2026-11-12, reads the Meta cookies' labels
 without the underscore; it added `PARSE_GOLDEN_FB_LABELS` and changed no tuple
-that was here before it.
+that was here before it. The second, r3 (2026-12-16), reads Google's ad click
+ids and stops calling `_fbc`/`fbclid` without tags likely-paid Facebook: it
+moved twelve tuples here, each marked `# r3`, and added
+`PARSE_GOLDEN_GOOGLE_CLICKS` and `CLASSIFY_GOLDEN_GOOGLE_CLICKS`.
 """
 from __future__ import annotations
 
@@ -78,7 +81,7 @@ PARSE_GOLDEN = [
      ('fbads', 'cpc', None, None, None, None, None, None, None, None, 'paid_confirmed', 'facebook')),
     ('UTM: _fbp: fb.1.123.456; _fbc: fb.1.789; ttp: TTP123; fbclid: IwAR1',
      {'_fbp': 'fb.1.123.456', '_fbc': 'fb.1.789', 'ttp': 'TTP123', 'fbclid': 'IwAR1'},
-     (None, None, None, None, None, None, 'fb.1.123.456', 'fb.1.789', 'TTP123', 'IwAR1', 'paid_likely', 'facebook')),
+     (None, None, None, None, None, None, 'fb.1.123.456', 'fb.1.789', 'TTP123', 'IwAR1', 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     ('UTM: utm_campaign: TOF | ss | broad; utm_source: tiktok',
      {'utm_campaign': 'TOF | ss | broad', 'utm_source': 'tiktok'},
      ('tiktok', None, 'TOF | ss | broad', None, None, None, None, None, None, None, 'paid_confirmed', 'tiktok')),
@@ -144,13 +147,13 @@ PARSE_GOLDEN = [
      ('ig', 'social', None, None, None, None, None, None, None, 'IwAR0abc', 'organic', 'instagram')),
     ('https://koreanstory.com/?fbclid=IwAR0zzz',
      {'fbclid': 'IwAR0zzz'},
-     (None, None, None, None, None, None, None, None, None, 'IwAR0zzz', 'paid_likely', 'facebook')),
+     (None, None, None, None, None, None, None, None, None, 'IwAR0zzz', 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     ('Оплата карткою. _fbp=fb.1.1700000000.123 ttp=TT-9',
      {'_fbp': 'fb.1.1700000000.123', 'ttp': 'TT-9'},
      (None, None, None, None, None, None, 'fb.1.1700000000.123', None, 'TT-9', None, 'pixel_only', 'unattributed')),
     ('_fbc: fb.1.1700.IwAR; коментар',
      {'_fbc': 'fb.1.1700.IwAR'},
-     (None, None, None, None, None, None, None, 'fb.1.1700.IwAR', None, None, 'paid_likely', 'facebook')),
+     (None, None, None, None, None, None, None, 'fb.1.1700.IwAR', None, None, 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     ("ttp: 2abcDEF; Доставка кур'єром",
      {'ttp': '2abcDEF'},
      (None, None, None, None, None, None, None, None, '2abcDEF', None, 'pixel_only', 'unattributed')),
@@ -240,7 +243,7 @@ PARSE_GOLDEN = [
      ('fbads', 'cpc', None, None, None, None, None, None, None, None, 'paid_confirmed', 'facebook')),
     ('Замовлення з сайту ?_fbc=fb.1.99',
      {'_fbc': 'fb.1.99'},
-     (None, None, None, None, None, None, None, 'fb.1.99', None, None, 'paid_likely', 'facebook')),
+     (None, None, None, None, None, None, None, 'fb.1.99', None, None, 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     ('utm_source=fbads;utm_medium=cpc',
      {'utm_source': 'fbads', 'utm_medium': 'cpc'},
      ('fbads', 'cpc', None, None, None, None, None, None, None, None, 'paid_confirmed', 'facebook')),
@@ -319,9 +322,10 @@ CLASSIFY_GOLDEN = [
     ({'utm_source': 'rivo', 'utm_medium': 'ppc'}, ('paid_likely', 'other')),
     ({'utm_medium': 'paid'}, ('paid_likely', 'other')),
     ({'utm_medium': 'newsletter'}, ('unknown', 'other')),
-    ({'utm_source': '', 'utm_medium': '', '_fbc': 'fb.1'}, ('paid_likely', 'facebook')),
-    ({'fbclid': 'IwAR'}, ('paid_likely', 'facebook')),
-    ({'_fbc': 'fb.1', '_fbp': 'fb.2', 'ttp': 't'}, ('paid_likely', 'facebook')),
+    # r3: the three below were paid_likely/facebook.
+    ({'utm_source': '', 'utm_medium': '', '_fbc': 'fb.1'}, ('pixel_only', 'unattributed')),
+    ({'fbclid': 'IwAR'}, ('pixel_only', 'unattributed')),
+    ({'_fbc': 'fb.1', '_fbp': 'fb.2', 'ttp': 't'}, ('pixel_only', 'unattributed')),
     ({'_fbp': 'fb.1'}, ('pixel_only', 'unattributed')),
     ({'ttp': 'T'}, ('pixel_only', 'unattributed')),
     ({'_fbp': 'fb.1', 'ttp': 'T'}, ('pixel_only', 'unattributed')),
@@ -359,7 +363,7 @@ PARSE_GOLDEN_FB_LABELS = [
       '_fbc': 'fb.1.1761900000000.IwAR0madeUpClickId', 'ttp': 'madeUpTikTokCookie01'},
      (None, None, None, None, None, None, 'fb.1.1761900000000.1111111111',
       'fb.1.1761900000000.IwAR0madeUpClickId', 'madeUpTikTokCookie01', None,
-      'paid_likely', 'facebook')),
+      'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     # The browser cookie alone. Was {}: a row of NULLs, which the tab places
     # by the source, unknown/unattributed for the website.
     ('landing_page: https://koreanstory.com/\n'
@@ -391,7 +395,7 @@ PARSE_GOLDEN_FB_LABELS = [
      '&fbc=fb.1.1761900000000.IwAR0qs',
      {'_fbp': 'fb.1.1761900000000.5555555555', '_fbc': 'fb.1.1761900000000.IwAR0qs'},
      (None, None, None, None, None, None, 'fb.1.1761900000000.5555555555',
-      'fb.1.1761900000000.IwAR0qs', None, None, 'paid_likely', 'facebook')),
+      'fb.1.1761900000000.IwAR0qs', None, None, 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     # Inside a "UTM:" block, which reads every key. Was {'fbp', 'fbc'} beside
     # the campaign, keys no reader asks for: unknown/unattributed.
     ('UTM:\nutm_campaign: madeup_launch\n'
@@ -399,7 +403,7 @@ PARSE_GOLDEN_FB_LABELS = [
      {'utm_campaign': 'madeup_launch', '_fbp': 'fb.1.1761900000000.6666666666',
       '_fbc': 'fb.1.1761900000000.IwAR0block'},
      (None, None, 'madeup_launch', None, None, None, 'fb.1.1761900000000.6666666666',
-      'fb.1.1761900000000.IwAR0block', None, None, 'paid_likely', 'facebook')),
+      'fb.1.1761900000000.IwAR0block', None, None, 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     # Capitalised, they stay in the block as `Ttp:` does. Was cut off at
     # `Fbp:`: {'utm_term'}, unknown/unattributed.
     ('UTM: utm_term: madeup\nFbp: fb.1.1761900000000.7777777777\n'
@@ -407,14 +411,97 @@ PARSE_GOLDEN_FB_LABELS = [
      {'utm_term': 'madeup', '_fbp': 'fb.1.1761900000000.7777777777',
       '_fbc': 'fb.1.1761900000000.IwAR0caps'},
      (None, None, None, None, 'madeup', None, 'fb.1.1761900000000.7777777777',
-      'fb.1.1761900000000.IwAR0caps', None, None, 'paid_likely', 'facebook')),
+      'fb.1.1761900000000.IwAR0caps', None, None, 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
     # Both spellings in one comment: the first met wins, either way round.
     # Was the underscored one each time, wherever it stood.
     ('_fbp: fb.1.1761900000000.8888888881\nfbp: fb.1.1761900000000.8888888882\n'
      'fbc: fb.1.1761900000000.IwAR0first\n_fbc: fb.1.1761900000000.IwAR0second',
      {'_fbp': 'fb.1.1761900000000.8888888881', '_fbc': 'fb.1.1761900000000.IwAR0first'},
      (None, None, None, None, None, None, 'fb.1.1761900000000.8888888881',
-      'fb.1.1761900000000.IwAR0first', None, None, 'paid_likely', 'facebook')),
+      'fb.1.1761900000000.IwAR0first', None, None, 'pixel_only', 'unattributed')),  # r3: was paid_likely/facebook
+]
+
+
+# ─── frozen 2026-12-16 (r3): Google's click ids, and Meta's without tags ────
+#
+# Made up, in the shape the checkout has written since late September 2026:
+# one field per line, `utm_lang:` on every order, the Meta cookies, and since
+# December the ad click id under its own name. A real comment opens with the
+# buyer's name, phone and e-mail; nothing of one belongs in this public file.
+PARSE_GOLDEN_GOOGLE_CLICKS = [
+    # A Google ad click: the landing URL keeps only Google's own `tw_` labels,
+    # which no rule reads, and the click id sits on its own line beside the
+    # Meta cookies. Under r2 the click id was unread: likely-paid Facebook.
+    ('Доставка: Нова пошта\n'
+     'landing_page: https://koreanstory.com/?tw_source=google&tw_campaign=1\n'
+     'utm_lang: uk\n'
+     'fbp: fb.1.1765000000000.1111111111\n'
+     'fbc: fb.1.1765000000000.PAZmadeUpClickId\n'
+     'gclid: CjwKCAmadeUpGoogleClick',
+     {'utm_lang': 'uk', '_fbp': 'fb.1.1765000000000.1111111111',
+      '_fbc': 'fb.1.1765000000000.PAZmadeUpClickId', 'gclid': 'CjwKCAmadeUpGoogleClick'},
+     (None, None, None, None, None, 'uk', 'fb.1.1765000000000.1111111111',
+      'fb.1.1765000000000.PAZmadeUpClickId', None, None, 'paid_confirmed', 'google')),
+    # An app click's id. Was {'utm_lang'}: unknown/unattributed.
+    ('utm_lang: ru\ngbraid: 0AAAAAmadeUpAppClick',
+     {'utm_lang': 'ru', 'gbraid': '0AAAAAmadeUpAppClick'},
+     (None, None, None, None, None, 'ru', None, None, None, None, 'paid_confirmed', 'google')),
+    # Google's click id beside Meta's: Google's names the ad. Was
+    # likely-paid Facebook.
+    ('fbclid: IwAR0madeUp\nwbraid: madeUpWebToApp',
+     {'fbclid': 'IwAR0madeUp', 'wbraid': 'madeUpWebToApp'},
+     (None, None, None, None, None, None, None, None, None, 'IwAR0madeUp',
+      'paid_confirmed', 'google')),
+    # Tags win over a click id. Unchanged.
+    ('utm_source: ig\nutm_medium: social\nutm_content: link_in_bio\ngclid: CjwKmadeUp',
+     {'utm_source': 'ig', 'utm_medium': 'social', 'utm_content': 'link_in_bio',
+      'gclid': 'CjwKmadeUp'},
+     ('ig', 'social', None, 'link_in_bio', None, None, None, None, None, None,
+      'organic', 'instagram')),
+    # Bare keys are case-sensitive, as `Fbp:` is outside a block. Unchanged.
+    ('Gclid: CjwKmadeUp\nutm_lang: uk',
+     {'utm_lang': 'uk'},
+     (None, None, None, None, None, 'uk', None, None, None, None, 'unknown', 'unattributed')),
+    # Not read from a query string, so it cannot stop the bare lines being
+    # read (`_GOOGLE_CLICK_IDS`). Unchanged.
+    ('referrer: https://www.google.com/?gclid=madeUp\nutm_source: facebook\nutm_medium: paid',
+     {'utm_source': 'facebook', 'utm_medium': 'paid'},
+     ('facebook', 'paid', None, None, None, None, None, None, None, None,
+      'paid_confirmed', 'facebook')),
+    # Inside a "UTM:" block every key was read already; now it names the ad.
+    # Was unknown/unattributed.
+    ('UTM: utm_lang: uk; gclid: CjwKmadeUp',
+     {'utm_lang': 'uk', 'gclid': 'CjwKmadeUp'},
+     (None, None, None, None, None, 'uk', None, None, None, None, 'paid_confirmed', 'google')),
+    # The case r3 is about: a visit from Instagram's profile link with no tags
+    # left, the Meta cookies, nothing else. Was likely-paid Facebook.
+    ('landing_page: https://koreanstory.com/collections/x?filter.v.availability=1\n'
+     'referrer: https://l.instagram.com/\n'
+     'utm_lang: uk\n'
+     'fbp: fb.1.1765000000000.2222222222\n'
+     'fbc: fb.1.1765000000000.PAZXmadeUp',
+     {'utm_lang': 'uk', '_fbp': 'fb.1.1765000000000.2222222222',
+      '_fbc': 'fb.1.1765000000000.PAZXmadeUp'},
+     (None, None, None, None, None, 'uk', 'fb.1.1765000000000.2222222222',
+      'fb.1.1765000000000.PAZXmadeUp', None, None, 'pixel_only', 'unattributed')),
+]
+
+CLASSIFY_GOLDEN_GOOGLE_CLICKS = [
+    ({'gclid': 'x'}, ('paid_confirmed', 'google')),
+    ({'gbraid': 'x'}, ('paid_confirmed', 'google')),
+    ({'wbraid': 'x'}, ('paid_confirmed', 'google')),
+    ({'utm_lang': 'uk', 'gclid': 'x'}, ('paid_confirmed', 'google')),
+    ({'gclid': 'x', '_fbc': 'y', '_fbp': 'z', 'ttp': 't'}, ('paid_confirmed', 'google')),
+    ({'fbclid': 'y', 'gclid': 'x'}, ('paid_confirmed', 'google')),
+    # A campaign alone is no source or medium, so the click id decides.
+    ({'utm_campaign': 'spring', 'gclid': 'x'}, ('paid_confirmed', 'google')),
+    # Any rule a tag reaches comes first.
+    ({'utm_source': 'ig', 'gclid': 'x'}, ('organic', 'instagram')),
+    ({'utm_source': 'facebook', 'utm_medium': 'paid', 'gclid': 'x'}, ('paid_confirmed', 'facebook')),
+    ({'utm_medium': 'newsletter', 'gclid': 'x'}, ('unknown', 'other')),
+    # Meta's click id and cookie alone: pixel-only.
+    ({'_fbc': 'y', 'utm_lang': 'uk'}, ('pixel_only', 'unattributed')),
+    ({'gclid_x': 'x'}, ('unknown', 'unattributed')),
 ]
 
 
@@ -458,6 +545,26 @@ def test_the_labels_parse_as_the_cookies(comment, parsed, row):
                          ids=_ids(PARSE_GOLDEN_FB_LABELS))
 def test_the_labels_row_matches_the_golden(comment, parsed, row):
     assert utm_columns(comment) == row
+
+
+# ─── Google's click ids, and Meta's without tags (2026-12-16, r3) ─────────────
+
+@pytest.mark.parametrize("comment, parsed, row", PARSE_GOLDEN_GOOGLE_CLICKS,
+                         ids=_ids(PARSE_GOLDEN_GOOGLE_CLICKS))
+def test_the_click_ids_parse(comment, parsed, row):
+    assert parse_utm_from_comment(comment) == parsed
+
+
+@pytest.mark.parametrize("comment, parsed, row", PARSE_GOLDEN_GOOGLE_CLICKS,
+                         ids=_ids(PARSE_GOLDEN_GOOGLE_CLICKS))
+def test_the_click_ids_row_matches_the_golden(comment, parsed, row):
+    assert utm_columns(comment) == row
+
+
+@pytest.mark.parametrize("utm_data, verdict", CLASSIFY_GOLDEN_GOOGLE_CLICKS,
+                         ids=_ids(CLASSIFY_GOLDEN_GOOGLE_CLICKS))
+def test_the_click_ids_classify(utm_data, verdict):
+    assert classify_traffic(utm_data) == verdict
 
 
 # ─── the old names agree ──────────────────────────────────────────────────────

@@ -33,6 +33,10 @@ GOLDEN_SHA256 = {
     "r1": "59ed4e1c8b7ea919bea114f1b9ac382fc98c07b5081328486a56809ab280a843",
     # The Meta cookies' labels `fbp:`/`fbc:` (PR #380): PARSE_GOLDEN_FB_LABELS.
     "r2": "a1963a8b311dcc951791a4b86db055b049fcd092d3ec7f93e69a4a7b97b36f28",
+    # Google's ad click ids; `_fbc`/`fbclid` without tags pixel-only, not
+    # likely-paid Facebook: PARSE_GOLDEN_GOOGLE_CLICKS,
+    # CLASSIFY_GOLDEN_GOOGLE_CLICKS and twelve moved tuples marked `# r3`.
+    "r3": "8c2f3363210a28e43c1fc9fd52ae45720faffa7a557ebafe9c2286d2206f00aa",
 }
 
 # The keys the two lists r1 was hashed over had then, kept so that a golden
@@ -87,7 +91,8 @@ class TestTheRuleVersion:
     def test_the_hash_reads_every_frozen_list(self):
         """Kills: a walk that finds nothing, or misses a list a rule change
         froze its answers in, so the version stays where it was."""
-        assert {"parse", "classify", "parse_golden_fb_labels"} <= set(_frozen_verdicts())
+        assert {"parse", "classify", "parse_golden_fb_labels",
+                "parse_golden_google_clicks", "classify_golden_google_clicks"} <= set(_frozen_verdicts())
         assert all(_frozen_verdicts().values())
 
 
