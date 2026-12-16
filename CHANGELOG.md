@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.411
+
+- feat(checkout): a fifth check, adds to cart with nobody reaching a checkout
+
+
 ## 3.0.410
 
 - feat(checkout): a fourth check, Chekly's script loaded exactly once by the cart page
