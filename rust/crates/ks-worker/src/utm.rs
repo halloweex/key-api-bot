@@ -38,7 +38,7 @@ use crate::py;
 
 /// `core.utm_classify.RULE_VERSION`: the rules this copy decides by. The
 /// verdict log (`app.order_channel_verdicts`) writes it beside each verdict.
-pub const RULE_VERSION: &str = "r2";
+pub const RULE_VERSION: &str = "r3";
 
 /// `core.utm_classify.UTM_VERDICT_COLUMNS`: what [`columns`] returns, in its
 /// order.
@@ -260,9 +260,11 @@ fn comma_before_a_key(s: &[char], at: usize) -> bool {
 // ─── the tracking keys anywhere: query strings and bare pairs ────────────────
 //
 // r'\b(utm_\w+|fbclid|ttp|_?fbp|_?fbc)=([^&\s;]+)'
-// r'\b(utm_\w+|fbclid|ttp|_?fbp|_?fbc):\s*((?:(?!,\s*\w+:)[^;\n\r])+)'
+// r'\b(utm_\w+|fbclid|ttp|_?fbp|_?fbc|gclid|gbraid|wbraid):\s*((?:(?!,\s*\w+:)[^;\n\r])+)'
 //
-// Case-sensitive, both.
+// Case-sensitive, both. Google's click ids are the bare pattern's alone
+// (`_GOOGLE_CLICK_IDS`, r3): none is a prefix of another key or of each
+// other, so trying them last changes nothing the other alternatives match.
 
 /// Where each alternative of `(utm_\w+|fbclid|ttp|_?fbp|_?fbc)` that
 /// matches at `at` ends, in the order the engine tries them: `utm_\w+` with
@@ -324,13 +326,22 @@ fn query_pair_at(s: &[char], at: usize) -> Option<Match> {
     })
 }
 
+/// `core.utm_classify._GOOGLE_CLICK_IDS`: Google Ads' click ids, which only
+/// the bare pattern reads and which make an untagged order Google Ads.
+const GOOGLE_CLICK_IDS: [&str; 3] = ["gclid", "gbraid", "wbraid"];
+
 /// The bare pattern at `at`: the key, `:`, and the block's value.
 fn bare_pair_at(s: &[char], at: usize) -> Option<Match> {
     if !at_word_boundary(s, at) {
         return None;
     }
+    let google = GOOGLE_CLICK_IDS.iter().filter_map(|id| {
+        let len = id.chars().count();
+        (at + len <= s.len() && s[at..at + len].iter().copied().eq(id.chars())).then_some(at + len)
+    });
     tracking_key_ends(s, at)
         .into_iter()
+        .chain(google)
         .find_map(|key_end| match s.get(key_end) {
             Some(&':') => value_after(s, at..key_end, key_end + 1),
             _ => None,
@@ -479,11 +490,13 @@ pub fn classify(parsed: &[(String, String)]) -> (&'static str, &'static str) {
         }
         return ("unknown", platform);
     }
-    // The cookies, when no tag said anything.
-    if has("_fbc") || has("fbclid") {
-        return ("paid_likely", "facebook");
+    // 12. Google's ad click ids, when no tag said anything (r3).
+    if GOOGLE_CLICK_IDS.iter().any(|id| has(id)) {
+        return ("paid_confirmed", "google");
     }
-    if has("_fbp") || has("ttp") {
+    // 13–14. Meta's click id and the cookies: pixel-only (r3; `_fbc` and
+    // `fbclid` were likely-paid Facebook until then).
+    if has("_fbc") || has("fbclid") || has("_fbp") || has("ttp") {
         return ("pixel_only", "unattributed");
     }
     ("unknown", "unattributed")

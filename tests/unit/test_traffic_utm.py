@@ -151,11 +151,23 @@ class TestClassify:
     def test_ai_assistant(self):
         assert classify({"utm_source": "chatgpt.com", "utm_medium": ""}) == ("organic", "ai")
 
-    def test_fbc_cookie_only_is_paid_likely(self):
-        assert classify({"_fbc": "fb.1.123"}) == ("paid_likely", "facebook")
+    def test_fbc_cookie_only_is_pixel_only(self):
+        """Until r3 (2026-12-16) likely-paid Facebook. Meta sets it after any
+        click from Facebook or Instagram, the profile link and stories too, and
+        the shop's ads carry tags: 3 of 77 such orders were Meta's ads in GA4."""
+        assert classify({"_fbc": "fb.1.123"}) == ("pixel_only", "unattributed")
 
-    def test_fbclid_only_is_paid_likely(self):
-        assert classify({"fbclid": "IwAR1"}) == ("paid_likely", "facebook")
+    def test_fbclid_only_is_pixel_only(self):
+        assert classify({"fbclid": "IwAR1"}) == ("pixel_only", "unattributed")
+
+    def test_a_google_click_id_is_google_ads(self):
+        """r3: Google adds `gclid` (`gbraid`/`wbraid` from apps) to ad clicks only."""
+        for key in ("gclid", "gbraid", "wbraid"):
+            assert classify({key: "x"}) == ("paid_confirmed", "google")
+        assert classify({"gclid": "x", "_fbc": "fb.1", "_fbp": "fb.2"}) == ("paid_confirmed", "google")
+
+    def test_a_tag_beats_a_google_click_id(self):
+        assert classify({"utm_source": "ig", "gclid": "x"}) == ("organic", "instagram")
 
     def test_a_pixel_names_no_platform(self):
         """`_fbp` and `ttp` are our own cookies, set on any page view.
@@ -174,11 +186,12 @@ class TestClassify:
         assert classify({"_fbp": "fb.1.123", "ttp": "TTP123"}) \
             == ("pixel_only", "unattributed")
 
-    def test_a_click_still_beats_a_pixel(self):
-        """The demotion is of pixels only: `_fbc` and `fbclid` follow a real
-        click and must keep naming Facebook, even alongside both pixels."""
+    def test_a_meta_click_beside_the_pixels_is_still_pixel_only(self):
+        """Until r3 `_fbc` and `fbclid` kept naming Facebook beside both pixels,
+        as a likely ad click; a click from Facebook or Instagram is no ad
+        unless its tags say so."""
         assert classify({"_fbc": "fb.1.789", "_fbp": "fb.1.123", "ttp": "T"}) \
-            == ("paid_likely", "facebook")
+            == ("pixel_only", "unattributed")
 
     def test_no_data_is_unknown(self):
         assert classify({}) == ("unknown", "unattributed")
@@ -199,7 +212,8 @@ class TestEndToEnd:
          ("paid_confirmed", "google")),
         ("UTM: utm_source: fbads\nutm_medium: cpc",
          ("paid_confirmed", "facebook")),
-        ("UTM: fbclid: IwAR123", ("paid_likely", "facebook")),
+        ("UTM: fbclid: IwAR123", ("pixel_only", "unattributed")),
+        ("utm_lang: uk\nfbc: fb.1.2\ngclid: CjwKmadeUp", ("paid_confirmed", "google")),
         ("комментарий без меток", ("unknown", "unattributed")),
     ])
     def test_comment_to_classification(self, comment, expected):

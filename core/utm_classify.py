@@ -52,7 +52,11 @@ from typing import Any, Callable, Dict, Optional, Tuple
 # r1: the rules as revision 0036 found them.
 # r2 (2026-11-12): the labels `fbp:` and `fbc:` read as the cookies `_fbp` and
 #     `_fbc` (`_KEY_ALIASES` below); the classifier is unchanged.
-RULE_VERSION = "r2"
+# r3 (2026-12-16): Google's ad click ids (`gclid:`, `gbraid:`, `wbraid:`) are
+#     read as bare pairs and make an untagged order Google Ads; `_fbc` and
+#     `fbclid` without tags no longer make it likely-paid Facebook, only
+#     pixel-only (`_GOOGLE_CLICK_IDS` and `classify_traffic` rules 12–13).
+RULE_VERSION = "r3"
 
 
 # A pair value runs until a semicolon, newline, or the next ", key:" pair
@@ -61,8 +65,29 @@ RULE_VERSION = "r2"
 _UTM_PAIR_RE = re.compile(r'(\w+):\s*((?:(?!,\s*\w+:)[^;\n\r])+)')
 # Query-string style (utm_source=fbads&fbclid=... — raw or inside a URL)
 _UTM_QS_RE = re.compile(r'\b(utm_\w+|fbclid|ttp|_?fbp|_?fbc)=([^&\s;]+)')
-# "key: value" pairs without any "UTM:" prefix (tracking keys only)
-_UTM_BARE_RE = re.compile(r'\b(utm_\w+|fbclid|ttp|_?fbp|_?fbc):\s*((?:(?!,\s*\w+:)[^;\n\r])+)')
+# "key: value" pairs without any "UTM:" prefix (tracking keys only, and
+# Google's ad click ids: see `_GOOGLE_CLICK_IDS`)
+_UTM_BARE_RE = re.compile(
+    r'\b(utm_\w+|fbclid|ttp|_?fbp|_?fbc|gclid|gbraid|wbraid):\s*((?:(?!,\s*\w+:)[^;\n\r])+)')
+
+# Google Ads' click ids: `gclid`, and `gbraid`/`wbraid` for clicks from iOS
+# apps. Google's auto-tagging appends one to the landing URL of an ad click and
+# to nothing else, so it is as good as an explicit `google / cpc` tag, and it
+# is often the only one: orders from the brand search campaign reach the
+# comment with a click id and no UTM.
+# The checkout (Chekly) writes it into the comment as a line of its own,
+# `gclid: …`, beside `utm_lang:` and the Meta cookies. Until r3 the parse did
+# not read it, and those orders fell to the cookies: 90 website orders of
+# 2026-10-19..12-16 carried one and were filed pixel-only (76), likely-paid
+# Facebook (9) or unknown (5).
+#
+# Read as a bare pair only, never from a query string: the checkout strips
+# click ids from the landing URL it writes, and a query-string match would
+# stop the bare lines being read at all (they are the fallback for a comment
+# nothing else named), so a `?gclid=` in some other URL of a comment would
+# have hidden its `utm_source:` line. Inside a "UTM:" block every key is read
+# anyway; a capitalised `Gclid:` line ends the block as any section line does.
+_GOOGLE_CLICK_IDS: Tuple[str, ...] = ('gclid', 'gbraid', 'wbraid')
 
 # The Meta pixel's two cookies are `_fbp` and `_fbc`, and those are the keys
 # every reader of a parse asks for (`classify_traffic`, `utm_columns`). Since
@@ -70,11 +95,11 @@ _UTM_BARE_RE = re.compile(r'\b(utm_\w+|fbclid|ttp|_?fbp|_?fbc):\s*((?:(?!,\s*\w+
 # and labels them `fbp:` and `fbc:`, without the underscore, and the parse
 # stopped seeing either. Nothing failed: `silver.order_utm` held 594 `fbp`
 # and 295 `fbc` for September's orders and none for October's or November's
-# (measured on production 2026-11-12). `_fbc` without a source or medium is
-# what rule 12 below calls a likely ad click, and `_fbp` alone is what makes
-# an order pixel-only, so in the 90 days to 2026-11-12, 83 retail website
-# orders (₴180K) that carry `fbc` and no source or medium were filed as
-# pixel-only or unknown.
+# (measured on production 2026-11-12). `_fbc` without a source or medium was
+# what rule 12 below called a likely ad click until r3, and `_fbp` alone is
+# what makes an order pixel-only, so in the 90 days to 2026-11-12, 83 retail
+# website orders (₴180K) that carry `fbc` and no source or medium were filed
+# as pixel-only or unknown.
 #
 # So a label without the underscore is read as the cookie it names, wherever
 # the cookie itself is read: inside the "UTM:" block, as a query-string pair
@@ -96,6 +121,8 @@ def parse_utm_from_comment(comment: str) -> Dict[str, Any]:
     including UTM parameters inside URLs, and pairs without the
     "UTM:" prefix. Extracts pixel IDs like _fbp, _fbc, ttp, fbclid, and
     reads the labels `fbp` and `fbc` as `_fbp` and `_fbc` (`_KEY_ALIASES`).
+    Google's ad click ids (`_GOOGLE_CLICK_IDS`) are read as bare pairs and
+    inside the block, not from query strings.
     """
     if not comment:
         return {}
@@ -142,15 +169,17 @@ def classify_traffic(utm_data: Dict[str, Any]) -> Tuple[str, str]:
         Tuple of (traffic_type, platform)
 
     Traffic types:
-        - paid_confirmed: Strong evidence of paid ad (explicit UTM + click tracking)
-        - paid_likely: Medium confidence paid (cookie/fbclid only, no explicit UTM)
+        - paid_confirmed: Strong evidence of paid ad (an explicit ad UTM, or
+          a Google Ads click id)
+        - paid_likely: Medium confidence paid (a paid medium — cpc, paid,
+          ppc — from a source no rule names)
         - manager: Sales manager driven (campaign starts with sales_manager_)
         - organic: Explicit organic/social medium with no ad indicators
-        - pixel_only: Only pixel present, no UTM parameters
+        - pixel_only: Only pixel cookies or a Meta click id, no UTM parameters
         - unknown: No tracking data at all
 
-    Priority: explicit UTM params > cookies/pixels (cookies persist 90 days
-    and don't indicate current session intent).
+    Priority: explicit UTM params > Google's click ids > cookies/pixels
+    (cookies persist 90 days and don't indicate current session intent).
     """
     source = (utm_data.get('utm_source') or '').lower()
     medium = (utm_data.get('utm_medium') or '').lower()
@@ -161,6 +190,7 @@ def classify_traffic(utm_data: Dict[str, Any]) -> Tuple[str, str]:
     has_fbp = '_fbp' in utm_data  # Facebook browser pixel
     has_ttp = 'ttp' in utm_data   # TikTok pixel
     has_fbclid = 'fbclid' in utm_data
+    has_google_click = any(key in utm_data for key in _GOOGLE_CLICK_IDS)
 
     # ─── Explicit UTM rules (highest priority) ──────────────────────────────
 
@@ -256,16 +286,29 @@ def classify_traffic(utm_data: Dict[str, Any]) -> Tuple[str, str]:
         else:
             return 'unknown', platform
 
-    # ─── Cookie/pixel fallback (no explicit UTM matched above) ──────────────
+    # ─── Click ids and cookies (no explicit UTM matched above) ──────────────
 
-    # 12. _fbc only (no UTM) → paid_likely (cookie persists 90 days, not confirmed)
-    if has_fbc:
-        return 'paid_likely', 'facebook'
+    # 12. A Google Ads click id (r3): `gclid`, `gbraid` or `wbraid`. Google
+    # appends one to an ad click's landing URL and to nothing else, so it
+    # names the channel and that it was paid; see `_GOOGLE_CLICK_IDS`.
+    if has_google_click:
+        return 'paid_confirmed', 'google'
 
-    # 13. fbclid only → paid_likely (URL click ID, no UTM params)
-    if has_fbclid:
-        return 'paid_likely', 'facebook'
-
+    # 13. `_fbc` or `fbclid` without tags → pixel-only (r3; until then
+    # likely-paid Facebook). Meta appends `fbclid` to every outbound click
+    # from Facebook and Instagram — the profile link, a story, a post, a
+    # manager's link in Direct — not to ad clicks only, and the pixel turns
+    # it into `_fbc` for 90 days. The shop's ads carry UTM tags, which the
+    # rules above read first, so a click id with no tags beside it is mostly
+    # not an ad. Measured 2026-12-16 by joining the checkout id in the
+    # comment to GA4's purchase: of the 77 likely-paid Facebook website
+    # orders of 2026-10-19..12-16 that GA4 also saw (outside the days the
+    # fortune wheel bypassed the checkout script), GA4's session was Meta's
+    # ads for 3; Instagram or Facebook without ads for 26, direct for 25,
+    # Google Ads for 11, the rest email, search and managers. A weekly ad
+    # report read the bucket as Meta's ads (₴105K "probably paid" for
+    # 2026-12-08..14, of which GA4 put ₴31K on Meta's ads).
+    #
     # 14. Pixel-only — passive tracking, and **no platform to name**.
     #
     # `_fbp` and `ttp` are our own first-party cookies: the Meta and
@@ -288,7 +331,10 @@ def classify_traffic(utm_data: Dict[str, Any]) -> Tuple[str, str]:
     # name (`qr`, `novaposhta`), which is a different kind of ignorance
     # from having been told nothing. Folding them together is what made
     # ₴1.36M read as "miscellaneous small channels" on the chart.
-    if has_fbp or has_ttp:
+    #
+    # `_fbc` and `fbclid` (rule 13) join them for the same reason: they say a
+    # Meta link was clicked at some point, not that this order came from it.
+    if has_fbc or has_fbclid or has_fbp or has_ttp:
         return 'pixel_only', 'unattributed'
 
     # 15. No tracking data at all
