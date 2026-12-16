@@ -395,8 +395,13 @@ class BackgroundScheduler:
         # Protects _job_info and _job_history: APScheduler event listeners
         # are called from its internal thread, not the asyncio event loop.
         self._state_lock = threading.Lock()
-        # Serializes memory-heavy jobs to prevent OOM from compounding
-        self._heavy_job_lock = asyncio.Lock()
+        # Serializes memory-heavy jobs to prevent OOM from compounding, and
+        # every orders writer with the derivation. Held in Postgres too
+        # (`core/heavy_lock.py`), so a job another process runs is ordered
+        # with these the same way.
+        from core.heavy_lock import HeavyJobLock
+
+        self._heavy_job_lock = HeavyJobLock()
         # When the memory monitor last sent each level (epoch seconds). Per
         # instance, not a class-level dict: one shared dict let one
         # scheduler's alert hold back another's.
