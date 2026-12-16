@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.415
+
+- fix(traffic): Google click ids name Google Ads; a Meta click without tags is pixel-only (rules r3)
+
+
 ## 3.0.414
 
 - test(k2): the harness's reserve tests after categories and expense types left it
