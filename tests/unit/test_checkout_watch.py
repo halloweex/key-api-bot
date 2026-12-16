@@ -26,7 +26,10 @@ def _fresh(monkeypatch):
                  "KS_CHECKOUT_WATCH_PROBE", "KS_CHECKOUT_WATCH_ORDERS",
                  "KS_CHECKOUT_CART_VIEWS", "KS_CHECKOUT_CART_MINUTES",
                  "KS_CHECKOUT_PROBE_FAILURES", "KS_CHECKOUT_ORDERS_GAP_MINUTES",
-                 "KS_CHECKOUT_ORDERS_HOURS", "KS_CHECKOUT_BLIND_MINUTES"):
+                 "KS_CHECKOUT_ORDERS_HOURS", "KS_CHECKOUT_BLIND_MINUTES",
+                 "KS_CHECKOUT_WATCH_SCRIPT", "KS_CHECKOUT_SCRIPT_FAILURES",
+                 "KS_CHECKOUT_WATCH_BEGIN", "KS_CHECKOUT_BEGIN_ADD_MINUTES",
+                 "KS_CHECKOUT_BEGIN_MINUTES", "KS_CHECKOUT_BEGIN_HOURS"):
         monkeypatch.delenv(name, raising=False)
     cw.reset_state()
     yield
@@ -479,6 +482,333 @@ class TestSiteOrders:
         assert cw._order_step_ok_at() is None
 
 
+# ─── 4. Chekly's script ─────────────────────────────────────────────────────
+
+THEME_JS = '<script>Shopify.theme = {"name":"shop\\/main","id":1,"role":"main"};</script>'
+CHEKLY_BLOCK = ('<script data-chekly-url="https://chekly.example" data-chekly-theme="chekly" '
+                'data-chekly-script="GLOBAL" data-checkout-domain="https://pay.example" '
+                'src="//shop.example/cdn/shop/t/1/assets/chekly-script.js?v=1" async></script>')
+CHEKLY_SNIPPET = ('<script\n  data-chekly-url="https://chekly.example"\n'
+                  '  data-chekly-script="GLOBAL"\n'
+                  '  src="//shop.example/cdn/shop/t/1/assets/chekly-script.js?v=1"\n'
+                  '  async\n></script>')
+
+
+def _page(*tags: str) -> str:
+    return (f"<html><head>{THEME_JS}{''.join(tags)}</head>"
+            "<body><p>chekly-script.js, mentioned in text</p></body></html>")
+
+
+class TestCheklyScript:
+    def test_one_loader_is_ok_and_names_the_theme(self):
+        verdict = cw.script_verdict(200, _page(CHEKLY_BLOCK))
+        assert verdict.status == cw.OK
+        assert verdict.evidence == {"loaders": 1, "theme": "shop/main"}
+
+    def test_a_loader_is_counted_in_every_form_a_theme_writes(self):
+        assert cw.chekly_loaders(_page(CHEKLY_SNIPPET)) == 1
+        assert cw.chekly_loaders('<SCRIPT data-chekly-script="GLOBAL"></SCRIPT>') == 1
+        assert cw.chekly_loaders(
+            "<script src=https://cdn.example/chekly-script.min.js></script>") == 1
+
+    def test_text_and_other_scripts_are_not_loaders(self):
+        page = _page('<script src="/assets/theme.js"></script>',
+                     '<script>var name = "chekly-script.js";</script>')
+        assert cw.chekly_loaders(page) == 0
+
+    def test_twice_is_a_failure_that_says_how_many(self):
+        # 2026-12-11: the theme's snippet and the block Chekly's app added.
+        verdict = cw.script_verdict(200, _page(CHEKLY_SNIPPET, CHEKLY_BLOCK))
+        assert verdict.status == cw.FAIL
+        assert verdict.summary == "loads 2 times on the cart page"
+        assert verdict.details == ("theme shop/main",)
+
+    def test_none_is_a_failure(self):
+        verdict = cw.script_verdict(200, _page())
+        assert (verdict.status, verdict.summary) == (cw.FAIL, "not on the cart page")
+
+    def test_a_redirect_inside_the_shop_is_judged_and_named(self):
+        verdict = cw.script_verdict(200, _page(), "/password")
+        assert verdict.status == cw.FAIL
+        assert verdict.details[0] == "redirected to /password"
+
+    @pytest.mark.parametrize("status, page", [
+        (429, _page(CHEKLY_BLOCK)), (403, ""), (503, ""), (200, "<html>Please wait</html>"),
+    ])
+    def test_a_page_that_is_not_the_storefront_is_no_verdict(self, status, page):
+        assert cw.script_verdict(status, page).status == cw.UNKNOWN
+
+    @pytest.mark.asyncio
+    async def test_the_cart_page_is_asked_once_and_says_who_asks(self, monkeypatch):
+        seen = []
+
+        def handler(request):
+            seen.append((str(request.url), request.headers["user-agent"]))
+            return httpx.Response(200, text=_page(CHEKLY_BLOCK))
+
+        monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
+        verdict = await cw.judge_script({}, _at("2026-12-11 18:00"), cw.settings())
+        assert verdict.status == cw.OK
+        assert seen == [(cw.STOREFRONT_PAGE, cw.STOREFRONT_AGENT)]
+
+    @pytest.mark.asyncio
+    async def test_no_answer_is_no_verdict(self, monkeypatch):
+        def handler(request):
+            raise httpx.ConnectTimeout("slow", request=request)
+
+        monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
+        verdict = await cw.judge_script({}, _at("2026-12-11 18:00"), cw.settings())
+        assert verdict.status == cw.UNKNOWN
+        assert verdict.summary == "the cart page did not answer in 20 s"
+
+    @pytest.mark.asyncio
+    async def test_two_readings_in_a_row_make_one_message(self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+
+        async def twice(*_):
+            return cw.script_verdict(200, _page(CHEKLY_SNIPPET, CHEKLY_BLOCK))
+
+        monkeypatch.setitem(cw.JUDGES, "script", twice)
+        await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:30"))
+        assert out.sent == []
+        await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:40"))
+        await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:50"))
+        assert len(out.sent) == 1
+        assert out.sent[0].startswith("🛒 Chekly script: loads 2 times on the cart page")
+
+    def test_how_many_readings_comes_from_the_environment(self, monkeypatch):
+        assert cw.settings().script_failures == cw.SCRIPT_FAILURES == 2
+        monkeypatch.setenv("KS_CHECKOUT_SCRIPT_FAILURES", "3")
+        assert cw.settings().script_failures == 3
+
+
+# ─── 5. Going to checkout ───────────────────────────────────────────────────
+
+def _window(adds: dict[int, int], checkouts: dict[int, int] | None = None) -> dict:
+    out: dict[int, dict[str, int]] = {}
+    for ago, n in adds.items():
+        out.setdefault(ago, {})[cw.ADD_TO_CART] = n
+    for ago, n in (checkouts or {}).items():
+        out.setdefault(ago, {})[cw.BEGIN_CHECKOUT] = n
+    return out
+
+
+def _every(step: int) -> dict[int, int]:
+    """An add (three events, as the site's tags send one) every `step` minutes."""
+    return {ago: 3 for ago in range(0, 30, step)}
+
+
+class TestGoingToCheckout:
+    NOW = _at("2026-12-10 14:00")
+
+    def _judge(self, minutes, st, now, add_minutes=cw.BEGIN_ADD_MINUTES, after=90,
+               hours=(9, 24)):
+        return cw.begin_verdict(minutes, st, now=now, min_add_minutes=add_minutes,
+                                min_minutes=after, hours=hours)
+
+    def test_a_checkout_in_the_window_is_ok_and_counts_the_minutes_with_an_add_after_it(
+            self):
+        st: dict = {}
+        verdict = self._judge(_window(_every(1), {12: 2}), st, self.NOW)
+        assert verdict.status == cw.OK and verdict.summary == "a checkout at 13:48"
+        assert st["add_minutes"] == 11  # minutes 1..11 ago; minute 0 is still open
+        assert st["stretch_start"] == int(self.NOW // 60) - 11
+
+    def test_a_minute_counts_once_however_many_adds_it_held(self):
+        st: dict = {}
+        self._judge(_window({5: 36, 6: 3, 7: 0}), st, self.NOW)
+        assert st["add_minutes"] == 2
+
+    def test_the_count_carries_from_run_to_run_without_counting_a_minute_twice(self):
+        st: dict = {}
+        self._judge(_window(_every(1), {25: 2}), st, self.NOW)
+        assert st["add_minutes"] == 24
+        verdict = self._judge(_window(_every(1)), st, self.NOW + 600)
+        assert st["add_minutes"] == 34
+        assert verdict.status == cw.PENDING
+        assert verdict.summary == "34 minutes with adds to cart in 34 min since the last checkout"
+
+    def test_enough_minutes_with_adds_and_long_enough_in_the_day_is_a_failure(self):
+        st: dict = {}
+        start = _at("2026-12-10 12:00")
+        self._judge(_window(_every(2), {29: 2}), st, start)  # the last checkout, 11:31
+        verdicts = [self._judge(_window(_every(2)), st, start + 600 * step)
+                    for step in range(1, 8)]
+        # 30 minutes with an add came at 12:40; 90 daytime minutes at 13:10.
+        assert [v.status for v in verdicts] == [cw.PENDING] * 6 + [cw.FAIL]
+        fail = verdicts[-1]
+        assert fail.summary == "no checkout for 1h 38m, while 49 minutes had adds to cart"
+        assert fail.details == ("last begin_checkout 11:31", "GA4 realtime, Ukraine")
+        assert fail.evidence == {"add_minutes_since_checkout": 49,
+                                 "daytime_minutes_since_checkout": 98}
+
+    def test_the_night_is_not_quiet_time_and_its_adds_still_count(self):
+        """The shape of 2026-12-12, with invented counts: the last checkout
+        just before one in the morning, adds all night and morning, and no
+        checkout at all. Enough minutes with an add long before nine; the
+        alert waits for 90 minutes of the day."""
+        st: dict = {}
+        night = _at("2026-12-05 01:00")
+        self._judge(_window(_every(1), {3: 2}), st, night)  # the last checkout, 00:57
+        seen = {}
+        for step in range(1, 61):
+            now = night + 600 * step
+            seen[datetime.fromtimestamp(now, KYIV).strftime("%H:%M")] = self._judge(
+                _window(_every(5)), st, now)
+        assert seen["09:00"].status == cw.PENDING
+        assert seen["09:00"].evidence["add_minutes_since_checkout"] >= cw.BEGIN_ADD_MINUTES
+        assert seen["10:20"].status == cw.PENDING
+        assert seen["10:30"].status == cw.FAIL
+        assert seen["10:30"].evidence["daytime_minutes_since_checkout"] == 90
+
+    def test_at_night_a_count_that_is_enough_waits_for_the_morning(self):
+        """The shape of 2026-10-25, with invented counts: the day's minutes
+        were enough by midnight and the adds came after it. Told at nine,
+        not at half past midnight."""
+        st: dict = {}
+        evening = _at("2026-12-05 22:00")
+        self._judge(_window(_every(5), {1: 2}), st, evening)  # the last checkout, 21:59
+        seen = {}
+        for step in range(1, 67):
+            now = evening + 600 * step
+            seen[datetime.fromtimestamp(now, KYIV).strftime("%H:%M")] = self._judge(
+                _window(_every(5)), st, now)
+        assert seen["23:50"].summary == ("22 minutes with adds to cart in 1h 50m "
+                                         "since the last checkout")
+        assert seen["00:30"].status == cw.PENDING
+        assert seen["00:30"].summary == ("30 minutes with adds to cart in 2h 30m "
+                                         "since the last checkout, told from 09:00")
+        assert seen["08:50"].status == cw.PENDING
+        assert seen["09:00"].status == cw.FAIL
+
+    @pytest.mark.asyncio
+    async def test_an_incident_raised_before_midnight_stays_open_until_a_checkout(
+            self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        windows = [_window(_every(2), {1: 2})]  # the last checkout, 21:59
+        windows += [_window(_every(2)) for _ in range(66)]
+        windows.append(_window(_every(2), {4: 2}))  # a checkout at 09:06
+
+        async def realtime(_events):
+            return windows.pop(0)
+
+        monkeypatch.setattr(cw, "read_realtime", realtime)
+        evening = _at("2026-12-05 22:00")
+        results = [await cw.run(cw.BEGIN, now=evening + 600 * step) for step in range(68)]
+        assert results[9]["verdict"] == cw.FAIL  # 23:30
+        assert results[12]["verdict"] == cw.PENDING  # 00:00
+        assert results[12]["incident"]["kind"] == cw.FAIL
+        assert results[66]["verdict"] == cw.FAIL  # 09:00
+        assert len(out.sent) == 2
+        assert out.sent[0].startswith("🛒 Going to checkout: no checkout for 1h 30m, "
+                                      "while 45 minutes had adds to cart\n")
+        assert out.sent[1] == ("✅ Going to checkout works again: a checkout at 09:06 "
+                               "(stood 9h 40m)")
+
+    def test_a_checkout_in_the_minute_still_open_counts_at_once(self):
+        now_min = int(self.NOW // 60)
+        st: dict = {"add_minutes": 40, "stretch_start": now_min - 200,
+                    "counted_through": now_min - 11, "last_checkout": now_min - 201}
+        verdict = self._judge(_window({0: 3}, {0: 2}), st, self.NOW)
+        assert verdict.status == cw.OK and st["add_minutes"] == 0
+        assert st["last_checkout"] == now_min
+
+    def test_a_gap_in_looking_starts_the_count_again_from_the_window(self):
+        st: dict = {}
+        self._judge(_window(_every(1), {29: 2}), st, self.NOW)
+        self._judge(_window(_every(1)), st, self.NOW + 600)
+        assert st["add_minutes"] == 38
+        # The next look comes an hour later: what happened between is unknown.
+        verdict = self._judge(_window(_every(1)), st, self.NOW + 4200)
+        assert st["add_minutes"] == 29
+        assert st["stretch_start"] == int((self.NOW + 4200) // 60) - 29
+        assert st["last_checkout"] is None
+        assert verdict.status == cw.PENDING
+
+    def test_the_alert_names_what_it_knows_of_the_last_checkout_and_order(self):
+        now_min = int(self.NOW // 60)
+        cw._section(cw.ORDERS.name)["last_order_at"] = _at("2026-12-10 10:21")
+        st: dict = {"add_minutes": 30, "stretch_start": now_min - 120,
+                    "counted_through": now_min - 11, "last_checkout": None}
+        verdict = self._judge(_window({k: 3 for k in range(1, 11)}), st, self.NOW)
+        assert verdict.status == cw.FAIL
+        assert verdict.details == ("none since 12:00", "last site order 10:21",
+                                   "GA4 realtime, Ukraine")
+
+    @pytest.mark.asyncio
+    async def test_one_incident_one_message_and_the_recovery(self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        windows = [_window(_every(2), {29: 2})]
+        windows += [_window(_every(2)) for _ in range(9)]
+        windows.append(_window(_every(2), {4: 2}))
+
+        async def realtime(events):
+            assert events == (cw.ADD_TO_CART, cw.BEGIN_CHECKOUT)
+            return windows.pop(0)
+
+        monkeypatch.setattr(cw, "read_realtime", realtime)
+        start = _at("2026-12-10 12:00")
+        for step in range(11):
+            await cw.run(cw.BEGIN, now=start + 600 * step)
+        assert len(out.sent) == 2
+        assert out.sent[0].startswith(
+            "🛒 Going to checkout: no checkout for 1h 38m, while 49 minutes had adds to cart\n"
+            "last begin_checkout 11:31 · GA4 realtime, Ukraine\n"
+            "→ add a product on the site yourself and press «Оформити замовлення»")
+        assert out.sent[1] == ("✅ Going to checkout works again: a checkout at 13:36 "
+                               "(stood 30 min)")
+
+    @pytest.mark.asyncio
+    async def test_it_asks_realtime_for_adds_and_checkouts_from_ukraine(self, monkeypatch):
+        asked: dict = {}
+
+        async def token(_client):
+            return "t"
+
+        async def run_realtime(_client, _token, events, countries=None):
+            asked.update(events=tuple(events), countries=countries)
+            return {}
+
+        monkeypatch.setattr(ga4, "configured", lambda: True)
+        monkeypatch.setattr(ga4, "access_token", token)
+        monkeypatch.setattr(ga4, "run_realtime", run_realtime)
+        verdict = await cw.judge_begin({}, self.NOW, cw.settings())
+        # Abroad, bots open Shopify's checkout all night: they must not reset it.
+        assert asked == {"events": ("add_to_cart", "begin_checkout"),
+                         "countries": ("Ukraine", "(not set)")}
+        assert verdict.status == cw.PENDING
+
+    @pytest.mark.asyncio
+    async def test_without_ga4_the_check_cannot_look(self, monkeypatch):
+        monkeypatch.setenv("KS_GA4_PROPERTY_ID", "")
+        verdict = await cw.judge_begin({}, self.NOW, cw.settings())
+        assert verdict.status == cw.UNKNOWN and "not configured" in verdict.summary
+
+    @pytest.mark.asyncio
+    async def test_on_by_default_and_switched_off_asks_nothing(self, monkeypatch):
+        assert cw.enabled(cw.BEGIN)
+
+        async def judge(*_):
+            raise AssertionError("asked")
+
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_BEGIN", "off")
+        monkeypatch.setitem(cw.JUDGES, "begin", judge)
+        assert (await cw.run(cw.BEGIN))["reason"] == "switched_off"
+
+    def test_thresholds_come_from_the_environment_and_a_typo_keeps_the_default(
+            self, monkeypatch):
+        conf = cw.settings()
+        assert (conf.begin_add_minutes, conf.begin_minutes, conf.begin_hours) == (30, 90, (9, 24))
+        monkeypatch.setenv("KS_CHECKOUT_BEGIN_ADD_MINUTES", "35")
+        monkeypatch.setenv("KS_CHECKOUT_BEGIN_MINUTES", "two hours")
+        monkeypatch.setenv("KS_CHECKOUT_BEGIN_HOURS", "8-23")
+        conf = cw.settings()
+        assert (conf.begin_add_minutes, conf.begin_minutes, conf.begin_hours) == (35, 90, (8, 23))
+
+
 # ─── The schedule ───────────────────────────────────────────────────────────
 
 def _registered():
@@ -497,7 +827,9 @@ class TestTheSchedule:
         s = _registered()
         bodies = {"checkout_cart_watch": "_run_checkout_cart_watch",
                   "checkout_probe": "_run_checkout_probe",
-                  "checkout_orders_watch": "_run_checkout_orders_watch"}
+                  "checkout_orders_watch": "_run_checkout_orders_watch",
+                  "checkout_script_watch": "_run_checkout_script_watch",
+                  "checkout_begin_watch": "_run_checkout_begin_watch"}
         for job_id, body in bodies.items():
             job = s._scheduler.get_job(job_id)
             assert job is not None, job_id

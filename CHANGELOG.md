@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.411
+
+- feat(checkout): a fifth check, adds to cart with nobody reaching a checkout
+
+
+## 3.0.410
+
+- feat(checkout): a fourth check, Chekly's script loaded exactly once by the cart page
+- feat(rust-k3): the derivation job as library code, into the shadow
+- test(rust-k3): the local K2 harness runs the UTM comparison as CI does
+- feat(rust-k3): the UTM parser and classifier in Rust, byte for byte
+- feat(rust-k3): CPython's str.lower, str.isdigit and re's classes in ks_worker::py
+
+
 ## 3.0.409
 
 - feat(k2): a stopped worker's claim is the next one's; a stop finishes its batch; orphans pruned
