@@ -2783,10 +2783,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
   cover it; nothing is added. Buyers are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
   **Since К2 step 5b (the owner's decision of 2026-12-08) the worker's
-  write is the only one**, for every landing but `categories` and
-  `expense-types` (`k2_executor.TAKES_BACK`), which the weekly full sync
-  alone writes and which keep step 4's reserve, below, until their first
-  live write; emptying the set is one line. For the other six:
+  write is the only one**, for every landing. `categories` and
+  `expense-types`, which the weekly full sync alone writes, kept step 4's
+  reserve, below (`k2_executor.TAKES_BACK`), until their first live write,
+  in the full sync of 2026-12-13; the set is empty since. For all eight:
   - A batch is journalled carrying `waits` in its answer, and the worker
     claims such a batch at any age. One unclaimed after 30 s, or claimed and
     unanswered 120 s later, is left with the worker (`left`) and the step
@@ -2823,7 +2823,8 @@ to a Rust worker on its own, and no job runs in two processes at once.
     hour (`rust_k2_shadow.ORPHAN_AGE_S`), past any hand-over: a step 4 batch
     web gave up on, or one journalled before step 5b and never claimed.
 
-  For `categories` and `expense-types`, Python writes the batch itself when
+  For a landing in the reserve (`categories` and `expense-types` until
+  2026-12-13, none since), Python writes the batch itself when
   the worker refuses it (`answer.reason`: `write`, `owner`, `payloads` —
   named; `switch`, `revision`, `unported` — the protocol), or has not
   claimed it in 30 s (taken back; then Python asks nobody for 5 minutes),

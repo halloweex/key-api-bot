@@ -594,11 +594,15 @@ async def test_a_chain_without_its_owner_rows_is_left_to_python_which_claims_the
 
 @pytest.mark.asyncio
 async def test_a_worker_that_is_down_costs_the_wait_and_python_writes(live, monkeypatch):
+    """The reserve's protocol (`k2_executor.TAKES_BACK`). No landing has been
+    in it since categories and expense types wrote live on 2026-12-13, and its
+    code stays until step 5c, so expense types stand in for a landing in it."""
     pool, state = live
     from core import k2_executor
     from core.store import AnalyticsStore
 
     _stop(state["worker"])
+    monkeypatch.setattr(k2_executor, "TAKES_BACK", (LANDING,))
     monkeypatch.setattr(k2_executor, "WAIT_S", 1.0)
     await _seed(pool)
     await _switch(pool, "rust")
@@ -626,11 +630,12 @@ async def test_a_worker_that_is_down_costs_the_wait_and_python_writes(live, monk
 
 @pytest.mark.asyncio
 async def test_a_database_at_another_revision_is_waited_out_never_refused(live, monkeypatch):
-    """Step 5a: while `meta.alembic_version` is not the worker's build's, the
-    worker claims nothing, and Python takes the batch back after its wait;
-    with the revision back, the worker writes the next one. Kills: a worker
-    that answers `revision` (a refusal), or claims a batch it then cannot
-    answer as its build was proven to."""
+    """Steps 5a and 5b: while `meta.alembic_version` is not the worker's
+    build's, as between a deploy's migration and the worker's new image, the
+    worker claims nothing and the batch is left with it; with the revision
+    back, the worker writes it, however late, and the next batch too. Kills:
+    a worker that answers `revision` (a refusal, which nobody writes since
+    5b), or claims a batch it then cannot answer as its build was proven to."""
     pool, _ = live
     from core import k2_executor
     from core.store import AnalyticsStore
@@ -643,14 +648,21 @@ async def test_a_database_at_another_revision_is_waited_out_never_refused(live, 
         await conn.execute("UPDATE meta.alembic_version SET version_num = $1",
                            "0000_not_this_build")
     try:
-        assert await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Нова"}]) == 1
+        with pytest.raises(k2_executor.BatchWaits):
+            await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Нова"}])
         entry = await _last_live(pool)
-        assert entry is not None and not entry["claimed"], entry
-        assert entry["answer"].get("fallback") == "python", entry
+        assert entry is not None and not entry["claimed"] and not entry["answered"], entry
+        assert set(entry["marks"]) == {k2_executor.WAITS, k2_executor.LEFT}, entry
     finally:
         async with pool.acquire() as conn:
             await conn.execute("UPDATE meta.alembic_version SET version_num = $1", revision)
-    monkeypatch.setattr(k2_executor, "_down_until", 0.0)
+    await _wait_answered(pool, entry["id"])
+    written = await _last_live(pool)
+    assert written is not None and written["id"] == entry["id"] and written["claimed"], written
+    assert "refused" not in written["answer"], written
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(f"SELECT name FROM {LIVE} WHERE id = 1") == "Нова"
+
     monkeypatch.setattr(k2_executor, "WAIT_S", 30.0)
     assert await AnalyticsStore().upsert_expense_types([{"id": 2, "name": "Друга"}]) == 1
     entry = await _last_live(pool)
@@ -853,11 +865,13 @@ async def test_a_history_python_refuses_is_refused_and_stamped_as_python_stamps_
 
 
 @pytest.mark.asyncio
-async def test_a_record_nobody_can_read_is_left_to_python_which_refuses_it(live):
+async def test_a_record_nobody_can_read_is_refused_and_written_by_nobody(live):
     """Kills: a worker that writes the catalogue over a record it cannot read,
-    guessing which instants were the chain's."""
+    guessing which instants were the chain's. Since categories left the
+    reserve (2026-12-13) the refusal is nobody's write: `BatchRefused`, the
+    chain as it was. Python's writer refused the same record the same way."""
     pool, _ = live
-    from core.pg_catalogue_write import WriteRecordUnreadable
+    from core import k2_executor
     from core.store import AnalyticsStore
 
     await _seed(pool, case=CATEGORIES)
@@ -866,7 +880,7 @@ async def test_a_record_nobody_can_read_is_left_to_python_which_refuses_it(live)
                            "WHERE key = 'writes:bronze.categories'")
     before = await _chain6(pool, tree)
     await _switch(pool, "rust", "categories")
-    with pytest.raises(WriteRecordUnreadable):
+    with pytest.raises(k2_executor.BatchRefused):
         await AnalyticsStore().upsert_categories([{"id": 1, "name": "Нова"}])
     entry = await _last_live(pool)
     assert entry is not None and entry["answer"]["reason"] == "write", entry
