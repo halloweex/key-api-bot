@@ -688,7 +688,7 @@ for (m, p), n in c.most_common(): print(n, m, p)'
 ### Checkout monitoring: is buying on the site broken? (2026-12-10)
 
 The owner asked to hear at once when buying on koreanstory.com.ua breaks.
-Four jobs of the web scheduler, every ten minutes on the clock
+Five jobs of the web scheduler, every ten minutes on the clock
 (`core/checkout_watch.py`), each with its own switch:
 
 | Job | Watches | An incident when |
@@ -697,6 +697,7 @@ Four jobs of the web scheduler, every ten minutes on the clock
 | `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, **off**) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
 | `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-24 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
 | `checkout_script_watch` (`KS_CHECKOUT_WATCH_SCRIPT`, on) | the shop's cart page as this server gets it: the `<script>` tags that load Chekly's script | not exactly one, 2 readings in a row (`KS_CHECKOUT_SCRIPT_FAILURES`) |
+| `checkout_begin_watch` (`KS_CHECKOUT_WATCH_BEGIN`, on) | GA4 realtime: minutes with an `add_to_cart` since the last `begin_checkout`, from Ukraine and "(not set)" | 30 such minutes and 90 minutes inside 09-24 Kyiv since the last checkout, raised only inside those hours (`KS_CHECKOUT_BEGIN_ADD_MINUTES`, `KS_CHECKOUT_BEGIN_MINUTES`, `KS_CHECKOUT_BEGIN_HOURS`) |
 
 - **Who is told**: `KS_CHECKOUT_ALERT_RECIPIENTS` alone, Telegram ids typed
   into `.env`, empty by default; while it is empty nothing is sent and the
@@ -710,7 +711,7 @@ Four jobs of the web scheduler, every ten minutes on the clock
   only if the first reached someone. A check that cannot look (GA4 or
   Postgres refused it, the shop rate-limited the probe) for
   `KS_CHECKOUT_BLIND_MINUTES` (180) says so once. The state is
-  `data/checkout-watch.json` (four entries), so a deploy inside an incident
+  `data/checkout-watch.json` (five entries), so a deploy inside an incident
   neither repeats nor loses it.
 - **Why a streak and not one window** (GA4, 2026-10-10..12-09, minute by
   minute): a 30-minute window with no add happened in 2-8 % of daytime
@@ -746,10 +747,38 @@ Four jobs of the web scheduler, every ten minutes on the clock
     JavaScript. A 429, a challenge or a page that is not the storefront is no
     verdict. A redirect to another page of the shop, `/password` when it is
     closed, is judged and named.
+- **Why adds with nobody at the checkout** (2026-12-12):
+  - From 01:59 to 12:05 «Оформити замовлення» in the cart drawer did
+    nothing: the theme's guard for the expired fortune wheel took the click.
+  - Views and adds went on, so the cart check stayed quiet. The orders
+    check would have spoken at about 13:00.
+  - What fell was `begin_checkout`: from Ukraine there was none after 00:57.
+    In 90 days every one from Ukraine came from a checkout: Chekly's page,
+    Chekly's server, or Shopify's own `/checkouts/` pages.
+  - Bots abroad open Shopify's checkout all night, so the count reads
+    Ukraine and "(not set)" only.
+  - It counts minutes with an add, not adds: each add arrives as three
+    events, and one person adding a dozen products is a burst.
+- **Why 30 minutes with an add and 90 daytime minutes** (GA4 minute by
+  minute, 2026-09-13..12-15, simulated as the job runs):
+  - Five incidents in those 94 days besides 12.12. In none of them did an
+    order arrive without a checkout before it, so GA4 missed no checkout
+    there.
+  - On 12.12 it fires at 11:00. A checkout broken at 10, 13, 16 or 19
+    o'clock on any of those days is told after a median 130-180 minutes;
+    the orders check needs about 240.
+  - With 25 minutes it is told half an hour sooner and fires 9 times, three
+    of them in the three days after 12.12. With 35 it fires 3 times, and an
+    outage at 16:00 is told after a median 210 minutes.
+  - Nothing is raised at night: the first run after 09:00 says it. An
+    incident raised before midnight stays open until a checkout.
+  - One checkout ends an incident. On 12.12 somebody reached the checkout
+    another way at 11:21, with the drawer still broken, so a "works again"
+    then would have come too early.
 - **To turn it on**: add `KS_CHECKOUT_ALERT_RECIPIENTS` (and
   `KS_CHECKOUT_WATCH_PROBE=on` for the probe) to `/opt/key-api-bot/.env`
   after a backup of `.env`, then `docker compose up -d web`. Check
-  `/api/jobs` for the four jobs' results; `POST
+  `/api/jobs` for the five jobs' results; `POST
   /api/jobs/checkout_probe/trigger` runs the probe at once.
 
 ## Testing
@@ -2576,7 +2605,7 @@ whole reason the group is read from the source now.
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |
 | `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0043). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
-| `checkout_cart_watch`, `checkout_orders_watch`, `checkout_script_watch` | every 10 min at :00 | is buying on the site broken: product views with no add to cart (GA4 realtime), the daytime gap since the last site order, Chekly's script loaded exactly once by the cart page; to `KS_CHECKOUT_ALERT_RECIPIENTS` alone (see "Checkout monitoring") |
+| `checkout_cart_watch`, `checkout_orders_watch`, `checkout_script_watch`, `checkout_begin_watch` | every 10 min at :00 | is buying on the site broken: product views with no add to cart (GA4 realtime), the daytime gap since the last site order, Chekly's script loaded exactly once by the cart page, adds to cart with nobody reaching a checkout (GA4 realtime); to `KS_CHECKOUT_ALERT_RECIPIENTS` alone (see "Checkout monitoring") |
 | `checkout_probe` | every 10 min at :05 | a cart, the storefront and Chekly's checkout as a customer meets them; off until `KS_CHECKOUT_WATCH_PROBE=on` |
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
@@ -5513,4 +5542,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-11 (the checkout watch's fourth job, `checkout_script_watch`: Chekly's script loaded exactly once by the cart page); 2026-12-10 (the checkout watch: three jobs that tell `KS_CHECKOUT_ALERT_RECIPIENTS` when buying on the site breaks, `core/checkout_watch.py`); 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-16 (the checkout watch's fifth job, `checkout_begin_watch`: adds to cart with nobody reaching a checkout, after the cart drawer's button stopped working on 2026-12-12); 2026-12-11 (the checkout watch's fourth job, `checkout_script_watch`: Chekly's script loaded exactly once by the cart page); 2026-12-10 (the checkout watch: three jobs that tell `KS_CHECKOUT_ALERT_RECIPIENTS` when buying on the site breaks, `core/checkout_watch.py`); 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
