@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.412
+
+- test(rust-k3): grant the revision check's read as production's login holds it
+- feat(rust-k3): the derivation's shadow in production, judged at night
+
+
 ## 3.0.411
 
 - feat(checkout): a fifth check, adds to cart with nobody reaching a checkout
