@@ -26,7 +26,8 @@ def _fresh(monkeypatch):
                  "KS_CHECKOUT_WATCH_PROBE", "KS_CHECKOUT_WATCH_ORDERS",
                  "KS_CHECKOUT_CART_VIEWS", "KS_CHECKOUT_CART_MINUTES",
                  "KS_CHECKOUT_PROBE_FAILURES", "KS_CHECKOUT_ORDERS_GAP_MINUTES",
-                 "KS_CHECKOUT_ORDERS_HOURS", "KS_CHECKOUT_BLIND_MINUTES"):
+                 "KS_CHECKOUT_ORDERS_HOURS", "KS_CHECKOUT_BLIND_MINUTES",
+                 "KS_CHECKOUT_WATCH_SCRIPT", "KS_CHECKOUT_SCRIPT_FAILURES"):
         monkeypatch.delenv(name, raising=False)
     cw.reset_state()
     yield
@@ -479,6 +480,107 @@ class TestSiteOrders:
         assert cw._order_step_ok_at() is None
 
 
+# ─── 4. Chekly's script ─────────────────────────────────────────────────────
+
+THEME_JS = '<script>Shopify.theme = {"name":"shop\\/main","id":1,"role":"main"};</script>'
+CHEKLY_BLOCK = ('<script data-chekly-url="https://chekly.example" data-chekly-theme="chekly" '
+                'data-chekly-script="GLOBAL" data-checkout-domain="https://pay.example" '
+                'src="//shop.example/cdn/shop/t/1/assets/chekly-script.js?v=1" async></script>')
+CHEKLY_SNIPPET = ('<script\n  data-chekly-url="https://chekly.example"\n'
+                  '  data-chekly-script="GLOBAL"\n'
+                  '  src="//shop.example/cdn/shop/t/1/assets/chekly-script.js?v=1"\n'
+                  '  async\n></script>')
+
+
+def _page(*tags: str) -> str:
+    return (f"<html><head>{THEME_JS}{''.join(tags)}</head>"
+            "<body><p>chekly-script.js, mentioned in text</p></body></html>")
+
+
+class TestCheklyScript:
+    def test_one_loader_is_ok_and_names_the_theme(self):
+        verdict = cw.script_verdict(200, _page(CHEKLY_BLOCK))
+        assert verdict.status == cw.OK
+        assert verdict.evidence == {"loaders": 1, "theme": "shop/main"}
+
+    def test_a_loader_is_counted_in_every_form_a_theme_writes(self):
+        assert cw.chekly_loaders(_page(CHEKLY_SNIPPET)) == 1
+        assert cw.chekly_loaders('<SCRIPT data-chekly-script="GLOBAL"></SCRIPT>') == 1
+        assert cw.chekly_loaders(
+            "<script src=https://cdn.example/chekly-script.min.js></script>") == 1
+
+    def test_text_and_other_scripts_are_not_loaders(self):
+        page = _page('<script src="/assets/theme.js"></script>',
+                     '<script>var name = "chekly-script.js";</script>')
+        assert cw.chekly_loaders(page) == 0
+
+    def test_twice_is_a_failure_that_says_how_many(self):
+        # 2026-12-11: the theme's snippet and the block Chekly's app added.
+        verdict = cw.script_verdict(200, _page(CHEKLY_SNIPPET, CHEKLY_BLOCK))
+        assert verdict.status == cw.FAIL
+        assert verdict.summary == "loads 2 times on the cart page"
+        assert verdict.details == ("theme shop/main",)
+
+    def test_none_is_a_failure(self):
+        verdict = cw.script_verdict(200, _page())
+        assert (verdict.status, verdict.summary) == (cw.FAIL, "not on the cart page")
+
+    def test_a_redirect_inside_the_shop_is_judged_and_named(self):
+        verdict = cw.script_verdict(200, _page(), "/password")
+        assert verdict.status == cw.FAIL
+        assert verdict.details[0] == "redirected to /password"
+
+    @pytest.mark.parametrize("status, page", [
+        (429, _page(CHEKLY_BLOCK)), (403, ""), (503, ""), (200, "<html>Please wait</html>"),
+    ])
+    def test_a_page_that_is_not_the_storefront_is_no_verdict(self, status, page):
+        assert cw.script_verdict(status, page).status == cw.UNKNOWN
+
+    @pytest.mark.asyncio
+    async def test_the_cart_page_is_asked_once_and_says_who_asks(self, monkeypatch):
+        seen = []
+
+        def handler(request):
+            seen.append((str(request.url), request.headers["user-agent"]))
+            return httpx.Response(200, text=_page(CHEKLY_BLOCK))
+
+        monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
+        verdict = await cw.judge_script({}, _at("2026-12-11 18:00"), cw.settings())
+        assert verdict.status == cw.OK
+        assert seen == [(cw.STOREFRONT_PAGE, cw.STOREFRONT_AGENT)]
+
+    @pytest.mark.asyncio
+    async def test_no_answer_is_no_verdict(self, monkeypatch):
+        def handler(request):
+            raise httpx.ConnectTimeout("slow", request=request)
+
+        monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
+        verdict = await cw.judge_script({}, _at("2026-12-11 18:00"), cw.settings())
+        assert verdict.status == cw.UNKNOWN
+        assert verdict.summary == "the cart page did not answer in 20 s"
+
+    @pytest.mark.asyncio
+    async def test_two_readings_in_a_row_make_one_message(self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+
+        async def twice(*_):
+            return cw.script_verdict(200, _page(CHEKLY_SNIPPET, CHEKLY_BLOCK))
+
+        monkeypatch.setitem(cw.JUDGES, "script", twice)
+        await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:30"))
+        assert out.sent == []
+        await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:40"))
+        await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:50"))
+        assert len(out.sent) == 1
+        assert out.sent[0].startswith("🛒 Chekly script: loads 2 times on the cart page")
+
+    def test_how_many_readings_comes_from_the_environment(self, monkeypatch):
+        assert cw.settings().script_failures == cw.SCRIPT_FAILURES == 2
+        monkeypatch.setenv("KS_CHECKOUT_SCRIPT_FAILURES", "3")
+        assert cw.settings().script_failures == 3
+
+
 # ─── The schedule ───────────────────────────────────────────────────────────
 
 def _registered():
@@ -497,7 +599,8 @@ class TestTheSchedule:
         s = _registered()
         bodies = {"checkout_cart_watch": "_run_checkout_cart_watch",
                   "checkout_probe": "_run_checkout_probe",
-                  "checkout_orders_watch": "_run_checkout_orders_watch"}
+                  "checkout_orders_watch": "_run_checkout_orders_watch",
+                  "checkout_script_watch": "_run_checkout_script_watch"}
         for job_id, body in bodies.items():
             job = s._scheduler.get_job(job_id)
             assert job is not None, job_id
