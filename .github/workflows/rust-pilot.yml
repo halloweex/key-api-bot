@@ -605,6 +605,16 @@ jobs:
           docker exec -i k3-pg psql -U postgres -d ks -q -v ON_ERROR_STOP=1 \
             -v password=ci-only -f - < deploy/rust/ks_rust_worker.sql
 
+      # Revision 0049 again, now that the login exists, as production's
+      # migrate meets it: its downgrade's revokes and its upgrade's grants
+      # run for real, and the harness then works as the grants it made.
+      - name: K3's revision down and up with the login present
+        env:
+          KS_PG_DSN: postgresql://ks_app:ci-only@127.0.0.1:5432/ks
+        run: |
+          alembic downgrade 0048_goods_movements
+          alembic upgrade head
+
       - name: Run the harness
         env:
           KS_PG_DSN: postgresql://ks_app:ci-only@127.0.0.1:5432/ks
@@ -614,7 +624,8 @@ jobs:
           set -o pipefail
           export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
           pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k3_derive.py \
-            tests/unit/test_rust_k3_derive_contract.py | tee k3.out
+            tests/unit/test_rust_k3_derive_contract.py tests/unit/test_rust_k3_shadow.py \
+            tests/unit/test_k3_shadow_revision.py | tee k3.out
           if grep -qE "[0-9]+ skipped" k3.out; then
             echo "::error::the K3 harness skipped instead of comparing"
             exit 1

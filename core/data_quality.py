@@ -1361,6 +1361,17 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("rust_k2_live_refused",
      "Read the batch's answer in meta.k2_journal; repeating: scripts/job_executor.py set "
      "k2:<landing> python"),
+    # К3's shadow (`core/rust_k3_shadow.py`): WARN in the digest, never a page.
+    # The live tables are Python's job's, and nothing here writes them.
+    ("rust_k3_differs",
+     "Port the difference the finding's keys show (ks_worker::derive); after a live "
+     "reclassify: python -m core.rust_k3_shadow reseed"),
+    ("rust_k3_unwatched",
+     "docker logs ks-rust-worker (the К3 derive lines), meta.derivation_runs_rust and the "
+     "job's result in /api/jobs; tomorrow night compares again"),
+    ("rust_k3_failing",
+     "meta.derivation_runs_rust's error and meta.mirror_state's rust_shadow.* rows say "
+     "why; docker logs ks-rust-worker"),
     # The analysts' captures (revision 0036, `core/analytics_captures.py`):
     # WARN in the digest, never a page (D8 (b)). A capture failing never
     # touched its writer's write; what is missing is a stretch of a history.
@@ -1485,6 +1496,11 @@ HUMAN_CHECK_NAMES.update(_trend_shadow.HUMAN_NAMES)
 from core import rust_k2_shadow as _k2_shadow  # noqa: E402
 
 HUMAN_CHECK_NAMES.update(_k2_shadow.HUMAN_NAMES)
+
+# К3's shadow, named by the module that files it.
+from core import rust_k3_shadow as _k3_shadow  # noqa: E402
+
+HUMAN_CHECK_NAMES.update(_k3_shadow.HUMAN_NAMES)
 
 
 def human_check_name(name: str) -> str:
@@ -1862,6 +1878,8 @@ DIGEST_MAX_AGE_HOURS = {
     # К2's nightly verdict (core/rust_k2_shadow.py), in the digest only while
     # KS_WORKER_SHADOW lists k2: a night plus grace.
     "rust_k2_shadow": 30,
+    # К3's, the same way while it lists derive (core/rust_k3_shadow.py).
+    "rust_k3_shadow": 30,
 }
 
 # How long a standing finding may go unmentioned before the digest says it

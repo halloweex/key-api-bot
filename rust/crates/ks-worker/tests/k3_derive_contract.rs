@@ -70,6 +70,72 @@ fn the_shadow_writes_only_its_own_tables() {
     assert_ne!(Some(s.utm_advisory_key), live_key);
 }
 
+/// The capture appends to the shadow's log only, reads the shadow's UTM
+/// table, stamps a `rust_shadow.` row and holds the shadow parse's key; the
+/// constants it binds are the live capture's.
+#[test]
+fn the_capture_writes_only_the_shadows_log() {
+    let json = contract();
+    let c = &CONTRACT.shadow.capture;
+    for statement in [&c.unlogged, &c.insert, &c.check] {
+        assert!(
+            statement.contains("app.order_channel_verdicts_rust"),
+            "{statement}"
+        );
+        assert!(statement.contains("silver.order_utm_rust"), "{statement}");
+    }
+    assert!(
+        c.insert
+            .contains("INSERT INTO app.order_channel_verdicts_rust")
+    );
+    assert_eq!(
+        c.state_row,
+        "rust_shadow.capture.app.order_channel_verdicts"
+    );
+    assert_eq!(c.advisory_key, CONTRACT.shadow.utm_advisory_key);
+    let live = &json["targets"]["live"]["capture"];
+    for (key, value) in [
+        ("rule_version", &c.rule_version),
+        ("kind", &c.kind),
+        ("earlier_rules", &c.earlier_rules),
+        ("self_check_mark", &c.self_check_mark),
+    ] {
+        assert_eq!(live[key].as_str(), Some(value.as_str()), "{key}");
+    }
+    assert_eq!(json!(c.verdict_columns), live["verdict_columns"]);
+}
+
+/// The seed clears and fills the two shadows from their live tables, and
+/// writes nothing live: what it names after INSERT INTO or DELETE FROM is a
+/// shadow.
+#[test]
+fn the_seed_copies_the_live_tables_into_the_shadows_only() {
+    let seed = &CONTRACT.seed;
+    assert_eq!(seed.state_row, "rust_shadow.k3.seed");
+    assert_eq!(seed.utm_clear, "DELETE FROM silver.order_utm_rust");
+    assert_eq!(
+        seed.verdicts_clear,
+        "DELETE FROM app.order_channel_verdicts_rust"
+    );
+    assert!(
+        seed.utm_copy
+            .starts_with("INSERT INTO silver.order_utm_rust (")
+    );
+    assert!(seed.utm_copy.ends_with(" FROM silver.order_utm"));
+    assert!(
+        seed.verdicts_copy
+            .starts_with("INSERT INTO app.order_channel_verdicts_rust (")
+    );
+    assert!(
+        seed.verdicts_copy
+            .ends_with(" FROM app.order_channel_verdicts ORDER BY id")
+    );
+    assert_eq!(
+        seed.isolation,
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+    );
+}
+
 #[test]
 fn due_answers_as_python() {
     let json = contract();

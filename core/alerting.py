@@ -545,6 +545,14 @@ from core import rust_k2_shadow as _k2_shadow  # noqa: E402
 for _key in _k2_shadow.CONDITIONS:
     REGISTRY[_key] = _c(_k2_shadow.CLEARS[_key])
 
+# К3's shadow judged at night (core/rust_k3_shadow.py): three conditions on
+# its own layer, WARN, a line in the 09:00 digest and never a page. Read off
+# the module that files them.
+from core import rust_k3_shadow as _k3_shadow  # noqa: E402
+
+for _key in _k3_shadow.CONDITIONS:
+    REGISTRY[_key] = _c(_k3_shadow.CLEARS[_key])
+
 
 # Channel messages that ride the same throttle machinery but are not
 # conditions: the digest is a scheduled report. (canary:recovery lived here

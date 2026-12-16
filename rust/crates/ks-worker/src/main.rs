@@ -15,17 +15,20 @@
 //! ks-worker gender --names FILE
 //! ks-worker gender-check
 //! ks-worker utm --comments FILE
-//! ks-worker derive --target shadow [--force]
+//! ks-worker derive --target shadow [--force] [--seed]
 //! ks-worker run
 //! ```
 //!
 //! `derive` is one run of the `pg_warehouse_derive` job into the shadow
-//! (`ks_worker::derive`, К3): the decision against the live signal and the
-//! shadow's own journal (`--force` derives regardless), Silver and Gold
-//! rebuilt into their `_rust` tables, validated, journalled, then the UTM
-//! parse of what changed. Its answer on stdout in Python's keys: a skip
-//! record, exit 0, or the run's result, exit 1 when the derivation or the
-//! parse failed. Nothing schedules it.
+//! (`ks_worker::derive`, К3), under the lease `derive:shadow`: the decision
+//! against the live signal and the shadow's own journal (`--force` derives
+//! regardless), Silver and Gold rebuilt into their `_rust` tables,
+//! validated, journalled, then the UTM parse of what changed and the
+//! verdict log's capture. A shadow never seeded copies the live UTM table
+//! and verdict log first; `--seed` copies them again. Its answer on stdout
+//! in Python's keys: a skip record, exit 0, or the run's result, exit 1 when
+//! the derivation, the seed, the parse or the capture failed. `run` runs it
+//! every minute while `KS_WORKER_SHADOW` lists `derive`.
 //!
 //! `utm` parses the order comments in FILE, a JSON list of texts and nulls,
 //! as `core.utm_classify` does (`ks_worker::utm`, К3), and prints a list of
@@ -100,7 +103,9 @@
 //! `run` is the long-running worker: an hourly tick, as `IntervalTrigger(hours=1)`
 //! fires — the first an hour after the start — each tick asking the switch
 //! afresh, and running the shadow too when `KS_WORKER_SHADOW` lists
-//! `ch_sync`; and, when it lists `k2`, the К2 journal replayed every minute.
+//! `ch_sync`; when it lists `k2`, the К2 journal replayed every minute; and
+//! when it lists `derive`, the derivation's shadow asked every minute, as
+//! `pg_warehouse_derive` is.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -140,7 +145,7 @@ const USAGE: &str = "usage:
   ks-worker gender --names FILE
   ks-worker gender-check
   ks-worker utm --comments FILE
-  ks-worker derive --target shadow [--force]
+  ks-worker derive --target shadow [--force] [--seed]
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -292,6 +297,59 @@ async fn replay_k2(settings: &PgSettings, pool: &PgPool, limit: u64) -> Value {
         tracing::warn!("{name}: {error}");
     }
     answer
+}
+
+/// One run of the derivation's shadow under its lease, `derive:shadow` (К0),
+/// so a run by hand and the loop's never overlap. A lease held elsewhere is
+/// К0's skip record.
+async fn derive_shadow(
+    settings: &PgSettings,
+    pool: &PgPool,
+    floor: chrono::TimeDelta,
+    force: bool,
+    first_tick: bool,
+    seed: bool,
+) -> Value {
+    let name = lease_name(derive::NAME, true);
+    let lease = match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
+        .try_acquire(&name)
+        .await
+    {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return json!({
+                "skipped": true,
+                "reason": "lease_held",
+                "lease": name,
+                "lease_key": lease_key(&name).to_string(),
+            });
+        }
+        Err(error) => {
+            return json!({ "status": "error", "stage": "lease", "error": error.to_string() });
+        }
+    };
+    let run = derive::Settings {
+        timeout: settings.timeout,
+        floor,
+    };
+    let answer = derive::run(pool, derive::Target::Shadow, &run, force, first_tick, seed).await;
+    if let Err(error) = lease.release().await {
+        tracing::warn!("{name}: {error}");
+    }
+    answer
+}
+
+/// Whether a run's answer says something failed: the derivation, the seed,
+/// the parse or the capture.
+fn derive_failed(answer: &Value) -> bool {
+    [
+        "/status",
+        "/seed/status",
+        "/order_utm/status",
+        "/order_channel_verdicts/status",
+    ]
+    .iter()
+    .any(|pointer| answer.pointer(pointer).and_then(Value::as_str) == Some("error"))
 }
 
 /// `k2-replay [--max N]`: one pass, its answer on stdout; exit 1 on an error.
@@ -454,7 +512,8 @@ fn dump(dir: &std::path::Path, recorder: &Recorder, alerts: &MemorySink) -> std:
 /// `derive --target shadow [--force]`: one run of the job into the shadow.
 async fn derive_once(args: &[String]) -> ExitCode {
     let force = args.iter().any(|a| a == "--force");
-    let known = |a: &String| matches!(a.as_str(), "--target" | "shadow" | "--force");
+    let seed = args.iter().any(|a| a == "--seed");
+    let known = |a: &String| matches!(a.as_str(), "--target" | "shadow" | "--force" | "--seed");
     if args.len() < 2 || args[0] != "--target" || args[1] != "shadow" || !args.iter().all(known) {
         eprintln!("derive needs --target shadow\n{USAGE}");
         return ExitCode::from(2);
@@ -477,16 +536,10 @@ async fn derive_once(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let pool = settings.pool();
-    let run = derive::Settings {
-        timeout: settings.timeout,
-        floor,
-    };
-    let result = derive::run(&pool, derive::Target::Shadow, &run, force, false).await;
+    let result = derive_shadow(&settings, &pool, floor, force, false, seed).await;
     pool.close().await;
     println!("{result}");
-    let failed = result.get("status").and_then(Value::as_str) == Some("error")
-        || result.pointer("/order_utm/status").and_then(Value::as_str) == Some("error");
-    if failed {
+    if derive_failed(&result) {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -660,6 +713,20 @@ async fn run() -> ExitCode {
     };
     let shadow = shadows(JOB_ID);
     let k2 = shadows(k2_replay::NAME);
+    // The floor is read once, as the scheduler reads it at registration.
+    let derive_floor = if shadows(derive::NAME) {
+        let floor = derive::floor_from_env();
+        if floor.is_none() {
+            tracing::error!(
+                "{} is not a whole number of seconds: the derivation's shadow does not run",
+                derive::CONTRACT.floor_env
+            );
+        }
+        floor
+    } else {
+        None
+    };
+    let k3 = derive_floor.is_some();
     let pool = settings.pool();
     let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -668,7 +735,19 @@ async fn run() -> ExitCode {
         k2_replay::PERIOD,
     );
     replays.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut derives =
+        tokio::time::interval_at(tokio::time::Instant::now() + derive::PERIOD, derive::PERIOD);
+    derives.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Python's `_pg_derive_ran`: the first run that derives is the first
+    // tick's, and only a run that derived clears it.
+    let mut first_derive = true;
     tracing::info!(shadow, "ks-worker: {JOB_ID} every {} s", PERIOD.as_secs());
+    if k3 {
+        tracing::info!(
+            "ks-worker: the derivation's shadow asked every {} s",
+            derive::PERIOD.as_secs()
+        );
+    }
     if k2 {
         tracing::info!(
             "ks-worker: the К2 journal replayed every {} s",
@@ -704,6 +783,21 @@ async fn run() -> ExitCode {
                     tracing::info!("К2 replay: {answer}");
                 } else {
                     tracing::debug!("К2 replay: {answer}");
+                }
+                continue;
+            }
+            _ = derives.tick(), if k3 => {
+                let floor = derive_floor.unwrap_or_default();
+                let answer = derive_shadow(&settings, &pool, floor, false, first_derive, false).await;
+                if answer.get("skipped").is_none() {
+                    first_derive = false;
+                }
+                if derive_failed(&answer) {
+                    tracing::warn!("К3 derive (shadow): {answer}");
+                } else if answer.get("skipped").is_none() {
+                    tracing::info!("К3 derive (shadow): {answer}");
+                } else {
+                    tracing::debug!("К3 derive (shadow): {answer}");
                 }
                 continue;
             }
