@@ -2404,3 +2404,115 @@ export interface TgBotActivityResponse {
   stale: boolean
   fetched_at: string
 }
+
+// ─── Financial overview (/financial, admins only) ───────────────────────────
+//
+// `GET /api/financial/overview?months=13`. Money is whole hryvnia, euros whole
+// euros; `null` is "not known", never zero. A hidden amount (a team type with
+// one or two entries in its month) is `null` beside `hidden: true`, and its sum
+// is inside its group's total and nowhere else.
+
+/** The rows of the bridge and the groups table, in this order. */
+export type FinancialGroup = 'internal' | 'delivery' | 'team' | 'ads' | 'store' | 'other' | 'writeoffs'
+
+/** The group of one journal type: one of the five journal groups, a line
+ *  below the remainder, or a payment for goods (the stock block's). */
+export type FinancialTypeGroup =
+  | 'delivery' | 'team' | 'ads' | 'store' | 'other'
+  | 'taxes' | 'investments' | 'suppliers'
+
+/** Why a closed month has no remainder; `partial` is the month still running. */
+export type FinancialIncompleteReason = 'partial' | 'no_salaries' | 'low_salaries'
+
+export type FinancialImportKey = 'journal' | 'stock' | 'bank'
+
+export interface FinancialImport {
+  /** The last successful read, UTC ISO; null if none ever succeeded. */
+  last_ok_at: string | null
+  failing: boolean
+}
+
+export interface FinancialMappingEntry {
+  type_id: number
+  /** KeyCRM's name for it; null for an id the journal holds and the
+   *  dictionary does not. */
+  name: string | null
+  group: FinancialTypeGroup
+}
+
+export interface FinancialTypeRow {
+  /** `order_delivery` (the orders' own delivery costs) or `t<type_id>`. */
+  key: string
+  type_id: number | null
+  name: string | null
+  group: FinancialTypeGroup
+  amount: number | null
+  /** The month before, by that month's hiding rule. */
+  prev_amount: number | null
+  hidden: boolean
+  /** Nothing this month where the month before had something; never in the running month. */
+  missing: boolean
+  last_month: string | null
+  last_amount: number | null
+}
+
+export interface FinancialStock {
+  arrived: number | null
+  /** The share of `arrived` valued at today's purchase price rather than a document's, 0..1. */
+  arrived_estimated_share: number | null
+  sold: number | null
+  written_off: number | null
+  on_hand_end: number | null
+  on_hand_change: number | null
+  paid_to_suppliers: number | null
+}
+
+export interface FinancialBank {
+  inflow: number | null
+  outflow: number | null
+  net: number | null
+  outflow_linked: number | null
+  outflow_unlinked: number | null
+  eur_inflow: number | null
+  eur_outflow: number | null
+}
+
+export interface FinancialMonth {
+  /** `YYYY-MM`. */
+  month: string
+  partial: boolean
+  complete: boolean
+  incomplete_reason: FinancialIncompleteReason | null
+  revenue: number | null
+  /** Cost of goods sold, internal shipments left out. */
+  cogs: number | null
+  expenses: number | null
+  groups: Record<FinancialGroup, number | null>
+  /** Only for a complete month with every input known. */
+  remainder: number | null
+  taxes: number | null
+  investments: number | null
+  after_taxes: number | null
+  types: FinancialTypeRow[]
+  stock: FinancialStock
+  bank: FinancialBank
+}
+
+export interface FinancialOverviewResponse {
+  /** Today in Kyiv, `YYYY-MM-DD`. */
+  as_of: string
+  /** Calendar months, ascending; the last is the one still running. */
+  months: string[]
+  partial_month: string
+  groups: FinancialGroup[]
+  /** The last day each source holds data for, `YYYY-MM-DD`. */
+  freshness: {
+    revenue: string | null
+    journal: string | null
+    stock: string | null
+    bank: string | null
+  }
+  imports: Record<FinancialImportKey, FinancialImport>
+  mapping: FinancialMappingEntry[]
+  by_month: FinancialMonth[]
+}

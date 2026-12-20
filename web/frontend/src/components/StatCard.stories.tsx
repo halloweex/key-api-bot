@@ -66,6 +66,29 @@ export const Skeleton: Story = {
   render: () => <StatCardSkeleton />,
 }
 
+/** A plain white card, for a page that leaves colour to its charts
+ *  (/financial), set from the left like the rows under it. */
+export const Neutral: Story = {
+  args: { variant: 'neutral', align: 'start', value: 1536000, subtitle: '55 % of revenue', detail: 'Oct ₴1.42M' },
+}
+
+/** A value nobody knows is never a zero: a dash in its place, with the
+ *  caveat in amber under it — or, when an import stopped, what is missing. */
+export const Unknown: Story = {
+  render: () => (
+    <div className="grid grid-cols-2 gap-3" style={{ maxWidth: 360 }}>
+      <StatCard
+        label="Remainder" value={null} formatter={formatCurrency} variant="neutral" align="start"
+        subtitle="no salaries" subtitleTone="warn"
+      />
+      <StatCard
+        label="Expenses" value={null} formatter={formatCurrency} variant="neutral" align="start"
+        missingText="no data since 18.12"
+      />
+    </div>
+  ),
+}
+
 /** The whole history is nine digits of hryvnia. With `shortFormatter` a
  *  card too narrow for the full figure says it in millions and keeps the
  *  full one in its tooltip; a wide card keeps it whole. */

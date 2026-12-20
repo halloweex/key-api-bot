@@ -47,3 +47,15 @@ export function filtersForPath(path: string): ReadonlySet<FilterName> {
   const section = trafficTabFor(path)
   return new Set(section ? TRAFFIC[section] : ALL)
 }
+
+/**
+ * Pages that read no header filter at all, where the bar would offer only
+ * choices that change nothing. /financial picks its month with its own chips
+ * and always covers every sales type: a period and a sales type above it
+ * would contradict the page under them.
+ */
+const WITHOUT_HEADER_FILTERS: ReadonlySet<string> = new Set(['/financial', '/v2/financial'])
+
+export function showsHeaderFilters(path: string): boolean {
+  return !WITHOUT_HEADER_FILTERS.has(path)
+}

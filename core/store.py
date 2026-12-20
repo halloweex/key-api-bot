@@ -1,7 +1,7 @@
 """The analytics store: the repository mixins and the writers' doors, and no DuckDB.
 
 Every read the dashboard serves and every write the sync makes goes through
-this object, and none of them reaches DuckDB. The reads are the nine
+this object, and none of them reaches DuckDB. The reads are the ten
 repository mixins (`core/repositories/`), each a router over Postgres (or
 ClickHouse for the cohorts) that refuses a failed engine with a 503 naming
 its tab (`core.read_fallback.refuse`). The writes are the chains' writers
@@ -36,7 +36,7 @@ from core.duckdb_constants import DEFAULT_TZ, DISPLAY_TIMEZONE
 from core.repositories import (
     UsersMixin, TrafficMixin, CustomersMixin, GoalsMixin,
     InventoryMixin, ExpensesMixin, RevenueMixin, ProductsIntelMixin,
-    MarginMixin,
+    MarginMixin, FinancialMixin,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 class AnalyticsStore(
     UsersMixin, TrafficMixin, CustomersMixin, GoalsMixin,
     InventoryMixin, ExpensesMixin, RevenueMixin, ProductsIntelMixin,
-    MarginMixin,
+    MarginMixin, FinancialMixin,
 ):
     """The repository mixins and the writers' doors, with no state of its own.
 
