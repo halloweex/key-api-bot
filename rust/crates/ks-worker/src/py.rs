@@ -918,7 +918,8 @@ impl PyDateTime {
 ///   strictly inside ±24 h, its minutes and seconds not range-checked
 ///   (`+00:60` is an hour);
 /// - `24:00`, with no minute, second or fraction, is midnight of the next
-///   day;
+///   day, of a day that exists: CPython 3.14.11 refuses `2024-01-00T24:00`,
+///   which 3.14.10 read as 1 January;
 /// - every field is then checked: years 1..9999, the month's own days.
 pub fn fromisoformat(text: &str) -> Option<PyDateTime> {
     // `_sanitize_isoformat_str` counts characters, not bytes.
@@ -945,7 +946,7 @@ pub fn fromisoformat(text: &str) -> Option<PyDateTime> {
     }
     if time.hour == 24 && (1..=12).contains(&month) {
         let days = days_in_month(year, month);
-        if day <= days {
+        if (1..=days).contains(&day) {
             if time.minute != 0 || time.second != 0 || time.microsecond != 0 {
                 return None;
             }
@@ -1271,6 +1272,8 @@ mod tests {
             parsed("2024-01-05T24:00"),
             Some((2024, 1, 6, 0, 0, 0, 0, None))
         );
+        // Day 00 has no next day: CPython 3.14.11 refuses it, 3.14.10 did not.
+        assert_eq!(parsed("2024-01-00T24:00"), None);
         assert_eq!(parsed("2024-01-05T10:00:00+24:00"), None);
         assert_eq!(
             parsed("2024-01-05T10:00:00+00:60"),

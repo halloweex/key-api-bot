@@ -102,9 +102,9 @@
     "check": "\nWITH \nlatest AS (\n    SELECT DISTINCT ON (v.order_id) v.order_id, v.traffic_type, v.platform, v.utm_source, v.utm_medium, v.utm_campaign, v.row_hash\n    FROM app.order_channel_verdicts v\n    ORDER BY v.order_id, v.known_from DESC, v.id DESC\n),\ndiffering AS (\nSELECT COALESCE(u.order_id, l.order_id) AS order_id,\n       l.order_id IS NULL AS is_first,\n       u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign\nFROM silver.order_utm u\nFULL JOIN latest l ON l.order_id = u.order_id\nWHERE l.order_id IS NULL\n   OR (u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign) IS DISTINCT FROM (l.traffic_type, l.platform, l.utm_source, l.utm_medium, l.utm_campaign)\n),\nmishashed AS (\n    SELECT l.order_id FROM latest l WHERE l.row_hash <> ('x' || substr(md5(COALESCE(l.traffic_type, '\\N') || chr(31) || COALESCE(l.platform, '\\N') || chr(31) || COALESCE(l.utm_source, '\\N') || chr(31) || COALESCE(l.utm_medium, '\\N') || chr(31) || COALESCE(l.utm_campaign, '\\N')), 1, 15))::bit(60)::bigint\n)\nSELECT (SELECT count(*) FROM differing) AS differing,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM differing\n                                         ORDER BY order_id LIMIT 5) s) AS differing_ids,\n       (SELECT count(*) FROM mishashed) AS mishashed,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM mishashed\n                                         ORDER BY order_id LIMIT 5) s) AS mishashed_ids\n",
     "watermark_ok": "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n",
     "state_row": "capture.app.order_channel_verdicts",
-    "rule_version": "r2",
+    "rule_version": "r3",
     "kind": "change",
-    "earlier_rules": "pre-r2",
+    "earlier_rules": "pre-r3",
     "self_check_mark": "self_check: ",
     "verdict_columns": [
      "traffic_type",
@@ -200,9 +200,9 @@
     "check": "\nWITH \nlatest AS (\n    SELECT DISTINCT ON (v.order_id) v.order_id, v.traffic_type, v.platform, v.utm_source, v.utm_medium, v.utm_campaign, v.row_hash\n    FROM app.order_channel_verdicts_rust v\n    ORDER BY v.order_id, v.known_from DESC, v.id DESC\n),\ndiffering AS (\nSELECT COALESCE(u.order_id, l.order_id) AS order_id,\n       l.order_id IS NULL AS is_first,\n       u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign\nFROM silver.order_utm_rust u\nFULL JOIN latest l ON l.order_id = u.order_id\nWHERE l.order_id IS NULL\n   OR (u.traffic_type, u.platform, u.utm_source, u.utm_medium, u.utm_campaign) IS DISTINCT FROM (l.traffic_type, l.platform, l.utm_source, l.utm_medium, l.utm_campaign)\n),\nmishashed AS (\n    SELECT l.order_id FROM latest l WHERE l.row_hash <> ('x' || substr(md5(COALESCE(l.traffic_type, '\\N') || chr(31) || COALESCE(l.platform, '\\N') || chr(31) || COALESCE(l.utm_source, '\\N') || chr(31) || COALESCE(l.utm_medium, '\\N') || chr(31) || COALESCE(l.utm_campaign, '\\N')), 1, 15))::bit(60)::bigint\n)\nSELECT (SELECT count(*) FROM differing) AS differing,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM differing\n                                         ORDER BY order_id LIMIT 5) s) AS differing_ids,\n       (SELECT count(*) FROM mishashed) AS mishashed,\n       (SELECT array_agg(order_id) FROM (SELECT order_id FROM mishashed\n                                         ORDER BY order_id LIMIT 5) s) AS mishashed_ids\n",
     "watermark_ok": "\nINSERT INTO meta.mirror_state\n       (table_name, last_attempted_at, last_ok_at,\n        failures_since_ok, last_error, last_rows)\nVALUES ($1, now(), now(), 0, NULL, $2)\nON CONFLICT (table_name) DO UPDATE SET\n    last_attempted_at = now(),\n    last_ok_at        = now(),\n    failures_since_ok = 0,\n    last_error        = NULL,\n    last_rows         = EXCLUDED.last_rows\n",
     "state_row": "rust_shadow.capture.app.order_channel_verdicts",
-    "rule_version": "r2",
+    "rule_version": "r3",
     "kind": "change",
-    "earlier_rules": "pre-r2",
+    "earlier_rules": "pre-r3",
     "self_check_mark": "self_check: ",
     "verdict_columns": [
      "traffic_type",
