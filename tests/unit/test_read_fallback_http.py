@@ -317,6 +317,9 @@ TABS: Dict[str, Union[str, FrozenSet[str]]] = {
     # The Meta ad spend and the cost of a new customer (revision 0043): its
     # stored spend is read before anything is said about a token.
     "ad spend": "/api/marketing/",
+    # The «Финансы» page (admins only): every one of its ten reads goes
+    # through `_financial_run`, so a failure is the 503 naming `financial`.
+    "financial": "/api/financial/",
     "cohorts": COHORT_ROUTES,
     "filters": FILTER_ROUTES,
 }

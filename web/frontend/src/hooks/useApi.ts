@@ -69,6 +69,7 @@ import type {
   MarginBrandCategoryItem,
   MarginAlertItem,
   StockMarginResponse,
+  FinancialOverviewResponse,
   SmsSegmentsResponse,
   SmsCampaignsResponse,
   TgBotActivityResponse,
@@ -175,6 +176,7 @@ export const queryKeys = {
   marginBrandCategory: (params: string) => ['marginBrandCategory', params] as const,
   marginAlerts: (params: string) => ['marginAlerts', params] as const,
   stockMargin: () => ['stockMargin'] as const,
+  financialOverview: (months: number) => ['financialOverview', months] as const,
   // Promotions calendar: the server's default window, cancelled ones included
   // (the page filters them), and one promotion's versions.
   promotions: () => ['promotions'] as const,
@@ -1141,6 +1143,23 @@ export function useStockMargin(enabled: boolean) {
     staleTime: CACHE_TTL.STANDARD,
     refetchInterval: 10 * 60 * 1000,
     enabled,
+  })
+}
+
+// ─── Financial overview (/financial, admins only) ──────────────────────────
+//
+// One request for the whole page: thirteen months of revenue, costs, the
+// journal's groups, the stock and the bank. The journal and the stock are
+// read nightly and the bank hourly, so a few minutes of cache costs nothing.
+
+export function useFinancialOverview(months = 13) {
+  return useQuery<FinancialOverviewResponse>({
+    queryKey: queryKeys.financialOverview(months),
+    queryFn: () => api.getFinancialOverview(months),
+    staleTime: CACHE_TTL.STANDARD,
+    // A refusal (503, `surface: "financial"`) is answered by the page; the
+    // error state retries on its own, so the query does not hammer it too.
+    retry: (count, error) => !(error instanceof ApiError && error.status === 503) && count < 2,
   })
 }
 

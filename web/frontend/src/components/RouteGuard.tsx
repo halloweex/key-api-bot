@@ -16,8 +16,8 @@ import type { Permissions } from '../types/api'
 //   <PermissionGuard>  — requires view access to one feature
 //
 // Every tab is a permission now, so `PermissionGuard` wraps all of them and
-// `AdminGuard` is left to the two admin pages, which are gated on the role and
-// deliberately not on a checkbox.
+// `AdminGuard` is left to the two admin pages and /financial (salaries), which
+// are gated on the role and deliberately not on a checkbox.
 //
 // **The redirect cannot be a constant.** It used to be `navigate('/')`, which
 // was safe only while everybody could open the dashboard. An account granted

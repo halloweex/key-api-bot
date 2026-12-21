@@ -19,6 +19,7 @@ const MarketingPage = lazyChunk(() => import('./components/MarketingPage'))
 const MarginPage = lazyChunk(() => import('./components/MarginPage'))
 const SmsCampaignsPage = lazyChunk(() => import('./components/SmsCampaignsPage'))
 const TgBotPage = lazyChunk(() => import('./components/TgBotPage'))
+const FinancialPage = lazyChunk(() => import('./components/FinancialPage'))
 
 // ─── App Component ───────────────────────────────────────────────────────────
 
@@ -122,6 +123,22 @@ function App() {
             <MarginPage />
           </Suspense>
         </PermissionGuard>
+      </AppShell>
+    )
+  }
+
+  // Finances: revenue down to what is left, salaries among the expenses. The
+  // admin role and nothing else — no tab can be ticked to hand it out, so it
+  // is not a permission (`TAB_FEATURES`) but `AdminGuard`, like the server's
+  // `require_admin`.
+  if (path === '/v2/financial' || path === '/financial') {
+    return (
+      <AppShell>
+        <AdminGuard>
+          <Suspense fallback={<Spinner />}>
+            <FinancialPage />
+          </Suspense>
+        </AdminGuard>
       </AppShell>
     )
   }

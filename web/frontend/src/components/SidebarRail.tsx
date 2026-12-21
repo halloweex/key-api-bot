@@ -233,6 +233,9 @@ export const SidebarRail = memo(function SidebarRail() {
         {canTgBot && (
           <CollapsedNavIcon href="/tg-bot" icon={Send} label={t('nav.tgBot')} />
         )}
+        {isAdmin && (
+          <CollapsedNavIcon href="/financial" icon={CircleDollarSign} label={t('nav.financial')} />
+        )}
       </div>
 
       {/* Expanded content */}
@@ -287,9 +290,13 @@ export const SidebarRail = memo(function SidebarRail() {
               {t('nav.tgBot')}
             </NavLink>
           )}
-          <NavLink href="/financial" icon={CircleDollarSign} disabled>
-            {t('nav.financial')}
-          </NavLink>
+          {/* The admin role, not a tab: salaries are on that page, and no
+              checkbox may hand them out (App's `AdminGuard`). */}
+          {isAdmin && (
+            <NavLink href="/financial" icon={CircleDollarSign}>
+              {t('nav.financial')}
+            </NavLink>
+          )}
         </nav>
 
         {/* Admin section */}

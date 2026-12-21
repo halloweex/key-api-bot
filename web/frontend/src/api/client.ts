@@ -82,6 +82,7 @@ import type {
   MarginBrandCategoryItem,
   MarginAlertItem,
   StockMarginResponse,
+  FinancialOverviewResponse,
   SmsSegmentsResponse,
   SmsCampaignsResponse,
   TgBotActivityResponse,
@@ -924,6 +925,10 @@ export const api = {
   // The margin of everything in stock — admins only (web/routes/api/stock_margin.py)
   getStockMargin: (options?: FetchOptions) =>
     fetchApi<StockMarginResponse>('/stock-margin', undefined, options),
+
+  // Revenue to remainder, month by month — admins only (web/routes/api/financial.py)
+  getFinancialOverview: (months: number, options?: FetchOptions) =>
+    fetchApi<FinancialOverviewResponse>('/financial/overview', `months=${months}`, options),
 
   // Telegram bot activity (admin)
   getTgBotActivity: (days: number, options?: FetchOptions) =>

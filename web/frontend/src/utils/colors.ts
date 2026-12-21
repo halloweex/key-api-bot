@@ -58,3 +58,25 @@ export const EXPENSE_COLORS = {
   expenses: COLORS.shopify,
   profit: COLORS.success,
 }
+
+// /financial draws in the brand's own colours (core/brand.py), as the mockup
+// the owner approved did. Two were darkened to hold 3:1 against white: lime
+// as text and line is unreadable, beige as a bar invisible (WCAG 1.4.11).
+export const FINANCE_COLORS = {
+  /** Bordeaux: the month selected. */
+  accent: '#821532',
+  /** Plum: revenue, money in, a remainder. */
+  inflow: '#922146',
+  /** Rose, a shade of the brand's pink: a remainder below zero. */
+  negative: '#c15f95',
+  /** The brand's pink: a deduction in the bridge. */
+  cost: '#ecafcd',
+  /** Lime, darkened: money out, the part in the journal. */
+  outflow: '#8b8c00',
+  /** Beige, darkened: money out that no journal entry names. */
+  unlinked: '#695a58',
+  /** A month with no remainder to draw. */
+  stub: '#94a3b8',
+  /** The column of the month being read. */
+  band: '#f1f5f9',
+} as const

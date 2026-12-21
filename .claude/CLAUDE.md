@@ -197,6 +197,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/jobs` | Scheduler jobs with live next_run and history. A run not made in this process — the job switched to Rust, or its lease held by another process — is `skipped` (`last_status` and the history entry), and only that entry carries a `result`: `reason` `executed_by_rust` or `lease_held`, with the holder's pid and `application_name`; see "Who executes a job" |
 | `/api/jobs/{job_id}/trigger` | Run a job now (POST, admin); a job switched to Rust is recorded `skipped` |
 | `/api/tg-bot/activity` | The customer Telegram bot's activity — daily/weekly active, new, registrations, WAU/MAU, activation, the entry funnel and the press table (which button people leave after) — for page `/tg-bot` (tab `tgbot`: admins and the marketing presets). `days` ∈ 30/90/180. Asked of ks-tg-bot's `GET /internal/activity` at `KS_TG_BOT_URL` (default `http://ks-tg-bot:8081`, the shared `key-api-bot_default` network) with bearer `KS_TG_BOT_TOKEN`; counts only, no customer data. Unset token → 503 "not configured". Last good answer kept 120 s per window and served `stale: true` while the bot is unreachable — `web/services/tg_bot_service.py` |
+| `/api/financial/overview` | The /financial page, admin role only: `months` (2–25, default 13) Kyiv calendar months, the current one partial, of revenue, cost of goods, expenses in fixed groups, the remainder for complete months only, stock and bank — see "The /financial page: where the money goes" |
 | `/api/promotions` | The promotions calendar (tab `marketing`, view): each promotion's current state whose days overlap `from`..`to` (default today − 90 .. today + 365, Kyiv), by first day then id; `include_cancelled=true` adds the cancelled. A Postgres failure is a 503 naming `promotions`. Every answer here carries `sms_campaign` only for a caller with `sms` view, null otherwise. POST (edit) saves a new one: 201 and the promotion; 400 for a first day past today + 365, 403 for an SMS link without `sms` view — see "Календарь акций" |
 | `/api/promotions/{id}/versions` | One promotion's versions, newest first, each with `recorded_at` and `recorded_by_me` — never the author's id (tab `marketing`, view). 404 for an unknown id |
 | `/api/promotions/{id}` | PUT (marketing edit): the body as a new version — none when nothing changed, a reorder of `scope_items` included; 404 unknown, 409 when cancelled, 403 when it changes the SMS link without `sms` view |
@@ -2583,6 +2584,45 @@ whole reason the group is read from the source now.
   row (`last_seen_at` behind). The positions cost a request per movement,
   newest first, at most 2 400 requests a night: the history since December
   2023 (about 5 000) lands over the first three nights
+
+### The /financial page: where the money goes
+
+The admin role only (`require_admin` at its include, as `/stock-margin`): it
+carries salary totals, so no checkbox may hand it out, and it has no feature
+key. `GET /api/financial/overview?months=13` answers that many Kyiv calendar
+months in one response, the current one partial; the page switches months
+without asking again. The owner approved its mockup, built on production
+figures, on 2026-12-21.
+
+What each figure is, and why it is not the obvious one:
+- **Revenue** is the dashboard's: Gold's roll-up rows, every sales type.
+- **Cost of goods** is /margin's own statement (`_SKU_COST`,
+  `line_window_where`), at today's purchase price, split in two: the
+  internal sales type's goods are an expense row of their own, «Внутренние
+  отгрузки», and the rest is «Себестоимость».
+- **Expenses are fixed groups in a fixed order**, so two months compare: the
+  journal's expense types are mapped by KeyCRM's `expense_type_id` in
+  `core/financial.py` (numbers only; the names come from
+  `bronze.expense_types`, and a type the map does not know is «Прочее»), plus
+  order delivery and write-offs. Taxes and the store's fit-out sit below the
+  remainder. Supplier purchases are never an expense, since the goods reach
+  cost of goods when they sell; they show under «Склад» only.
+- **Write-offs** are negative stock edits valued at the line's purchase
+  price, less every edit undone by its exact opposite within 24 hours (same
+  offer, any warehouse): staff correct mistakes and move stock with edits.
+- **The remainder is shown only for a complete month.** KeyCRM's journal is
+  not complete: entries arrive late or never, salaries above all. A month is
+  complete when it is over and its salaries (type 9) reach half the median of
+  their non-zero months among the six before it; otherwise the page says
+  which, and prints no remainder anywhere.
+- **The bank is a block of its own, never set beside revenue.** What reaches
+  the accounts connected to KeyCRM is not revenue (cash, cash on delivery,
+  other accounts), and outflow holds supplier payments that cost of goods
+  already stands for. Linked means an outflow that a journal entry, not
+  cancelled, points at.
+- **Privacy**: inside «Команда» a type's monthly sum made of one or two
+  entries is never sent, and one more is withheld beside a lone hidden one,
+  so the group total cannot give it away.
 
 ### Scheduled checks and when they run (Europe/Kyiv)
 

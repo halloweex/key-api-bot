@@ -78,6 +78,8 @@ export {
   useMarginBrandCategory,
   useMarginAlerts,
   useStockMargin,
+  // Financial overview
+  useFinancialOverview,
   // Promotions calendar
   usePromotions,
   usePromotionVersions,

@@ -1,17 +1,22 @@
 import { memo, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { TrendingUp, TrendingDown, Minus, ChevronDown } from 'lucide-react'
+import { TrendingUp, TrendingDown, Minus, ChevronDown, CircleAlert } from 'lucide-react'
 import { useAnimatedNumber } from '../hooks/useAnimatedNumber'
 import type { IconComponent } from './icons'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-export type StatCardVariant = 'blue' | 'green' | 'purple' | 'orange' | 'red' | 'cyan'
+export type StatCardVariant = 'blue' | 'green' | 'purple' | 'orange' | 'red' | 'cyan' | 'neutral'
 
 export interface StatCardProps {
   /** Card label displayed above the value */
   label: string
-  /** Numeric value to display */
-  value: number
+  /** Numeric value to display; `null` when it is not known (never read as
+   *  zero): the card says `missingText`, or a dash. */
+  value: number | null
+  /** What the card says in place of an unknown value («нет данных с 18.12»):
+   *  smaller, amber, after a warning sign. Without it an unknown value is a
+   *  dash in the value's own place. */
+  missingText?: string
   /** Function to format the value for display */
   formatter: (value: number) => string
   /** The value in fewer characters (`formatCurrencyShort`), shown only when
@@ -22,11 +27,17 @@ export interface StatCardProps {
   icon?: IconComponent
   /** Optional subtitle below the value */
   subtitle?: string
+  /** `warn` sets the subtitle in amber: a caveat about the figure above it
+   *  («неполные», «нет зарплат») rather than a detail. */
+  subtitleTone?: 'muted' | 'warn'
   /** Optional second line under the subtitle, for a figure that should not
    *  wrap into the first one mid-phrase */
   detail?: string
   /** Color variant for the value */
   variant?: StatCardVariant
+  /** Without an icon the card is centred; `start` sets it from the left, as
+   *  a row of figures read like a table does. */
+  align?: 'center' | 'start'
   /** Optional trend indicator (-1 = down, 0 = neutral, 1 = up) */
   trend?: -1 | 0 | 1
   /** Trend percentage value */
@@ -52,9 +63,11 @@ const variantStyles: Record<StatCardVariant, string> = {
   orange: 'text-orange-600',
   red: 'text-red-600',
   cyan: 'text-cyan-600',
+  neutral: 'text-slate-900',
 }
 
-// Card background gradients (pastel)
+// Card background gradients (pastel); `neutral` is a plain white card, for a
+// page that leaves colour to its charts.
 const cardBgStyles: Record<StatCardVariant, string> = {
   blue: 'bg-gradient-to-br from-blue-100 to-blue-50 border-blue-200',
   green: 'bg-gradient-to-br from-green-100 to-green-50 border-green-200',
@@ -62,6 +75,7 @@ const cardBgStyles: Record<StatCardVariant, string> = {
   orange: 'bg-gradient-to-br from-orange-100 to-orange-50 border-orange-200',
   red: 'bg-gradient-to-br from-red-100 to-red-50 border-red-200',
   cyan: 'bg-gradient-to-br from-cyan-100 to-cyan-50 border-cyan-200',
+  neutral: 'bg-white border-slate-200/60 shadow-[var(--shadow-card)]',
 }
 
 const trendStyles = {
@@ -85,9 +99,13 @@ const iconBgStyles: Record<StatCardVariant, string> = {
   orange: 'bg-orange-200/60',
   red: 'bg-red-200/60',
   cyan: 'bg-cyan-200/60',
+  neutral: 'bg-slate-100',
 }
 
 const VALUE_TEXT = 'text-lg sm:text-xl lg:text-2xl font-bold tracking-tight'
+
+/** No figure: an en dash, never a zero. */
+const DASH = '–'
 
 // Whether the full figure fits its row beside the trend. Measured on a hidden
 // copy of the final figure, never on the animated one (it grows from the last
@@ -123,12 +141,15 @@ function useFullFigureFits(
 export const StatCard = memo(function StatCard({
   label,
   value,
+  missingText,
   formatter,
   shortFormatter,
   icon: Icon,
   subtitle,
+  subtitleTone = 'muted',
   detail,
   variant = 'blue',
+  align = 'center',
   trend,
   trendValue,
   animationDuration = 500,
@@ -142,11 +163,14 @@ export const StatCard = memo(function StatCard({
   const rowRef = useRef<HTMLDivElement>(null)
   const fullRef = useRef<HTMLSpanElement>(null)
   const trendRef = useRef<HTMLSpanElement>(null)
-  const fullText = formatter(value)
-  const fits = useFullFigureFits(rowRef, fullRef, trendRef, `${fullText}|${showTrend}`, !!shortFormatter)
-  const shortened = !fits && !!shortFormatter
+  const known = value !== null
+  const fullText = known ? formatter(value) : (missingText ?? DASH)
+  const fits = useFullFigureFits(
+    rowRef, fullRef, trendRef, `${fullText}|${showTrend}`, !!shortFormatter && known)
+  const shortened = !fits && !!shortFormatter && known
   const animatedDisplay = useAnimatedNumber(
-    value, shortened ? shortFormatter : formatter, animationDuration)
+    value ?? 0, shortened ? shortFormatter : formatter, animationDuration)
+  const centred = !Icon && align === 'center'
 
   return (
     <div
@@ -166,8 +190,8 @@ export const StatCard = memo(function StatCard({
           </div>
         )}
         <article
-          aria-label={ariaLabel || `${label}: ${formatter(value)}`}
-          className={Icon ? "flex items-start gap-3" : "text-center"}
+          aria-label={ariaLabel || `${label}: ${fullText}`}
+          className={Icon ? "flex items-start gap-3" : centred ? "text-center" : ""}
         >
           {/* Icon */}
           {Icon && (
@@ -183,16 +207,30 @@ export const StatCard = memo(function StatCard({
             {/* Value with animation */}
             <div
               ref={rowRef}
-              className={`relative overflow-hidden flex items-baseline gap-2 ${Icon ? "" : "justify-center"} min-w-0`}
+              className={`relative overflow-hidden flex items-baseline gap-2 ${centred ? "justify-center" : ""} min-w-0`}
             >
-              <span
-                aria-live="polite"
-                title={shortened ? fullText : undefined}
-                className={`${VALUE_TEXT} truncate ${variantStyles[variant]}`}
-              >
-                {animatedDisplay}
-              </span>
-              {shortFormatter && (
+              {known ? (
+                <span
+                  aria-live="polite"
+                  title={shortened ? fullText : undefined}
+                  className={`${VALUE_TEXT} truncate ${variantStyles[variant]}`}
+                >
+                  {animatedDisplay}
+                </span>
+              ) : missingText ? (
+                <span
+                  aria-live="polite"
+                  className="flex items-center gap-1.5 py-1 text-[13px] font-semibold leading-snug text-amber-800"
+                >
+                  <CircleAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {missingText}
+                </span>
+              ) : (
+                <span aria-live="polite" className={`${VALUE_TEXT} ${variantStyles[variant]}`}>
+                  {DASH}
+                </span>
+              )}
+              {shortFormatter && known && (
                 <span
                   ref={fullRef}
                   aria-hidden="true"
@@ -217,7 +255,9 @@ export const StatCard = memo(function StatCard({
 
             {/* Subtitle */}
             {subtitle && (
-              <p className="text-xs text-slate-500 mt-1">{subtitle}</p>
+              <p className={`text-xs mt-1 ${subtitleTone === 'warn' ? 'font-semibold text-amber-800' : 'text-slate-500'}`}>
+                {subtitle}
+              </p>
             )}
             {detail && (
               <p className={`text-xs text-slate-500 ${subtitle ? '' : 'mt-1'}`}>{detail}</p>
