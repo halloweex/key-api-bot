@@ -9,8 +9,11 @@ minutes, each with its own switch:
    since the last `add_to_cart`, from Ukraine and the visitors GA4 could not
    place: abroad is mostly bots, which reached 6 813 views with no add in an
    evening. Calibrated on 2026-10-10..12-09, minute by minute: in those 61
-   days the most product views between two adds was 305, so `CART_VIEWS` is
-   350 with at least `CART_MINUTES` (45) since the last add. A zero over one
+   days the most product views between two adds was 305, so `CART_VIEWS` was
+   350 with at least `CART_MINUTES` (45) since the last add. On 2026-12-21 the
+   agency's GTM left the shop's pages (it stays in the custom pixel), so a
+   product view sends about 2 `view_item` instead of 3: that gap is now about
+   203 views and `CART_VIEWS` is 230. A zero over one
    30-minute window is no evidence: in the daytime it happened in 2-8 % of
    windows, because the adds come from 3-4 people a half hour, in bursts.
    Daytime detection takes 80-125 minutes, faster when traffic is heavier.
@@ -151,7 +154,7 @@ async def _send(text: str) -> int:
 
 # ─── Switches and thresholds ────────────────────────────────────────────────
 
-CART_VIEWS = 350
+CART_VIEWS = 230
 CART_MINUTES = 45
 PROBE_FAILURES = 2
 SCRIPT_FAILURES = 2
