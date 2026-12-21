@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.417
+
+- fix(checkout): cart check alerts at 230 product views since the page GTM left (owner approved)
+
+
 ## 3.0.416
 
 - feat(financial): the «Финансы» page, where the money goes
