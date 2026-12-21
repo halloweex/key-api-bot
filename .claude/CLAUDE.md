@@ -694,7 +694,7 @@ Five jobs of the web scheduler, every ten minutes on the clock
 
 | Job | Watches | An incident when |
 |---|---|---|
-| `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 350 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`) |
+| `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 230 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`); 350 until the page GTM left on 2026-12-21 |
 | `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, **off**) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
 | `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-24 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
 | `checkout_script_watch` (`KS_CHECKOUT_WATCH_SCRIPT`, on) | the shop's cart page as this server gets it: the `<script>` tags that load Chekly's script | not exactly one, 2 readings in a row (`KS_CHECKOUT_SCRIPT_FAILURES`) |
