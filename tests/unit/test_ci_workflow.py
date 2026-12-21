@@ -263,6 +263,27 @@ class TestTheStoreTestsActuallyRun:
         assert f"CREATE ROLE {role.group(1)} NOLOGIN NOINHERIT" in start
         assert f"GRANT ks_app TO {role.group(1)}" in start
 
+    def test_a_project_reader_is_made_by_its_own_script(self):
+        """Our own projects' login (deploy/ks_project_reader.sql) is made in
+        CI by the script, not by a statement written here, so the role the
+        integration test reads as is the one the host gets. Named from the
+        test module's own constant; and the refusal of a name that is not a
+        reader's has to fail the step if it ever passes."""
+        start = self._step("Start a throwaway PostgreSQL")["run"]
+        suite_env = self._step("Run the suite").get("env") or {}
+        module = REPO / "tests" / "integration" / "test_project_reader_role_pg.py"
+        reader = re.search(r'^READER = "(\w+)"$', module.read_text(), re.M)
+        assert reader, "the reader's test no longer names its role"
+        name = reader.group(1)
+        made = start.index(f"-v reader={name} -v password=ci-only")
+        assert start.index("< deploy/ks_project_reader.sql", made) > made
+        assert suite_env.get("KS_PG_READER_DSN", "").startswith(
+            f"postgresql://{name}:ci-only@127.0.0.1:")
+        refused = start.index("-v reader=ks_app")
+        assert "exit 1" in start[refused:]
+        names = [s.get("name") for s in STEPS]
+        assert names.index("Start a throwaway PostgreSQL") < names.index("Apply the migrations")
+
     def test_a_postgres_skip_fails_the_job(self):
         """Otherwise this whole arrangement can stop working — a renamed
         container, a migration that did not apply — and the only sign would

@@ -134,6 +134,21 @@ jobs:
             -c "ALTER ROLE ks_readonly WITH PASSWORD 'ci-only'" \
             -c "CREATE ROLE ks_ci_noinherit NOLOGIN NOINHERIT" \
             -c "GRANT ks_app TO ks_ci_noinherit" >/dev/null
+          # A project's reader, made by deploy/ks_project_reader.sql itself as
+          # it is made on the host, and before the migrations, so the tables
+          # they add are part of what tests/integration/
+          # test_project_reader_role_pg.py reads as it. Then the one refusal
+          # that guards every other role: a name outside ks_<project>_read
+          # changes nothing.
+          docker exec -i ci-pg psql -U postgres -d ks -v ON_ERROR_STOP=1 \
+            -v reader=ks_ci_read -v password=ci-only -f - \
+            < deploy/ks_project_reader.sql >/dev/null
+          if docker exec -i ci-pg psql -U postgres -d ks -v ON_ERROR_STOP=1 \
+              -v reader=ks_app -v password=ci-only -f - \
+              < deploy/ks_project_reader.sql >/dev/null 2>&1; then
+            echo "::error::deploy/ks_project_reader.sql accepted the reader ks_app"
+            exit 1
+          fi
 
       # `alembic upgrade head`, so the suite meets the schema at
       # `core.pg.REQUIRED_REVISION` — the same thing `ks-migrate` does before
@@ -163,6 +178,7 @@ jobs:
         env:
           KS_PG_DSN: postgresql://ks_app:ci-only@127.0.0.1:5432/ks
           KS_PG_READONLY_DSN: postgresql://ks_readonly:ci-only@127.0.0.1:5432/ks
+          KS_PG_READER_DSN: postgresql://ks_ci_read:ci-only@127.0.0.1:5432/ks
         run: set -o pipefail && pytest -q -rs | tee pytest.out
 
       # A store test that skipped is a check that silently stopped running,
