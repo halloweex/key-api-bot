@@ -134,10 +134,30 @@ def test_a_worker_that_does_not_run_what_is_due_is_paged(web):
     assert _keys(web.raised) == ["warehouse_pg:worker_silent"]
     said = web.raised.await_args.args[0]
     assert f"due for {SILENT_TICKS} minutes" in said and "docker logs ks-rust-worker" in said
+    # A worker that hangs holds the job's lease, which Python's tick needs too:
+    # taking the job back does not free it, a restart does.
+    assert "docker restart ks-rust-worker" in said
     assert f"job_executor.py set {JOB} python" in said
 
     web.tick(_run(), owed=False)
     assert web.memory.due_ticks == 0 and web.raised.await_count == 1
+
+
+def test_the_workers_last_good_run_clears_no_page_about_the_one_that_is_due(web):
+    """A web that has just started remembers no run and says the last one again.
+    Kills: `worker_silent` announced as resolved by every deploy of web while
+    the worker is still down, and paged as a new incident a quarter of an hour
+    later."""
+    web.tick(_run(5), owed=True)
+    [first] = web.resolved.await_args_list
+    assert first.kwargs == {"still_firing": ["warehouse_pg:worker_silent"]}
+    bad = {**_verdict(False), "missing_cells": 2}
+    web.tick(_run(6, verdict=bad), owed=True)
+    assert web.resolved.await_args.kwargs == {
+        "still_firing": ["warehouse_pg:worker_silent", "warehouse_pg:validation_failed"]}
+
+    web.tick(_run(7))       # the run that was late: made, and good
+    assert web.resolved.await_args.kwargs == {"still_firing": []}
 
 
 def test_a_run_waiting_for_a_long_job_of_webs_own_is_not_silence(web):

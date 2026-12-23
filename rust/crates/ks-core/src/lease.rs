@@ -27,6 +27,11 @@
 //!   must also exclude, tried and never waited for. The derivation takes web's
 //!   heavy-job lock this way (`core/heavy_lock.py`): the run's own session
 //!   carries both, so a run costs the login one connection, not two.
+//! - **A bound on the server's side** ([`IDLE_S`]): the session says nothing
+//!   while the run works, so Postgres ends one that has been silent for longer
+//!   than any run takes, and both keys are free again. A process that dies
+//!   closes its socket; one that is frozen (stopped, or its host stalled) does
+//!   not, and web waits for its heavy-job lock without a limit.
 //!
 //! A lease is the cross-process answer to what `PG_LAYER_LOCK`, an asyncio
 //! lock, answers inside the Python process: two writers of one staging table
@@ -40,7 +45,7 @@ use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{Connection, Executor as _, PgPool};
 
-use crate::pg::{APPLICATION_NAME, PgError, within};
+use crate::pg::{APPLICATION_NAME, PgError, PgSettings, within};
 
 /// Who runs a job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +69,16 @@ impl std::fmt::Display for LeaseError {
 }
 
 impl std::error::Error for LeaseError {}
+
+impl LeaseError {
+    /// Whether the login holds all the connections it may (SQLSTATE 53300,
+    /// `too_many_connections`): for a run by hand, that the long-running
+    /// worker is in the middle of one of its own.
+    pub fn login_full(&self) -> bool {
+        let LeaseError::Pg(error) = self;
+        matches!(error, PgError::Sql(sqlx::Error::Database(e)) if e.code().as_deref() == Some("53300"))
+    }
+}
 
 impl From<PgError> for LeaseError {
     fn from(error: PgError) -> Self {
@@ -148,9 +163,19 @@ pub trait JobLease: Send + Sync {
 pub const TRY_LOCK_SQL: &str = "SELECT pg_try_advisory_lock($1::bigint)";
 pub const UNLOCK_SQL: &str = "SELECT pg_advisory_unlock($1::bigint)";
 
+/// How long a lease's session may stand idle before Postgres ends it, in
+/// seconds: longer than any run it is held for. The derivation takes seconds
+/// and so does the ClickHouse copy, whose statements are the more, some
+/// thirty: one that meets its own bound of 30 s ends its run, so only a copy
+/// whose every statement came just short of it could reach this. A run that
+/// did would go on without its lease, and [`Lease::release`] would say so.
+pub const IDLE_S: f64 = 600.0;
+pub const IDLE_ENV: &str = "KS_LEASE_IDLE_S";
+
 /// Leases as Postgres advisory locks, each on a connection of its own —
 /// never a pooled one, which would carry the lock to whoever borrowed it
-/// next — named `ks-rust-worker`.
+/// next — named `ks-rust-worker` and ended by Postgres once it has stood
+/// idle for `lease_idle`.
 #[derive(Clone, Debug)]
 pub struct PgAdvisoryLease {
     options: PgConnectOptions,
@@ -158,10 +183,14 @@ pub struct PgAdvisoryLease {
 }
 
 impl PgAdvisoryLease {
-    pub fn new(options: PgConnectOptions, timeout: Duration) -> Self {
+    pub fn new(settings: &PgSettings) -> Self {
         PgAdvisoryLease {
-            options: options.application_name(APPLICATION_NAME),
-            timeout,
+            options: settings
+                .options
+                .clone()
+                .application_name(APPLICATION_NAME)
+                .options([("idle_session_timeout", settings.lease_idle.as_millis())]),
+            timeout: settings.timeout,
         }
     }
 }
@@ -278,6 +307,24 @@ mod tests {
         assert_eq!(lease_name("ch_sync", true), "ch_sync:shadow");
         assert_eq!(switch_key("ch_sync"), "executor:ch_sync");
         assert_eq!(APPLICATION_NAME, "ks-rust-worker");
+    }
+
+    #[test]
+    fn postgres_ends_a_session_that_has_stood_idle() {
+        let settings = PgSettings {
+            options: PgConnectOptions::new_without_pgpass(),
+            pool_min: 0,
+            pool_max: 1,
+            timeout: Duration::from_secs(30),
+            lease_idle: Duration::from_secs_f64(IDLE_S),
+        };
+        let lease = PgAdvisoryLease::new(&settings);
+        assert_eq!(
+            lease.options.get_options(),
+            Some("-c idle_session_timeout=600000")
+        );
+        // The lease's session alone: a pooled one may stand idle all night.
+        assert_eq!(settings.options.get_options(), None);
     }
 }
 

@@ -17,6 +17,9 @@ production's revisions and the ones that command makes. Then:
 * web holding that lock while it waits for this worker to write a К2 batch is
   answered, with a derivation due the whole time, and the worker's login never
   passes its four connections;
+* a worker that hangs in the middle of a run does not hold web up for good,
+  nor a boot of web's for more than half a minute, and a run asked for by hand
+  that could not be made says so;
 * the doors that stay Python's, the pages web raises from the worker's journal
   and the night's look at the worker's verdicts.
 
@@ -29,19 +32,21 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from types import SimpleNamespace
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, patch
 
 import asyncpg
 import pytest
 import pytest_asyncio
 
-from core import heavy_lock, job_lease, rust_derive_live
+from core import alerting, heavy_lock, job_lease, rust_derive_live
 from core.pg_utm_parse import ADVISORY_LOCK_KEY, VERDICT_COLUMNS, verdict_hash_sql
 from core.utm_classify import RULE_VERSION
 from tests import migration_replay
@@ -54,6 +59,10 @@ pytestmark = [needs_worker, needs_store]
 
 ROOT = Path(__file__).resolve().parents[2]
 JOB = rust_derive_live.JOB
+# The exit code of a forced run that was not made (`ks-worker`'s NOT_MADE).
+NOT_MADE = 3
+# As they are before `stores` stands in for them.
+RAISE_ALERT, RESOLVE_GROUP = alerting.raise_alert, alerting.resolve_group
 LIVE_TABLES = ("silver.orders", "gold.daily_revenue", "silver.order_utm",
                "app.order_channel_verdicts", "meta.derivation_runs")
 STATE_ROWS = ("silver.orders", "gold.daily_revenue", "silver.order_utm",
@@ -85,7 +94,44 @@ async def _rust(*flags: str, target: str = "live", expect: int = 0,
     assert done.stdout.strip(), done.stderr[-4000:]
     answer = json.loads(done.stdout)
     assert done.returncode == expect, (answer, done.stderr[-4000:])
+    said = "the forced run was not made" in done.stderr
+    assert said is (expect == NOT_MADE), done.stderr[-4000:]
     return answer
+
+
+_WAITS_FOR_GOLD = ("SELECT count(*) FROM pg_locks WHERE NOT granted "
+                   "AND relation = 'gold.daily_revenue'::regclass")
+GoOn = Callable[[], Awaitable[Tuple[Dict[str, Any], str]]]
+
+
+@asynccontextmanager
+async def _stopped_in_gold(**env: str) -> AsyncIterator[GoOn]:
+    """A forced live run whose process is stopped (SIGSTOP) in the middle: its
+    Silver is committed, its Gold is not. A lock on Gold brings it there and is
+    gone once it stands, so nothing of Postgres' waits and a test may take its
+    time, up to the minute the login's open transactions are given. Yields what
+    lets the run go on and returns its answer and what it said."""
+    async with _session("k3-holds-gold") as other, other.transaction():
+        await other.execute("LOCK TABLE gold.daily_revenue IN SHARE MODE")
+        run = subprocess.Popen([WORKER_BIN or "", "derive", "--target", "live", "--force"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env=_worker_env(**env))
+        while not await other.fetchval(_WAITS_FOR_GOLD):
+            await asyncio.sleep(0.02)
+            assert run.poll() is None, run.communicate()
+        os.kill(run.pid, signal.SIGSTOP)
+
+    async def go_on() -> Tuple[Dict[str, Any], str]:
+        os.kill(run.pid, signal.SIGCONT)
+        answer, said = await asyncio.to_thread(run.communicate, None, 60)
+        return json.loads(answer), said
+
+    try:
+        yield go_on
+    finally:
+        if run.returncode is None:
+            run.kill()
+            run.communicate()
 
 
 async def _python(pool, trigger: str) -> Dict[str, Any]:
@@ -402,8 +448,8 @@ async def test_nothing_live_moves_unless_the_row_says_exactly_rust(stores, value
         held = await _privileges(conn)
     assert all(set(held[table]) <= {"SELECT"} for table in LIVE_TABLES), held
     before = await _fingerprint(pool)
-    assert await _rust("--force") == {
-        "skipped": True, "reason": "executed_by_python", "executor": "python"}
+    refused = {"skipped": True, "reason": "executed_by_python", "executor": "python"}
+    assert await _rust("--force", expect=NOT_MADE) == await _rust() == refused
     assert await _fingerprint(pool) == before
 
 
@@ -441,6 +487,29 @@ async def test_the_switch_and_its_grants_are_one_transaction(stores, monkeypatch
         }
 
 
+@pytest.mark.asyncio
+async def test_the_command_run_again_grants_again_and_leaves_the_rows_time(stores, capsys):
+    """How a later change of the grants reaches a job already the worker's.
+    The row's time is when the job changed hands: web's watch and the night
+    count the worker's runs and verdicts from it, and a later one would hide
+    all that came before. Kills: a time moved by a command that moved nothing."""
+    pool, key = stores, job_lease.switch_key(JOB)
+    await _switch("rust")
+    async with pool.acquire() as conn:
+        stood = await conn.fetchval(
+            "UPDATE meta.chain_watermarks SET updated_at = now() - interval '3 days' "
+            "WHERE key = $1 RETURNING updated_at", key)
+        since = "SELECT updated_at FROM meta.chain_watermarks WHERE key = $1"
+        await conn.execute(f"REVOKE INSERT ON silver.orders FROM {WORKER}")
+        capsys.readouterr()
+        await _switch("rust")
+        assert await conn.fetchval(since, key) == stood
+        assert (await _privileges(conn))["silver.orders"] == ["SELECT", "INSERT", "DELETE"]
+        assert "'rust' already" in capsys.readouterr().out
+        await _switch("python")
+        assert await conn.fetchval(since, key) > stood
+
+
 # ─── one process at a time ───────────────────────────────────────────────────
 
 async def _runs(pool) -> int:
@@ -462,13 +531,15 @@ async def test_a_run_stands_aside_for_webs_heavy_lock_and_for_the_lease(stores):
     async with web:
         assert web.held_in_postgres
         started = time.monotonic()
-        assert await _rust("--force") == {
+        assert await _rust("--force", expect=NOT_MADE) == {
             "skipped": True, "reason": "heavy_lock_held", "trigger": "manual"}
         assert time.monotonic() - started < 5
         async with _session() as other:    # the job's lease was given back
             assert await other.fetchval(job_lease.TRY_LOCK_SQL, job_lease.lease_key(JOB))
-            held = await _rust("--force")
+            held = await _rust("--force", expect=NOT_MADE)
         assert (held["reason"], held["lease"]) == ("lease_held", JOB), held
+        # Nobody asked for the minute's own run: its skip is no failure.
+        assert (await _rust())["reason"] == "heavy_lock_held"
     assert await _fingerprint(pool) == before
     assert (await _rust())["trigger"] == "signal"
 
@@ -499,6 +570,139 @@ async def test_web_waits_for_a_run_in_flight_and_reads_what_it_left(stores):
         await asyncio.wait_for(waiting, 20)
         web.release()
     assert (await run)["order_utm"]["parsed"] > 1000
+
+
+@pytest.mark.asyncio
+async def test_a_mark_raised_in_the_middle_of_a_run_stays_owed(stores):
+    """A run answers for the marks it saw before it read bronze. Kills: rows
+    that landed inside a run taken for derived, and left out of Silver until
+    the hourly heartbeat."""
+    from core import pg_derivation
+
+    pool, signal_row = stores, "SELECT requested, built FROM meta.derivation_signal"
+    await _switch("rust")
+    await _seed(pool)
+    await _owed(pool)
+    async with _stopped_in_gold() as go_on:
+        async with pool.acquire() as door, door.transaction():
+            await pg_derivation.mark(door)
+        ran, _ = await go_on()
+    assert ran["validation_passed"] is True and ran["requested_seen"] == 7, ran
+    assert tuple(await pool.fetchrow(signal_row)) == (8, 7)
+    assert (await _rust())["trigger"] == "signal"
+    assert tuple(await pool.fetchrow(signal_row)) == (8, 8)
+
+
+@pytest.mark.asyncio
+async def test_a_schema_the_worker_does_not_know_is_not_written(stores):
+    """A deploy migrates before it replaces the worker. Kills: a worker that
+    derives by the statements of the revision before."""
+    pool = stores
+    await _switch("rust")
+    await _seed(pool)
+    await _owed(pool)
+    before = await _fingerprint(pool)
+    known = await pool.fetchval("SELECT version_num FROM meta.alembic_version")
+    await pool.execute("UPDATE meta.alembic_version SET version_num = '0099_not_yet'")
+    try:
+        refused = await _rust("--force", expect=NOT_MADE)
+        assert refused == await _rust() and refused["skipped"] is True
+    finally:
+        await pool.execute("UPDATE meta.alembic_version SET version_num = $1", known)
+    assert refused["reason"].startswith("signal unreadable: the database is at 0099_not_yet")
+    assert await _fingerprint(pool) == before
+    assert (await _rust())["trigger"] == "signal"
+
+
+@pytest.mark.asyncio
+async def test_webs_boot_waits_for_a_run_and_not_for_one_that_hangs(stores, monkeypatch):
+    """Web's start writes orders before its scheduler runs. Beside a run they
+    are rows its validation misses in Silver, a page about nothing: the boot
+    waits for the lock, and for no longer than it may."""
+    from core import pg_derivation, sync_service
+    from core import scheduler as scheduler_module
+
+    pool, landed = stores, "SELECT count(*) FROM bronze.orders WHERE id = 99999999"
+    await _switch("rust")
+    await _seed(pool)
+    await _owed(pool)
+
+    async def an_order_lands() -> Dict[str, Any]:
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO bronze.orders (id, source_id, status_id, grand_total, ordered_at,"
+                " created_at, updated_at) VALUES (99999999, 4, 1, 100, now(), now(), now())")
+            await pg_derivation.mark(conn)
+        return {}
+
+    monkeypatch.setattr(scheduler_module, "_scheduler", scheduler_module.BackgroundScheduler())
+    monkeypatch.setattr(sync_service, "get_store", AsyncMock(return_value=SimpleNamespace(
+        orders_held=AsyncMock(return_value=1),
+        refresh_sku_inventory_status=AsyncMock(return_value=0))))
+    monkeypatch.setattr(sync_service, "get_sync_service", AsyncMock(
+        return_value=SimpleNamespace(incremental_sync=an_order_lands)))
+    monkeypatch.setattr(sync_service, "init_meilisearch", AsyncMock(return_value=False))
+    async with _stopped_in_gold() as go_on:
+        with monkeypatch.context() as hurried:
+            hurried.setattr(sync_service, "BOOT_LOCK_WAIT_S", 1.0)
+            await asyncio.wait_for(sync_service.init_and_sync(), 15)
+        assert await pool.fetchval(landed) == 0
+        boot = asyncio.create_task(sync_service.init_and_sync())
+        await asyncio.sleep(1)
+        assert not boot.done() and await pool.fetchval(landed) == 0
+        ran, _ = await go_on()
+        await asyncio.wait_for(boot, 20)
+    assert ran["validation_passed"] is True, ran
+    assert await pool.fetchval(landed) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_hangs_gives_webs_lock_back(stores):
+    """A process that is stopped is not one that died: its sockets stay open,
+    and the server would keep its locks for as long as it hangs, web's order
+    sync waiting without a limit. Postgres ends the lease's session instead,
+    once it has been silent for longer than a run takes (ten minutes; four
+    seconds here). Both keys are free then, and the run, if it ever goes on,
+    says that it lost them."""
+    pool = stores
+    await _switch("rust")
+    await _seed(pool)
+    await _owed(pool)
+    async with _stopped_in_gold(KS_LEASE_IDLE_S="4") as go_on:
+        web = heavy_lock.HeavyJobLock()
+        await asyncio.wait_for(web.acquire(), 20)
+        web.release()
+        lease = await _claimed(job_lease.JobLeases(DSN or ""))
+        assert isinstance(lease, job_lease.Lease), lease
+        ran, said = await go_on()
+    assert ran["status"] == "success" and "its lease was lost during the run" in said, (ran, said)
+
+
+@pytest.mark.asyncio
+async def test_a_run_by_hand_in_the_middle_of_the_loops_is_refused_and_says_so(stores):
+    """The loop's pool of two and its run's lease leave the login one session,
+    and a run by hand needs two. Kills: a refusal that reads as a failure of
+    the derivation, or as a run."""
+    pool = stores
+
+    async def the_login_is_free() -> None:      # a session is counted until it has ended
+        while await pool.fetchval(_SESSIONS, WORKER):
+            await asyncio.sleep(0.05)
+
+    await _switch("rust")
+    await _seed(pool)
+    await _owed(pool)
+    await the_login_is_free()
+    loop = [await asyncpg.connect(_worker_env()["KS_PG_DSN"]) for _ in range(3)]
+    try:
+        refused = await _rust("--force", expect=NOT_MADE)
+    finally:
+        for session in loop:
+            await session.close()
+    assert refused["reason"] == "login_full" and "too many connections" in refused["error"]
+    assert await _runs(pool) == 0
+    await the_login_is_free()
+    assert (await _rust("--force"))["trigger"] == "manual"
 
 
 async def _claimed(leases: job_lease.JobLeases) -> job_lease.Claim:
@@ -608,6 +812,55 @@ async def test_a_batch_handed_over_under_the_heavy_lock_is_written_while_a_run_i
 
 
 @pytest.mark.asyncio
+async def test_the_floor_counts_a_run_whose_journal_row_was_lost(stores):
+    """The floor is counted from the journal, and a run that could not write
+    its row is in this process's memory alone (`_pg_derive_started` in Python,
+    DN-05a). Over the loop's first two ticks, a minute apart: the first is a
+    run the journal refuses, and a mark is owed at the second. Kills: a rebuild
+    a minute for as long as the journal refuses its row."""
+    from core import pg_derivation
+
+    pool = stores
+    owed = "SELECT requested, built FROM meta.derivation_signal"
+    # What a tick leaves to be seen even when it decides to do nothing: its
+    # lease is a session, and this process opens none meanwhile.
+    opened = "SELECT sessions FROM pg_stat_database WHERE datname = current_database()"
+    refuse = "ALTER TABLE meta.derivation_runs {} CONSTRAINT k3_refuses"
+    await _switch("rust")
+    await _seed(pool)
+    await _owed(pool)
+    worker, said = None, ""
+    async with _session() as conn:
+        await conn.execute(refuse.format("ADD") + " CHECK (layer IS NULL) NOT VALID")
+        try:
+            worker = subprocess.Popen(
+                [WORKER_BIN or "", "run"], stderr=subprocess.PIPE, text=True,
+                env=_worker_env(KS_PG_SILVER_INTERVAL_S="600", KS_PG_POOL_MAX="2"))
+            async with asyncio.timeout(100):
+                while tuple(await conn.fetchrow(owed)) != (7, 7):
+                    await asyncio.sleep(0.2)
+            await asyncio.sleep(3)      # the run's own end: the parse, the capture
+            await conn.execute(refuse.format("DROP"))
+            assert await conn.fetchval("SELECT count(*) FROM meta.derivation_runs") == 0
+            async with conn.transaction():
+                await pg_derivation.mark(conn)
+            before = await conn.fetchval(opened)
+            async with asyncio.timeout(90):
+                while await conn.fetchval(opened) == before:
+                    await asyncio.sleep(0.2)
+            await asyncio.sleep(5)
+            assert worker.poll() is None
+            assert tuple(await conn.fetchrow(owed)) == (8, 7), "derived again within the floor"
+            assert await conn.fetchval("SELECT count(*) FROM meta.derivation_runs") == 0
+        finally:
+            await conn.execute(refuse.format("DROP").replace("CONSTRAINT", "CONSTRAINT IF EXISTS"))
+            if worker is not None:
+                worker.terminate()
+                _, said = worker.communicate(timeout=30)
+    assert "k3_refuses" in said, said[-3000:]
+
+
+@pytest.mark.asyncio
 async def test_the_integrity_twins_looking_inside_a_run_find_what_they_find_after_it(stores):
     """In web a run and the twins keep each other out (`PG_LAYER_LOCK`), and
     the worker's run is out of that lock's reach. Here they look between its
@@ -616,8 +869,12 @@ async def test_the_integrity_twins_looking_inside_a_run_find_what_they_find_afte
     from core import pg_warehouse_dq as twins
 
     async def found() -> set:
-        issues = twins.check_pg_warehouse(await twins.read_facts(pool=pool))
-        return {i.check_name for i in issues}
+        facts = await twins.read_facts(pool=pool)
+        # A look cut short finds nothing, and would agree with one that found
+        # nothing because there was nothing.
+        for looked in (facts.silver_arc, facts.silver_row_values, facts.derivation_signal):
+            assert not isinstance(looked, twins.Unwatched), looked
+        return {i.check_name for i in twins.check_pg_warehouse(facts)}
 
     pool = stores
     await _switch("rust")
@@ -625,19 +882,16 @@ async def test_the_integrity_twins_looking_inside_a_run_find_what_they_find_afte
     await _owed(pool)
     await _rust()
     await _moved(pool, rows)
-    stamp = "SELECT last_ok_at FROM meta.mirror_state WHERE table_name = 'silver.orders'"
+    # Autovacuum may have counted these while a test had them empty, and by
+    # "no rows" the twins' recompute is planned as a loop over every pair: past
+    # 110 s on the 3 000 orders here, against 20 ms, and their limit is 15.
+    await pool.execute("ANALYZE bronze.orders, silver.orders")
     stale = {"pg_silver_missing_rows", "pg_silver_row_values"}
-    async with _session() as other:
-        assert stale <= await found(), "nothing to be mistaken about"
-        rebuilt = await other.fetchval(stamp)
-        async with other.transaction():
-            await other.execute("LOCK TABLE gold.daily_revenue IN EXCLUSIVE MODE")
-            run = asyncio.create_task(_rust())
-            while await pool.fetchval(stamp) == rebuilt:
-                await asyncio.sleep(0.02)
-                assert not run.done()
-            inside, journalled = await found(), await _runs(pool)
-    assert (await run)["status"] == "success" and journalled == 1
+    assert stale <= await found(), "nothing to be mistaken about"
+    async with _stopped_in_gold() as go_on:
+        inside, journalled = await found(), await _runs(pool)
+        ran, _ = await go_on()
+    assert ran["status"] == "success" and journalled == 1
     assert not inside & {*stale, "pg_signal_missed"}
     assert inside == await found()
 
@@ -754,7 +1008,8 @@ async def test_a_comment_restored_in_web_is_parsed_by_whoever_comes_first(stores
                 assert await pg_orders_write.restore_manager_comments(
                     {i: "UTM: utm_source: fbads; utm_medium: cpc; utm_campaign: x"
                      for i in restored}) == restored
-                assert (await _rust("--force"))["reason"] == "heavy_lock_held"
+                refused = await _rust("--force", expect=NOT_MADE)
+                assert refused["reason"] == "heavy_lock_held"
             steps = [pg_utm_parse.reparse_router(), _rust()]
             for step in (steps if parse_first == "python" else reversed(steps)):
                 await step
@@ -810,6 +1065,64 @@ async def test_web_raises_the_pages_the_workers_run_owes(stores):
 
 
 @pytest.mark.asyncio
+async def test_a_deploy_of_webs_resolves_no_page_about_a_worker_still_down(
+        stores, monkeypatch, tmp_path):
+    """Through the real gate, kept on disk as web keeps it, and the real
+    ledger. A new web remembers neither the run it said last nor how long one
+    has been due. Kills: "resolved" said of a worker that is still down, and a
+    new incident a quarter of an hour after every deploy."""
+    from core.scheduler import BackgroundScheduler
+    from tests.helpers.alerts_journal_pg import settle
+
+    pool, said, silent = stores, [], "warehouse_pg:worker_silent"
+
+    async def send(text: str, *_a: Any, **_k: Any) -> int:
+        said.append(text)
+        return 1
+
+    async def web_starts_and_ticks(times: int) -> None:
+        monkeypatch.setattr(alerting, "_gate",
+                            alerting.AlertGate(state_path=tmp_path / "gate.json"))
+        web, memory = BackgroundScheduler(), rust_derive_live.Watch()
+        for _ in range(times):
+            await rust_derive_live.watch(web, memory)
+        await settle()
+
+    monkeypatch.setattr(alerting, "raise_alert", RAISE_ALERT)
+    monkeypatch.setattr(alerting, "resolve_group", RESOLVE_GROUP)
+    monkeypatch.setenv("KS_PG_SILVER_INTERVAL_S", "600")
+    await _switch("rust")
+    await _seed(pool)
+    await _owed(pool)
+    assert (await _rust("--force"))["validation_passed"] is True
+    async with pool.acquire() as conn:      # an hour later, and the worker is gone
+        hour = "- interval '1 hour'"
+        await conn.execute(f"UPDATE meta.chain_watermarks SET updated_at = updated_at {hour} "
+                           "WHERE key = $1", job_lease.switch_key(JOB))
+        await conn.execute(f"UPDATE meta.derivation_runs SET started_at = started_at {hour},"
+                           f" ended_at = ended_at {hour}")
+        await conn.execute("UPDATE meta.derivation_signal SET requested = requested + 1,"
+                           f" built_at = built_at {hour}")
+    mine = "condition_key LIKE 'warehouse_pg:%'"
+    try:
+        with patch("bot.main.send_admin_message", new=send):
+            await web_starts_and_ticks(rust_derive_live.SILENT_TICKS)
+            [page] = said
+            assert "the Rust worker has not run it" in page
+            await web_starts_and_ticks(rust_derive_live.SILENT_TICKS)
+            assert said == [page]
+            await _rust()                   # the worker is back
+            await web_starts_and_ticks(1)
+        assert len(said) == 2 and "Resolved" in said[1] and silent in said[1], said
+        assert [r["event_type"] for r in await pool.fetch(
+            "SELECT event_type FROM app.alert_events WHERE condition_key = $1 "
+            "AND event_type IN ('fired', 'resolved') ORDER BY id", silent)] == ["fired", "resolved"]
+    finally:
+        for table in ("app.alert_events", "app.alert_series"):
+            await pool.execute(f"DELETE FROM {table} WHERE {mine}")
+
+
+@pytest.mark.asyncio
 async def test_the_night_decides_the_workers_verdicts_again(stores, monkeypatch):
     """Both sides of the shadow's comparison are the worker's now, so it says
     nothing: the night compares what the worker stored with Python's parser,
@@ -850,6 +1163,8 @@ async def test_the_night_decides_the_workers_verdicts_again(stores, monkeypatch)
                                         " FROM silver.order_utm) RETURNING order_id")
             await conn.execute("UPDATE app.order_channel_verdicts SET rule_version = 'r0' "
                                "WHERE id = (SELECT max(id) FROM app.order_channel_verdicts)")
+        assert (await night.run_nightly())["findings"] == [night.LIVE_DIFFERS] * 2
+        await _switch("rust")       # the command run again, for its grants
         assert (await night.run_nightly())["findings"] == [night.LIVE_DIFFERS] * 2
     [verdicts, labels] = journal.await_args.kwargs["issues"]
     assert (verdicts.table_name, verdicts.count, verdicts.sample_ids) == (
@@ -897,7 +1212,8 @@ async def test_back_to_python_the_next_tick_is_pythons_and_nothing_is_moved(stor
         assert (await _rust())["trigger"] == "signal"
 
         await _switch("python")
-        assert (await _rust("--force"))["reason"] == "executed_by_python"
+        refused = await _rust("--force", expect=NOT_MADE)
+        assert refused["reason"] == "executed_by_python"
         async with pool.acquire() as conn:
             await conn.execute("UPDATE meta.derivation_signal SET requested = requested + 1 "
                                "WHERE layer = 'warehouse'")

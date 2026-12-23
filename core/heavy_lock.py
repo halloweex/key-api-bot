@@ -25,7 +25,9 @@ Inside web nothing changes. The in-process lock admits one holder at a time,
 so the advisory lock is free whenever web asks for it, unless the Rust worker
 runs a job this lock covers: the derivation, once `executor:pg_warehouse_derive`
 says rust (К3 step 4). Web's next holder then waits for that run, a few
-seconds; the worker never waits for web's (the contract below says why).
+seconds; the worker never waits for web's (the contract below says why). The
+scheduler waits as long as it takes, an admin's request and the boot's sync
+(`core.sync_service.BOOT_LOCK_WAIT_S`) for a bounded time.
 
 Closing the connection is what releases the advisory lock. That keeps
 `release()` synchronous, as `asyncio.Lock.release` is, so every
@@ -64,6 +66,10 @@ THE CONTRACT FOR THE OTHER SIDE
 - Hold it for the whole of any job that web's `_heavy_job_lock` would cover,
   and release it (`pg_advisory_unlock`, or the end of the session) right
   after.
+- Ask Postgres to end that session once it has stood idle for longer than any
+  run (`idle_session_timeout`; the worker's, ten minutes, `ks_core::lease`):
+  web waits without a limit, and a process that is frozen rather than dead
+  would hold every heavy job of web's, the orders' sync among them, for good.
 - Name the session in `application_name`.
 - The key is outside K0's job-lease prefix (`0x6b734a4c…`, `core/job_lease.py`)
   and is no other lock's.

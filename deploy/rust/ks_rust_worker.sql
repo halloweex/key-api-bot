@@ -49,7 +49,10 @@
 --   open for a minute. Four connections: the pool holds two
 --   (`KS_PG_POOL_MAX` in docker-compose.yml) and the lease one more; the К2
 --   live loop takes the pool's and opens none of its own
---   (tests/unit/test_rust_worker_connections.py adds them up).
+--   (tests/unit/test_rust_worker_connections.py adds them up). That a lease
+--   ends after ten silent minutes is not here: the worker asks for it on the
+--   lease's session alone, a pooled one is idle by right
+--   (rust/crates/ks-core/src/lease.rs, `IDLE_S`).
 
 \set ON_ERROR_STOP on
 

@@ -2166,14 +2166,16 @@ class BackgroundScheduler:
         logger.info("Postgres derivation complete: %s", result)
         return result
 
-    async def _pg_derivation_verdict(self, validation: Mapping[str, Any]) -> None:
+    async def _pg_derivation_verdict(self, validation: Mapping[str, Any],
+                                     standing: Sequence[str] = ()) -> None:
         """The pages a completed derivation's validation document owes, and
-        every other of the group resolved. One text whoever derived: a run
-        made here hands its own document, and `core/rust_derive_live.py` the
-        journal's, once the Rust worker runs the job."""
+        every other of the group resolved but those `standing`, which this run
+        says nothing about. One text whoever derived: a run made here hands
+        its own document, and `core/rust_derive_live.py` the journal's, once
+        the Rust worker runs the job."""
         import html
 
-        still: List[str] = []
+        still: List[str] = list(standing)
         if not validation["passed"]:
             still.append("warehouse_pg:validation_failed")
             failed = [k for k in ("row_count_match", "checksum_match", "cells_match",

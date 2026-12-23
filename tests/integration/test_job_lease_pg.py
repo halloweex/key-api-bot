@@ -601,6 +601,30 @@ class TestTheCli:
         finally:
             await _clear_switch("ch_sync")
 
+    @pytest.mark.asyncio
+    async def test_setting_what_the_row_says_leaves_it_and_its_time_alone(self, capsys):
+        """The time is when the job changed hands: `show` prints it as "since",
+        and the derivation's watch and night count from it. Mutation: write the
+        row whatever it said."""
+        cli, key = _cli(), job_lease.switch_key("ch_sync")
+        row = "SELECT value, updated_at FROM meta.chain_watermarks WHERE key = $1"
+        try:
+            async with _session() as conn:
+                assert await cli.run(["set", "ch_sync", "rust"]) == 0
+                since = await conn.fetchval(
+                    "UPDATE meta.chain_watermarks SET updated_at = now() - interval '3 days' "
+                    "WHERE key = $1 RETURNING updated_at", key)
+                capsys.readouterr()
+                assert await cli.run(["set", "ch_sync", "rust"]) == 0
+                assert tuple(await conn.fetchrow(row, key)) == ("rust", since)
+                assert "'rust' already" in capsys.readouterr().out
+
+                assert await cli.run(["set", "ch_sync", "python"]) == 0
+                value, moved = await conn.fetchrow(row, key)
+                assert value == "python" and moved > since
+        finally:
+            await _clear_switch("ch_sync")
+
     @pytest.mark.parametrize("argv", [["set", "ch-sync", "rust"], ["set", "ch_sync", "Rust"]])
     @pytest.mark.asyncio
     async def test_it_refuses_a_job_nobody_runs_and_an_executor_nobody_is(self, argv):

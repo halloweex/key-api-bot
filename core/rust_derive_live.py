@@ -31,9 +31,9 @@ the way back: a grant is not a switch, and a run in flight finishes first.
 
 A change that has the live run write another table, or a revision that makes
 one of these anew, comes to a job already switched: run the same command again
-after the deploy, for it grants every time, or grant in the revision. Without
-it the run fails with "permission denied" and `warehouse_pg:derive_failed`
-says so.
+after the deploy, for it grants every time and leaves the row as it stood, or
+grant in the revision. Without it the run fails with "permission denied" and
+`warehouse_pg:derive_failed` says so.
 
 THE PAGES STAY WEB'S
 
@@ -50,12 +50,19 @@ journalled and raises them, under the same keys and through the same gate
 - `warehouse_pg:worker_silent`: a run is due and the worker has not made it
   for `SILENT_TICKS` minutes. Python's own job had no such state, since the
   process that is late was the process that pages. The derived tables' age
-  says the same only after ninety minutes.
+  says the same only after ninety minutes. It stands until a run is made: the
+  worker's last good one, said again by a web that has just started, clears
+  nothing while the next is due.
+
+A run that failed and could not write its journal row either is paged later,
+as `worker_silent`: the journal is all this reads.
 
 A FORCED REFRESH
 
 `POST /api/warehouse/refresh` and `/rebuild-silver` answer 409 while the job is
 the worker's, naming `FORCE`: the same run, past its floor, made by the worker.
+Where it could not run (the worker's own run or a job of web's is in the way)
+it exits 3 and says to ask again.
 """
 from __future__ import annotations
 
@@ -65,7 +72,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Optional, Tuple
+from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from core import job_lease
 
@@ -186,16 +193,17 @@ async def _watch(scheduler: Any, memory: Watch) -> None:
         return
     await scheduler._pg_signal_read()
 
-    # Only a run of the worker's own: Python's last one, before the switch,
-    # said its verdict itself.
-    if (run is not None and run["id"] != memory.judged
-            and switched is not None and run["started_at"] >= switched):
-        memory.judged = run["id"]
-        await _say(scheduler, run)
-
     due, _why = derivation.due(
         requested=requested, built=built, built_at=built_at, last_attempt=attempt,
         now=datetime.now(timezone.utc), floor=floor, first_tick=False)
+    # Only a run of the worker's own: Python's last one, before the switch,
+    # said its verdict itself. A web that has just started says the last one
+    # again, and that one, however good, is not the run that is late.
+    if (run is not None and run["id"] != memory.judged
+            and switched is not None and run["started_at"] >= switched):
+        memory.judged = run["id"]
+        await _say(scheduler, run,
+                   standing=["warehouse_pg:worker_silent"] if due else [])
     if not due:
         memory.due_ticks = 0
     elif scheduler._heavy_job_lock.held_for() < LONG_HOLD_S:
@@ -204,15 +212,16 @@ async def _watch(scheduler: Any, memory: Watch) -> None:
         await scheduler._pg_derivation_alert(
             f"Postgres derivation: due for {memory.due_ticks} minutes, and the Rust worker "
             "has not run it\n"
-            "→ docker logs ks-rust-worker says why; job_executor.py set "
-            f"{JOB} python takes it back",
+            "→ docker logs ks-rust-worker says why, docker restart ks-rust-worker frees a "
+            f"stuck run; job_executor.py set {JOB} python takes the job back",
             key="warehouse_pg:worker_silent")
 
 
-async def _say(scheduler: Any, run: Mapping[str, Any]) -> None:
-    """The pages one journalled run owes, as Python's run raises its own."""
+async def _say(scheduler: Any, run: Mapping[str, Any], standing: Sequence[str]) -> None:
+    """The pages one journalled run owes, as Python's run raises its own;
+    `standing` are the group's conditions this run does not clear."""
     if run["error"] is None:
-        await scheduler._pg_derivation_verdict(json.loads(run["validation"]))
+        await scheduler._pg_derivation_verdict(json.loads(run["validation"]), standing)
         return
     stage, _, said = str(run["error"]).partition(": ")
     said = " ".join(said.split())

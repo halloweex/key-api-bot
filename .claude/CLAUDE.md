@@ -2754,7 +2754,9 @@ to a Rust worker on its own, and no job runs in two processes at once.
   - The command also grants the worker's login its writes on those tables, in
     the switch's transaction: no revision, no step on the host, and until then
     the worker may not write one. It refuses while `KS_JOB_LEASES` or
-    `KS_HEAVY_LOCK_IN_POSTGRES` is off.
+    `KS_HEAVY_LOCK_IN_POSTGRES` is off. Run again it grants again and leaves
+    the row's `updated_at` alone, which is when the job changed hands: web's
+    watch and the night count the worker's runs and verdicts from it.
   - The worker asks every minute, under the job's lease. Once a run is due it
     takes web's heavy-job lock (`core/heavy_lock.py`) on the lease's session,
     **tried and never waited for**: web holds it while it waits for this same
@@ -2762,13 +2764,24 @@ to a Rust worker on its own, and no job runs in two processes at once.
     the next minute, or a worker started in the same second as web's order
     sync would be refused every time. A run costs the login one session
     beside the pool's two.
+  - Web waits for that lock without a limit, so a worker that hangs holds up
+    the order sync, not the site: Postgres ends the lease's session once it
+    has been silent for ten minutes (`ks_core::lease::IDLE_S`), which frees
+    both keys. `docker restart ks-rust-worker` frees them at once; `… set
+    pg_warehouse_derive python` does not, Python's tick needs the same lease.
+    Web's boot sync, which writes orders before the scheduler runs, waits half
+    a minute (`sync_service.BOOT_LOCK_WAIT_S`): nothing is served until it
+    returns. Then the start goes on without it and the scheduler syncs.
   - The `warehouse_pg:*` pages stay web's: its own tick, which skips the job,
     reads the worker's journal rows and raises them under the same keys, and
     `warehouse_pg:worker_silent` when a run has been due for 15 minutes and
-    the worker has not made it.
+    the worker has not made it. That one stands until a run is made: a new
+    web, which says the last good run again, does not resolve it.
   - `POST /api/warehouse/refresh` and `/rebuild-silver` answer 409 and name
     the forced run: `docker exec ks-rust-worker ks-worker derive --target live
-    --force`. `/api/jobs/pg_warehouse_derive/trigger` is recorded `skipped`.
+    --force`. That one exits 3 and says to ask again when it was not made: the
+    lease or the lock held, or no session left beside the worker's own run.
+    `/api/jobs/pg_warehouse_derive/trigger` is recorded `skipped`.
     The retail-status door raises the signal and the worker's next run
     rebuilds. `/api/traffic/refresh`, `/backfill-utm` and `/reclassify` stay
     Python's: the parse's advisory key keeps every parse apart, and a full

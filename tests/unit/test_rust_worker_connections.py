@@ -125,12 +125,18 @@ def test_the_pool_and_one_lease_fit_the_login():
     assert _pool_max() + 1 < _limit()
 
 
-def test_a_run_by_hand_takes_one_pooled_connection_and_its_lease():
+def test_a_run_by_hand_fits_beside_an_idle_worker_and_is_refused_beside_a_run():
     """`docker exec ks-rust-worker ks-worker derive --target live --force`, web's
-    lever, beside the running worker's pool."""
+    lever: a pooled connection and a lease of its own, beside the running
+    worker's pool. In the middle of a run of the worker's, whose lease is a
+    third session, that is one session more than the login has, so the run by
+    hand is refused; it must then say so and ask to be asked again
+    (tests/integration/test_rust_k3_live.py holds it to that)."""
     by_hand = _body(MAIN, "async fn derive_once(")
     assert re.search(r"pool_min: 0,\s+pool_max: 1,\s+\.\.settings", by_hand)
-    assert _pool_max() + 1 + 1 <= _limit()
+    pool, its_lease, hand = _pool_max(), 1, 1 + 1
+    assert pool + hand <= _limit() < pool + its_lease + hand
+    assert "error.login_full()" in _body(MAIN, "async fn leased(")
 
 
 def _tz(service: str) -> str:

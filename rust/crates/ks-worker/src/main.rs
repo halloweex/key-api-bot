@@ -16,7 +16,9 @@
 //! К3), on one pooled connection and its lease's. Its answer on stdout in
 //! Python's keys: a skip record, exit 0, or the run's result, exit 1 when the
 //! derivation, the seed, the parse or the capture failed. `--force` derives
-//! whatever is owed, past the floor.
+//! whatever is owed, past the floor. Somebody asked for that run, so one that
+//! was not made is exit 3, neither done nor failed, and a line on stderr says
+//! what was in the way: another run, a job of web's, or the job Python's.
 //!
 //! - `--target shadow`, under the lease `derive:shadow`: the decision against
 //!   the live signal and the shadow's own journal, Silver and Gold rebuilt
@@ -216,10 +218,7 @@ async fn run_once(
         return skip;
     }
     let name = lease_name(JOB_ID, target == Target::Shadow);
-    let lease = match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
-        .try_acquire(&name)
-        .await
-    {
+    let lease = match PgAdvisoryLease::new(settings).try_acquire(&name).await {
         Ok(Some(lease)) => lease,
         Ok(None) => {
             return json!({
@@ -250,10 +249,7 @@ async fn run_once(
 /// A derivation's lease (К0), or the record a run that did not get it
 /// answers: held elsewhere, a skip; not to be had, the run's error.
 async fn leased(settings: &PgSettings, name: &str) -> Result<Lease, Value> {
-    match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
-        .try_acquire(name)
-        .await
-    {
+    match PgAdvisoryLease::new(settings).try_acquire(name).await {
         Ok(Some(lease)) => Ok(lease),
         Ok(None) => Err(json!({
             "skipped": true,
@@ -262,7 +258,12 @@ async fn leased(settings: &PgSettings, name: &str) -> Result<Lease, Value> {
             "lease_key": lease_key(name).to_string(),
         })),
         Err(error) => {
-            Err(json!({ "status": "error", "stage": "lease", "error": error.to_string() }))
+            let mut answer =
+                json!({ "status": "error", "stage": "lease", "error": error.to_string() });
+            if error.login_full() {
+                answer["reason"] = json!(LOGIN_FULL);
+            }
+            Err(answer)
         }
     }
 }
@@ -383,6 +384,29 @@ fn derive_failed(answer: &Value) -> bool {
     ]
     .iter()
     .any(|pointer| answer.pointer(pointer).and_then(Value::as_str) == Some("error"))
+}
+
+/// Why a lease's session was refused when the login holds every connection it
+/// may: the long-running worker's pool and its own run's lease are three of the
+/// four, and a run by hand needs two.
+const LOGIN_FULL: &str = "login_full";
+
+/// The exit code of a forced run that was not made: neither done nor failed.
+const NOT_MADE: u8 = 3;
+
+/// For the person who forced a run that was not made: what was in the way.
+/// None of a run that was, whose answer gives no `reason`.
+fn not_made(answer: &Value) -> Option<String> {
+    let reason = answer.get("reason")?.as_str()?;
+    let why = match reason {
+        "executed_by_python" => "the job is Python's: ask web, POST /api/warehouse/refresh",
+        "lease_held" | LOGIN_FULL => "another run is in progress: ask again in a few seconds",
+        derive::HEAVY_LOCK_HELD => {
+            "a job of web's is in progress: ask again in a few seconds, or once it is done"
+        }
+        _ => "ask again; if the answer is the same, its reason is the thing to mend",
+    };
+    Some(format!("the forced run was not made, {reason}: {why}"))
 }
 
 /// Whether a live derivation's answer is one of the everyday ones: a run, or
@@ -552,7 +576,10 @@ async fn derive_once(args: &[String]) -> ExitCode {
     };
     pool.close().await;
     println!("{result}");
-    if derive_failed(&result) {
+    if force && let Some(why) = not_made(&result) {
+        eprintln!("{why}");
+        ExitCode::from(NOT_MADE)
+    } else if derive_failed(&result) {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -905,5 +932,36 @@ mod tests {
             assert!(!lists(jobs, derive::NAME), "{jobs:?}");
         }
         assert!(lists("nobody,ch_sync", JOB_ID));
+    }
+
+    #[test]
+    fn a_forced_run_that_was_not_made_says_what_was_in_the_way() {
+        let skipped = |reason: &str| json!({ "skipped": true, "reason": reason });
+        for (answer, says) in [
+            (skipped("executed_by_python"), "POST /api/warehouse/refresh"),
+            (skipped("lease_held"), "ask again"),
+            (skipped(derive::HEAVY_LOCK_HELD), "ask again"),
+            (
+                skipped("signal unreadable: the database is at x"),
+                "ask again",
+            ),
+            (
+                json!({ "status": "error", "stage": "lease", "reason": LOGIN_FULL }),
+                "ask again",
+            ),
+        ] {
+            let line = not_made(&answer).unwrap_or_default();
+            assert!(line.contains(says), "{answer}: {line:?}");
+            assert!(
+                line.contains(answer["reason"].as_str().unwrap()),
+                "{line:?}"
+            );
+        }
+        for made in [
+            json!({ "status": "success", "trigger": "manual" }),
+            json!({ "status": "error", "stage": "gold.daily_revenue", "error": "x" }),
+        ] {
+            assert_eq!(not_made(&made), None);
+        }
     }
 }
