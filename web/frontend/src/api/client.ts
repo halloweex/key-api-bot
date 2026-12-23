@@ -42,6 +42,7 @@ import type {
   StockAction,
   RestockAlert,
   RestockResponse,
+  WarehouseStocksResponse,
   AssortmentMatrixResponse,
   PurchaseStop,
   PurchaseStopIn,
@@ -700,6 +701,10 @@ export const api = {
   // (web/routes/api/inventory.py, core/restock.py). Profit for admins only.
   getRestock: (options?: FetchOptions) =>
     fetchApi<RestockResponse>('/stocks/restock', undefined, options),
+
+  // The warehouse and the offline store apart (core/warehouse_stocks.py).
+  getWarehouseStocks: (options?: FetchOptions) =>
+    fetchApi<WarehouseStocksResponse>('/stocks/warehouses', undefined, options),
 
   // The assortment matrix — the profit core and the products that bring new
   // customers, by the rule the owner approved (web/routes/api/assortment.py).

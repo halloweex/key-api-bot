@@ -54,6 +54,7 @@ export {
   useSkuRotation,
   useRestockAlerts,
   useRestock,
+  useWarehouseStocks,
   useAssortmentMatrix,
   useStopPurchase,
   useRestorePurchase,

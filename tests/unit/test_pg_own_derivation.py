@@ -222,10 +222,10 @@ class TestHealthDeclaresTheDerivedTables:
 
     def test_they_are_declared(self):
         """With the UTM parse's table beside the derived ones, unconditionally
-        since S14-15."""
+        since S14-15, and the stock by warehouse (revision 0050)."""
         data = self._mirrors()
         assert set(data) == {"bronze.orders", "silver.orders", "gold.daily_revenue",
-                             "silver.order_utm"}
+                             "silver.order_utm", "bronze.offer_warehouse_stocks"}
         assert data["silver.orders"]["max_age_s"] == pg_derivation.DERIVED_MAX_AGE_S
         assert "max_age_s" not in data["bronze.orders"]
 

@@ -25,14 +25,16 @@ def _module():
 
 
 class TestTheRevision:
-    def test_it_follows_0048_and_is_the_head_the_code_requires(self):
-        """Kills: 0049 hung off anything but 0048, or the pin left behind."""
+    def test_it_follows_0048_and_is_in_the_lineage_the_code_requires(self):
+        """Kills: 0049 hung off anything but 0048, or left out of the lineage.
+        It was the head until 0050, the stock by warehouse
+        (`tests/unit/test_warehouse_stocks.py`)."""
         from core import pg
 
         rev = _module()
         assert rev.revision == REV_ID and rev.down_revision == BEFORE
-        assert pg.REQUIRED_REVISION == REV_ID
-        assert [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)][-2:] == [BEFORE, REV_ID]
+        lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
+        assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
     def test_its_shadows_are_the_ones_the_worker_writes(self):
         """The contract's names, each its live table's with `_rust`. Kills: a

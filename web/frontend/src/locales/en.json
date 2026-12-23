@@ -2193,5 +2193,17 @@
   "tgBot.colPresses": "Presses",
   "tgBot.colPeople": "People",
   "tgBot.colVisitEnded": "Visit ended",
-  "tgBot.colLeftAfter": "Left after"
+  "tgBot.colLeftAfter": "Left after",
+  "warehouses.title": "Where the stock is",
+  "warehouses.where.all": "All",
+  "warehouses.where.warehouse": "Warehouse",
+  "warehouses.where.store": "Store",
+  "warehouses.units": "Available, pcs",
+  "warehouses.goods": "Goods in stock",
+  "warehouses.onlineOut": "Out online, in the store",
+  "warehouses.toStore": "Bring to the store",
+  "warehouses.soldOnline": "Online, {{days}} days",
+  "warehouses.move": "Bring",
+  "warehouses.none": "No such goods.",
+  "warehouses.stale": "Stock as of {{at}}, nothing newer yet."
 }

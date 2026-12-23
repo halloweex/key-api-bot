@@ -750,6 +750,33 @@ export interface RestockAlert {
   alertLevel: 'OUT_OF_STOCK' | 'CRITICAL' | 'LOW'
 }
 
+// ─── Stock by warehouse (GET /api/stocks/warehouses, core/warehouse_stocks.py) ─
+
+export type WarehouseKey = 'all' | 'warehouse' | 'store'
+
+export interface WarehouseGood {
+  id: number
+  name: string | null
+  brand: string | null
+  /** Available (quantity less reserve) in each place. */
+  warehouse: number
+  store: number
+  /** Units over `rules.salesDays`: online in `onlineOut`, the store's in `toStore`. */
+  sold: number
+  /** How many to bring to the store; `toStore` only. */
+  move?: number
+}
+
+export interface WarehouseStocksResponse {
+  /** When KeyCRM was read; null before the first sync has written it. */
+  asOf: string | null
+  stale: boolean
+  rules: { salesDays: number; storeLowDays: number; storeTargetDays: number }
+  totals: Record<WarehouseKey, { units: number; goods: number }>
+  onlineOut: WarehouseGood[]
+  toStore: WarehouseGood[]
+}
+
 // ─── «Дозаказ» (GET /api/stocks/restock, core/restock.py) ───────────────────
 
 export type RestockStatus = 'out' | 'urgent' | 'soon' | 'long_out' | 'ok'

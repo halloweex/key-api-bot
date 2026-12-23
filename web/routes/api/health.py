@@ -44,7 +44,7 @@ async def _mirror_freshness() -> "dict | None":
         if _mirror_cache["data"] is not None and now < _mirror_cache["expires_at"]:
             return _mirror_cache["data"]
         try:
-            from core import pg_derivation, pg_utm_parse
+            from core import pg_derivation, pg_utm_parse, warehouse_stocks
             from core.mirror_reconciliation import WATCHED_MIRRORS, fetch_mirror_freshness
             from core.pg import get_pool
 
@@ -57,11 +57,19 @@ async def _mirror_freshness() -> "dict | None":
             # step 14's S14-15, which removed KS_PG_DERIVE and KS_UTM_PARSE
             # (`own` and `postgres` since step 13).
             tables = (WATCHED_MIRRORS + pg_derivation.DERIVED_TABLES
-                      + (pg_utm_parse.UTM_TABLE,))
+                      + (pg_utm_parse.UTM_TABLE, warehouse_stocks.STOCKS_TABLE))
             data = await fetch_mirror_freshness(await get_pool(), tables=tables)
             for table in pg_derivation.DERIVED_TABLES:
                 data[table]["max_age_s"] = pg_derivation.DERIVED_MAX_AGE_S
             data[pg_utm_parse.UTM_TABLE]["max_age_s"] = pg_utm_parse.MAX_AGE_S
+            # The stock by warehouse, written hourly. Not published before its
+            # first write or first failure: the hour after revision 0050 is
+            # deployed is not a failure.
+            by_warehouse = data[warehouse_stocks.STOCKS_TABLE]
+            if by_warehouse.get("failures_since_ok") is None:
+                del data[warehouse_stocks.STOCKS_TABLE]
+            else:
+                by_warehouse["max_age_s"] = warehouse_stocks.MAX_AGE_S
         except Exception as e:
             # A host with no Postgres configured raises here on every call, and
             # that is not an error worth a warning every minute.

@@ -5,6 +5,7 @@ import { ChartSection } from './ChartSection'
 import { ChartGrid } from './ChartGrid'
 import { RestockSection } from './RestockSection'
 import { SectionNav } from './SectionNav'
+import { WarehouseStockSection } from './WarehouseStockSection'
 import {
   LazyStockSummaryChart,
   LazyDeadStockChart,
@@ -46,9 +47,12 @@ export const InventoryPage = memo(function InventoryPage() {
       <SectionNav items={sections} active={inventoryPath(tab)} ariaLabel={t('inventory.sectionsLabel')} />
 
       {tab === 'restock' && (
-        <section aria-label={t('restock.title')}>
-          <RestockSection />
-        </section>
+        <>
+          <WarehouseStockSection />
+          <section aria-label={t('restock.title')}>
+            <RestockSection />
+          </section>
+        </>
       )}
 
       {tab === 'overview' && (

@@ -9,7 +9,7 @@
     "key_digest": "sha1",
     "mac_digest": "sha1"
   },
-  "required_revision": "0049_k3_shadow",
+  "required_revision": "0050_warehouse_stocks",
   "public_api_paths": [
     "/api/health",
     "/api/webhooks/turbosms"
@@ -313,6 +313,7 @@
     {"kind": "api", "path": "/api/stocks/actions", "pattern": "^/api/stocks/actions$", "methods": ["GET"], "endpoint": "web.routes.api.inventory.get_stock_actions", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "inventory", "action": "view"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.inventory.get_stock_actions"}]},
     {"kind": "api", "path": "/api/stocks/alerts", "pattern": "^/api/stocks/alerts$", "methods": ["GET"], "endpoint": "web.routes.api.inventory.get_stock_alerts", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "inventory", "action": "view"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.inventory.get_stock_alerts"}]},
     {"kind": "api", "path": "/api/stocks/restock", "pattern": "^/api/stocks/restock$", "methods": ["GET"], "endpoint": "web.routes.api.inventory.get_restock", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "inventory", "action": "view"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.inventory.get_restock"}]},
+    {"kind": "api", "path": "/api/stocks/warehouses", "pattern": "^/api/stocks/warehouses$", "methods": ["GET"], "endpoint": "web.routes.api.inventory.get_warehouse_stocks", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "inventory", "action": "view"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.inventory.get_warehouse_stocks"}]},
     {"kind": "api", "path": "/api/assortment/matrix", "pattern": "^/api/assortment/matrix$", "methods": ["GET"], "endpoint": "web.routes.api.assortment.get_assortment_matrix", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "inventory", "action": "view"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.assortment.get_assortment_matrix"}]},
     {"kind": "api", "path": "/api/assortment/stops", "pattern": "^/api/assortment/stops$", "methods": ["GET"], "endpoint": "web.routes.api.assortment.get_purchase_stops", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "inventory", "action": "view"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.assortment.get_purchase_stops"}]},
     {"kind": "api", "path": "/api/assortment/stops", "pattern": "^/api/assortment/stops$", "methods": ["POST"], "endpoint": "web.routes.api.assortment.stop_purchase", "body": false, "dependencies": [{"gate": "api_gate"}, {"gate": "require_permission", "feature": "inventory", "action": "view"}, {"gate": "require_permission", "feature": "inventory", "action": "edit"}], "rate_limits": [{"limit": "30 per 1 minute", "amount": 30, "expiry_s": 60, "scope": "web.routes.api.assortment.stop_purchase"}]},
