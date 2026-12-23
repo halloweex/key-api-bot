@@ -9,11 +9,11 @@
 //! app, and a statement of theirs that failed fails the same way here
 //! (`access::session`, `access::gate`).
 //!
-//! What only this service can run into — its own role's time limits, its own
-//! pool, a schema older than its build — is that 503 too, and never the 401
-//! the app answers for a user list it could not read. The page asks again
-//! after a 503 and not after a 401, and "Authentication required" is the
-//! wrong thing to tell somebody who is signed in.
+//! What only this service can run into — its own role's time limits and
+//! grants, its own pool, a schema older than its build — is that 503 too, and
+//! never the 401 the app answers for a user list it could not read. The page
+//! asks again after a 503 and not after a 401, and "Authentication required"
+//! is the wrong thing to tell somebody who is signed in.
 //!
 //! The reason is for the log, for `/readyz` and for `/stats`, which the bot's
 //! canary reads (`bot/canary.py`). No answer to a person names it.
@@ -37,16 +37,21 @@ pub enum Reason {
     /// A limit on time: the role's own `statement_timeout` or `lock_timeout`
     /// (`deploy/rust/ks_rust_api.sql`), or `KS_PG_TIMEOUT` here.
     Timeout,
+    /// This service's role may not read the table. A migration that drops
+    /// and recreates one leaves it so: the app reads as another role and
+    /// never notices. The same file, run again, gives the grant back.
+    Grants,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 6] = [
+    pub const ALL: [Reason; 7] = [
         Reason::Revision,
         Reason::Database,
         Reason::Pool,
         Reason::Session,
         Reason::Read,
         Reason::Timeout,
+        Reason::Grants,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -57,6 +62,7 @@ impl Reason {
             Reason::Session => "session",
             Reason::Read => "read",
             Reason::Timeout => "timeout",
+            Reason::Grants => "grants",
         }
     }
 }
@@ -76,14 +82,12 @@ impl ReadError {
         }
     }
 
-    /// The driver's error: the pool's wait and the role's own limits by their
-    /// names, anything else `otherwise`.
+    /// The driver's error: the pool's wait and what the service's role ran
+    /// into by their own names, anything else `otherwise`.
     pub fn of(error: &sqlx::Error, otherwise: Reason) -> Self {
         let reason = match error {
             sqlx::Error::PoolTimedOut => Reason::Pool,
-            sqlx::Error::Database(e) if stopped_by_own_limit(e.code().as_deref()) => {
-                Reason::Timeout
-            }
+            sqlx::Error::Database(e) => of_the_role(e.code().as_deref()).unwrap_or(otherwise),
             _ => otherwise,
         };
         Self::new(reason, error.to_string())
@@ -96,17 +100,66 @@ impl std::fmt::Display for ReadError {
     }
 }
 
-/// `statement_timeout` cancels a statement with SQLSTATE 57014, and
+/// What a SQLSTATE says of the service's role and not of the statement or the
+/// data. `statement_timeout` cancels a statement with 57014 and
 /// `lock_timeout` gives up waiting for a lock with 55P03 — behind a
-/// migration's DDL, say. The app's role has neither limit, so this is this
-/// service's failure and not the data's.
-fn stopped_by_own_limit(sqlstate: Option<&str>) -> bool {
-    matches!(sqlstate, Some("57014" | "55P03"))
+/// migration's DDL, say; 42501 is a table or a schema the role may not read.
+/// The app's role has neither limit and grants of its own, so in the same
+/// state it answers as ever, and none of its answers to a failed read fits.
+fn of_the_role(sqlstate: Option<&str>) -> Option<Reason> {
+    match sqlstate? {
+        "57014" | "55P03" => Some(Reason::Timeout),
+        "42501" => Some(Reason::Grants),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadError, Reason, stopped_by_own_limit};
+    use super::{ReadError, Reason, of_the_role};
+
+    /// An error Postgres answers with, of which only the SQLSTATE matters.
+    #[derive(Debug)]
+    struct Answered(&'static str);
+
+    impl std::fmt::Display for Answered {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "SQLSTATE {}", self.0)
+        }
+    }
+
+    impl std::error::Error for Answered {}
+
+    impl sqlx::error::DatabaseError for Answered {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    fn reason(sqlstate: &'static str, otherwise: Reason) -> Reason {
+        let error = sqlx::Error::Database(Box::new(Answered(sqlstate)));
+        ReadError::of(&error, otherwise).reason
+    }
 
     #[test]
     fn a_pool_with_nothing_to_give_is_never_the_statements_fault() {
@@ -118,14 +171,20 @@ mod tests {
         assert_eq!(error.reason, Reason::Read);
     }
 
+    /// Whichever read it was: the session's, where the statement's own
+    /// failure is a 401, a 500 or the code's matrix, the trend's data, or the
+    /// schema's revision.
     #[test]
-    fn the_roles_own_limits_are_told_from_a_statement_that_failed() {
-        assert!(stopped_by_own_limit(Some("57014")));
-        assert!(stopped_by_own_limit(Some("55P03")));
-        // undefined_table, insufficient_privilege: the statement's own.
-        assert!(!stopped_by_own_limit(Some("42P01")));
-        assert!(!stopped_by_own_limit(Some("42501")));
-        assert!(!stopped_by_own_limit(None));
+    fn what_the_role_ran_into_is_told_from_a_statement_that_failed() {
+        for otherwise in [Reason::Session, Reason::Read, Reason::Database] {
+            assert_eq!(reason("57014", otherwise), Reason::Timeout);
+            assert_eq!(reason("55P03", otherwise), Reason::Timeout);
+            assert_eq!(reason("42501", otherwise), Reason::Grants);
+            // A table or a column that is not there, for any role.
+            assert_eq!(reason("42P01", otherwise), otherwise);
+            assert_eq!(reason("42703", otherwise), otherwise);
+        }
+        assert_eq!(of_the_role(None), None);
     }
 
     #[test]

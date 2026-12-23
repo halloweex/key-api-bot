@@ -171,6 +171,20 @@ class TestWarnings:
         assert result.failures == [
             "revenue chart: 3 of 41 requests failed in the last half hour (pool ×2, read ×1)"]
 
+    def test_a_grant_the_role_lost_names_the_file_that_gives_it_back(self):
+        """Web reads as another role and stays well, so nothing else says it:
+        refused requests when a table lost its grant, a page when the schema
+        stamp, which every read asks first, did."""
+        refused = _run(Service((200, READY), stats=(200, _stats(9, {"grants": 4}))))
+        assert refused.failures == [
+            "revenue chart: 4 of 9 requests failed in the last half hour (grants ×4)"]
+        down = _run(Service((503, {"status": "unavailable", "reason": "grants"})))
+        assert down.failures == ["revenue chart down: ks-rust-api is not ready (grants)"]
+        for result in (refused, down):
+            assert ("'grants': re-run deploy/rust/ks_rust_api.sql"
+                    in canary.format_alert(result, WEB))
+        assert (REPO / "deploy/rust/ks_rust_api.sql").is_file()
+
     def test_the_window_the_service_counts_is_the_one_the_words_name(self):
         """`/stats`' window is a constant of the service's."""
         source = (REPO / "rust/crates/ks-api/src/stats.rs").read_text()
