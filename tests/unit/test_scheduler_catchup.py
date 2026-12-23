@@ -82,6 +82,21 @@ class TestCatchUp:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("hours, queued", [
+        (27, {"rust_shadow_check_catchup"}), (None, {"rust_shadow_check_catchup"}), (20, set())])
+    async def test_a_night_nobody_judged_is_queued(self, monkeypatch, hours, queued):
+        """ClickHouse's copy is judged between 01:05 and 04:55, and a web that
+        was down for those hours judges it when it is back."""
+        ages = _ages(3600, 3600)
+        ages["rust_shadow"] = {"last_success_at": None,
+                               "age_seconds": hours and hours * 3600}
+        scheduler = _scheduler_with(monkeypatch, ages, known=("rust_shadow_check",))
+
+        await scheduler._schedule_catchup_runs()
+
+        assert set(scheduler._scheduler.added) == queued
+
+    @pytest.mark.asyncio
     async def test_the_run_is_delayed_out_of_the_startup_rush(self, monkeypatch):
         scheduler = _scheduler_with(monkeypatch, _ages(30 * 3600, 30 * 3600))
         before = datetime.now(timezone.utc)

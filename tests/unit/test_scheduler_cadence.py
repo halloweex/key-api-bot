@@ -173,6 +173,53 @@ class TestTheWrapper:
             DateTrigger(run_date=datetime.now(SCHEDULER_TIMEZONE))) is None
 
 
+class TestAJobOfManyAttemptsRaisesAtItsVerdicts:
+    """The judge of ClickHouse's copy (`core/ch_rust_shadow.py`) tries every
+    ten minutes of a night and settles at one attempt: its rhythm is a night's,
+    and no gap between its slots says so."""
+
+    def test_it_runs_under_the_longest_silence_between_two_verdicts(self, monkeypatch):
+        """Kills: the job registered without `cadence_s`."""
+        from core import ch_rust_shadow
+        from core.alerting import ALERT_CADENCE_S
+        from core.scheduler import BackgroundScheduler
+
+        seen = []
+
+        async def probe(self):
+            seen.append(ALERT_CADENCE_S.get())
+
+        monkeypatch.setattr(BackgroundScheduler, "_run_rust_shadow_check", probe)
+        asyncio.run(_registered()._scheduler.get_job("rust_shadow_check").func())
+        assert seen == [ch_rust_shadow.VERDICT_CADENCE_S]
+
+    @pytest.mark.parametrize("first, second", [
+        ((2026, 11, 26, 4, 55), (2026, 11, 27, 1, 5)),   # the shortest gap, 20 h 10 min
+        ((2026, 11, 26, 1, 5), (2026, 11, 27, 4, 55)),   # the longest, 27 h 50 min
+    ])
+    def test_a_fault_that_stands_pages_every_night_as_one_incident(self, first, second):
+        """Through the real Gate. Kills: the slots' own twenty hours as the
+        rhythm, by which the longer gap would be a new incident, with a new
+        diagnosis; and a cooldown that the shorter gap falls inside."""
+        from core.alerting import AlertGate
+        from core.ch_rust_shadow import VERDICT_CADENCE_S
+
+        gate = AlertGate()
+
+        def raised(at):
+            at = _kyiv(at).timestamp()
+            sent, note = gate.decide("dq:rust_shadow:x", has_condition=True, now=at,
+                                     cadence_s=VERDICT_CADENCE_S,
+                                     conditions=["ch_silver_roundtrip"])
+            gate.record_delivery("dq:rust_shadow:x", now=at)
+            gate.note_delivered_conditions(["ch_silver_roundtrip"], "dq:rust_shadow", now=at)
+            return sent, note
+
+        assert raised(first) == (True, "")
+        sent, note = raised(second)
+        assert sent and "standing" in note
+
+
 class TestTheCadenceIsElapsedTime:
     def test_an_interval_trigger_is_its_interval(self):
         from core.scheduler import BackgroundScheduler
