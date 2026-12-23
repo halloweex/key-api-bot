@@ -29,6 +29,12 @@ there is no revision and no step on the host, the switch never stands without
 its grants, and a database nobody switched has none of them. They stay after
 the way back: a grant is not a switch, and a run in flight finishes first.
 
+A change that has the live run write another table, or a revision that makes
+one of these anew, comes to a job already switched: run the same command again
+after the deploy, for it grants every time, or grant in the revision. Without
+it the run fails with "permission denied" and `warehouse_pg:derive_failed`
+says so.
+
 THE PAGES STAY WEB'S
 
 `/api/health`, the canary, the integrity twins and the soak report read the

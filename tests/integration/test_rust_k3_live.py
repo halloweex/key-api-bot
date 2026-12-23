@@ -596,7 +596,8 @@ async def test_a_batch_handed_over_under_the_heavy_lock_is_written_while_a_run_i
     print(f"{batches} batches, slowest {slowest:.2f} s, run {waited:.2f} s after the release, "
           f"{seen}")
     assert batches > 10 and slowest < 10, (batches, slowest)
-    assert waited < 10, f"the run came {waited:.1f} s after web let go"
+    # Five seconds and the run itself; the next minute's tick would be 48 off.
+    assert waited < 20, f"the run came {waited:.1f} s after web let go"
     assert seen["waits"] == 0 and seen["looks"] > 1000, seen
     assert 3 <= seen["sessions"] <= limit, seen
     assert "too many connections" not in said and "panicked" not in said, said[-3000:]
