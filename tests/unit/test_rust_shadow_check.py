@@ -83,12 +83,16 @@ def test_a_silver_shipped_after_the_stamp_that_differs_is_critical():
     assert verdict.differs
 
 
-def test_lost_and_invented_orders_are_differences():
-    """Kills: one direction of the comparison dropped."""
-    verdict = _judged(Night(copy_silver=orders(2) + [(9, 1, 4, Decimal("1"))]))
-    [issue] = verdict.issues
-    assert issue.count == 2 and issue.sample_ids == (3, 9)
-    assert "1 lost, 1 invented, 0 changed" in issue.description
+@pytest.mark.parametrize("copy, counted, who", [
+    (orders(2), "1 lost, 0 invented", (3,)),
+    (orders() + [(9, 1, 4, Decimal("1"))], "0 lost, 1 invented", (9,)),
+    (orders(2) + [(9, 1, 4, Decimal("1"))], "1 lost, 1 invented", (3, 9)),
+])
+def test_lost_and_invented_orders_are_differences(copy, counted, who):
+    """Each alone too. Kills: one direction of the comparison dropped."""
+    [issue] = _judged(Night(copy_silver=copy)).issues
+    assert issue.count == len(who) and issue.sample_ids == who
+    assert f"{counted}, 0 changed" in issue.description
 
 
 @pytest.mark.parametrize("stamp", [-24.9, -20, -10])
@@ -460,9 +464,11 @@ def test_every_night_has_one_last_word(day, slots):
 
 
 def test_a_last_slot_that_fires_late_still_ends_the_night_and_a_catch_up_does_not():
-    """Judged by the clock. Kills: a catch-up at noon paged as a night nobody
-    checked, with the whole next night still ahead of it."""
-    at = lambda h, m: datetime(2026, 11, 28, h, m, tzinfo=KYIV)  # noqa: E731
+    """Judged by Kyiv's clock, from the UTC the process counts in. Kills: a
+    catch-up at noon paged as a night nobody checked, with the whole next night
+    still ahead of it, and the hour read as UTC, which no slot would ever be."""
+    at = lambda h, m: datetime(  # noqa: E731
+        2026, 11, 28, h, m, tzinfo=KYIV).astimezone(timezone.utc)
     assert night_judge.ends_the_night(at(4, 55)) and night_judge.ends_the_night(at(5, 40))
     assert not night_judge.ends_the_night(at(4, 45))
     assert not night_judge.ends_the_night(at(6, 0))

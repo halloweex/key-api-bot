@@ -565,12 +565,14 @@ async def test_a_restarted_worker_ships_an_old_copy_at_once_and_a_fresh_one_in_i
         stores, tmp_path):
     """The first ship is due an hour after the last good one, not an hour after
     the start: deploys closer together than that kept the copy from ever being
-    made, and the morning's own ship hid it. Mutation: start the loop's tick an
-    hour after the process, or ship at every start."""
+    made, and the morning's own ship hid it. A ship that failed since does not
+    count. Mutation: start the loop's tick an hour after the process, ship at
+    every start, or count from the last attempt."""
     _rust(tmp_path)
     async with stores.acquire() as conn:
         await conn.execute("UPDATE meta.mirror_state SET last_ok_at = now() - interval '2 hours', "
-                           "last_attempted_at = now() - interval '2 hours' "
+                           "last_attempted_at = now() - interval '5 minutes', "
+                           "failures_since_ok = 1, last_error = 'away' "
                            "WHERE table_name = $1", SILVER_STATE)
 
     with _loop(tmp_path) as said:
