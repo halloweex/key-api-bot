@@ -255,6 +255,11 @@ def collect_canary_keys() -> set:
 
     keys |= {f"mirror_never:{UTM_TABLE}", f"mirror_stale:{UTM_TABLE}",
              f"mirror_failing:{UTM_TABLE}"}
+    # The stock by warehouse (revision 0050), declared the same way.
+    from core.warehouse_stocks import STOCKS_TABLE
+
+    keys |= {f"mirror_never:{STOCKS_TABLE}", f"mirror_stale:{STOCKS_TABLE}",
+             f"mirror_failing:{STOCKS_TABLE}"}
     keys.add("dq_block_missing")
     keys.add("mirror_block_missing")
     keys.add("unkeyed")  # the guaranteed-fallback bucket in decide()

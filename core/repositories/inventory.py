@@ -14,6 +14,7 @@ from core import purchase_stops
 from core import read_fallback
 from core import restock
 from core import stock_cost
+from core import warehouse_stocks
 
 logger = logging.getLogger(__name__)
 
@@ -1230,6 +1231,12 @@ class InventoryMixin:
         return restock.restock(records, today, lead_time=lead_time, shows_profit=shows_profit,
                                stop_of=restock.stop_reader(stops))
 
+
+    async def get_warehouse_stocks(self) -> Dict[str, Any]:
+        """The stock apart by warehouse, what the website is out of while the
+        store has it, and what to bring to the store (`core.warehouse_stocks`)."""
+        rows = await self._inventory_rows(warehouse_stocks.PAGE_SQL)
+        return warehouse_stocks.answer(dict(zip(warehouse_stocks.COLUMNS, r)) for r in rows)
 
     # ─── Inventory Turnover & Optimal Stock ──────────────────────────────────
 

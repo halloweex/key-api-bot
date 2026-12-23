@@ -236,3 +236,13 @@ async def get_restock(
     user = await get_current_user(request) or {}
     store = await get_store()
     return await store.get_restock(lead_time, shows_profit=_is_admin(user))
+
+
+@router.get("/stocks/warehouses")
+@limiter.limit("30/minute")
+async def get_warehouse_stocks(request: Request):
+    """The stock of the warehouse and of the offline store apart: totals, the
+    goods the website is out of while the store has them, and what to bring
+    to the store (`core.warehouse_stocks`). Units only, no money."""
+    store = await get_store()
+    return await store.get_warehouse_stocks()

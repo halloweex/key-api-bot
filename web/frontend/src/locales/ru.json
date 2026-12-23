@@ -2193,5 +2193,17 @@
   "tgBot.colPresses": "Нажатий",
   "tgBot.colPeople": "Людей",
   "tgBot.colVisitEnded": "Конец визита",
-  "tgBot.colLeftAfter": "Ушли после"
+  "tgBot.colLeftAfter": "Ушли после",
+  "warehouses.title": "Где лежит товар",
+  "warehouses.where.all": "Все",
+  "warehouses.where.warehouse": "Склад",
+  "warehouses.where.store": "Магазин",
+  "warehouses.units": "Доступно, шт.",
+  "warehouses.goods": "Товаров в наличии",
+  "warehouses.onlineOut": "Нет для сайта, есть в магазине",
+  "warehouses.toStore": "Перевезти в магазин",
+  "warehouses.soldOnline": "Онлайн, {{days}} дн.",
+  "warehouses.move": "Перевезти",
+  "warehouses.none": "Таких товаров нет.",
+  "warehouses.stale": "Остатки на {{at}}, новых пока нет."
 }

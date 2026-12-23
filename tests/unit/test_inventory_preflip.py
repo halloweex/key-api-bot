@@ -166,6 +166,8 @@ def _tick_service(monkeypatch, *, offers_due=True, stocks_due=True):
         fetch_all_stocks=AsyncMock(return_value=[{"id": 1}, {"id": 2}, {"id": 3}]),
     )
     monkeypatch.setattr(sync_mod, "get_async_client", AsyncMock(return_value=client))
+    # The breakdown by warehouse is `tests/unit/test_warehouse_stocks.py`'s.
+    monkeypatch.setattr(sync_mod.warehouse_stocks, "land_quietly", AsyncMock())
     service = SyncService(store=store)
     service._should_skip_sync = lambda: (False, "")
     service._fetch_orders_with_date_filter = AsyncMock(return_value=[])

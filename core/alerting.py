@@ -487,6 +487,10 @@ for _table in ("silver.orders", "gold.daily_revenue"):
     REGISTRY[f"mirror_never:{_table}"] = _c("the layer's first successful derivation")
     REGISTRY[f"mirror_stale:{_table}"] = _c("a derivation inside the age limit")
     REGISTRY[f"mirror_failing:{_table}"] = _c("failures_since_ok back to zero")
+# The stock by warehouse, written by the hourly stock step (revision 0050).
+REGISTRY["mirror_never:bronze.offer_warehouse_stocks"] = _c("the first breakdown written")
+REGISTRY["mirror_stale:bronze.offer_warehouse_stocks"] = _c("a breakdown inside the age limit")
+REGISTRY["mirror_failing:bronze.offer_warehouse_stocks"] = _c("failures_since_ok back to zero")
 # The same family for the UTM table once Postgres parses it itself
 # (KS_UTM_PARSE=postgres, DN-19): web declares its limit then, and the row is
 # the parse's liveness stamp, written by the derivation's last step.

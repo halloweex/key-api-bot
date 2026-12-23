@@ -1323,7 +1323,7 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
     ("cert_expiring", "Check certbot on the host — auto-renew broke"),
     ("cert_unreachable", "TLS handshake fails: nginx or the network, not the app"),
     ("mirror_",
-     "Read meta.mirror_state's last_error: bronze.orders is chain 3's order step (write_chains.pg_orders_write.sync_step names the error class), the rest the derivation; the writer's next success clears it"),
+     "Read meta.mirror_state's last_error: bronze.orders is chain 3's order step (write_chains.pg_orders_write.sync_step names the error class), bronze.offer_warehouse_stocks the hourly stock step, the rest the derivation; the writer's next success clears it"),
     ("dq_", "Check /api/jobs — nothing is verifying the warehouse meanwhile"),
     ("alerting_", "Consecutive Telegram delivery failures — check web's log"),
     ("derivation_marks_",

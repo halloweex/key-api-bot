@@ -42,6 +42,7 @@ import type {
   StockAction,
   RestockAlert,
   RestockResponse,
+  WarehouseStocksResponse,
   RestockItem,
   AssortmentMatrixResponse,
   PurchaseStopIn,
@@ -146,6 +147,7 @@ export const queryKeys = {
   skuRotation: () => ['skuRotation'] as const,
   restockAlerts: () => ['restockAlerts'] as const,
   restock: () => ['restock'] as const,
+  warehouseStocks: () => ['warehouseStocks'] as const,
   assortmentMatrix: () => ['assortmentMatrix'] as const,
   // Traffic analytics
   trafficAnalytics: (params: string) => ['trafficAnalytics', params] as const,
@@ -693,6 +695,16 @@ export function useRestock() {
   return useQuery<RestockResponse>({
     queryKey: queryKeys.restock(),
     queryFn: () => api.getRestock(),
+    staleTime: CACHE_TTL.STANDARD,
+    refetchInterval: 10 * 60 * 1000,
+  })
+}
+
+/** The warehouse and the offline store apart, refetched as «Дозаказ» is. */
+export function useWarehouseStocks() {
+  return useQuery<WarehouseStocksResponse>({
+    queryKey: queryKeys.warehouseStocks(),
+    queryFn: () => api.getWarehouseStocks(),
     staleTime: CACHE_TTL.STANDARD,
     refetchInterval: 10 * 60 * 1000,
   })
