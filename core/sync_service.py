@@ -1602,11 +1602,6 @@ class SyncService:
                     "its watermark stays where it was and the sync carries on",
                     stats["expense_types_error"], exc_info=True,
                 )
-            # Under chain 6a the write above IS the Postgres write
-            # (`core/pg_expense_types_write.py`). Until it, the dictionary
-            # rode the hourly copy out of DuckDB, which went in step 14's
-            # S14-13.
-
             try:
                 stats["products"] = await self.store.upsert_products(products)
                 await self.store.set_last_sync_time("products")

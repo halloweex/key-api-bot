@@ -1,22 +1,20 @@
 """Chain 6, the catalogue (products and categories), without a database.
 
-The real-Postgres half is `tests/integration/test_catalogue_writer.py` and it
-proves the statements and the one-clock rule; this proves what is around them:
-that the flag off changes nothing, that the flag on hands the writer the rows
-the shared parse produced and never touches DuckDB, that the chain is held on
-DuckDB until its readers have moved, that a fault in it costs the catalogue
-and not the tick or the full sync it rides in, that only the two
-full-catalogue sync sites reach the writer, and that the standing watch and
-the registry see it. (The copy-back saw it too, until step 14's S14-04
-deleted the copy-back and its tests with it.)
+The Rust worker writes both tables, the whole catalogue each time. Here is
+what Python keeps around that write: the registry's entry of a chain with no
+module, the record of the chain's write instants as the standing watch reads
+it (`core.catalogue_record`), the two full-catalogue sites that alone may hand
+a catalogue over, that a fault in it costs the catalogue and not the tick or
+the full sync it rides in, the watch's verdicts, and the step on /api/health.
 
-Since step 14's S14-00 the chain writes Postgres whatever its flag says and
-asks no precondition, so the tests of the flag off, of a typo and of the
-hold on DuckDB went with them.
+What a catalogue lands as is `tests/integration/test_rust_k2_live.py`'s and
+the contracts' (`rust/contract/{products,categories}.json`); the watch on real
+rows is `tests/integration/test_catalogue_writer.py`'s.
 """
 from __future__ import annotations
 
 import ast
+import json
 import pathlib
 import time
 from datetime import datetime, timedelta, timezone
@@ -25,12 +23,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 
-from core import chain_latch, pg_catalogue_write as chain
+from core import analytics_captures, catalogue_record, chain_latch, k2_executor
 from core import pg_chain_invariants as inv
 from core import write_chains
-from core.landing_rows import CategoryRow, ProductRow, product_rows
-
-pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+from core.write_chains import CATALOGUE as chain
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 UTC = timezone.utc
@@ -44,99 +40,39 @@ CATEGORIES = [{"id": 10, "name": "Care", "parent_id": None},
               {"id": 11, "name": "Serums", "parent_id": 10}]
 
 
-@pytest.fixture(autouse=True)
-def _not_switched(monkeypatch):
-    """The catalogue's write is Python's, as with `executor:k2:products`
-    unset. The hand-over reads that switch from Postgres and, for a landing
-    the worker writes alone (К2 step 5b), raises when it cannot: unpatched,
-    the suite would need a Postgres, and in CI would open the process's pool
-    on one test's event loop for the next to inherit. The hand-over's own
-    tests are `test_k2_executor.py` and the live harness."""
-    from core import k2_executor
-
-    monkeypatch.setattr(k2_executor, "hand_over", AsyncMock(return_value=None))
+# ─── the hand-over (T-1) ─────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def flags(monkeypatch):
-    """No chain's variable set, nothing latched (conftest points the marker
-    directory at this test's tmp_path). (The read fallback's mode was set
-    here too until step 14's S14-16 deleted it.)"""
-    for c in write_chains.WRITE_CHAINS:
-        monkeypatch.delenv(c.WRITE_ENV, raising=False)
-    return monkeypatch
+class TestTheHandOver:
+    @pytest.mark.asyncio
+    async def test_the_catalogue_is_handed_over_as_keycrm_served_it(self, monkeypatch):
+        """The worker reads the payloads; Python reads nothing out of them.
+        Kills: a reading in place of the payload, or part of the catalogue."""
+        from core.store import AnalyticsStore
 
+        handed = []
 
-@pytest.fixture
-def met(flags):
-    """Every precondition of the flip met, as the environment says it: chain 1
-    on Postgres. (Every warehouse reader on Postgres too, from step 13's
-    list, until step 14's S14-15 deleted it, and the fallback off until
-    S14-16 deleted its mode: nothing reads those switches.)"""
-    flags.setenv("KS_WRITE_INVENTORY", "postgres")
-    return flags
+        async def hand_over(landing, payloads):
+            handed.append((landing, payloads))
+            return {landing: len(payloads)}
 
-
-@pytest.fixture
-def flagged(met):
-    met.setenv(chain.WRITE_ENV, "postgres")
-    return met
-
-
-@pytest.fixture
-def flagged_alone(flags):
-    """The flag on, with every other chain and reader as it is today — so
-    the tick's other steps keep their own paths. Since step 14's S14-09 the
-    catalogue's step has no other path, and the flag routes nothing."""
-    flags.setenv(chain.WRITE_ENV, "postgres")
-    # The tick's other steps are faked in `_tick` (every chain writes
-    # Postgres, and none of them is this test's subject).
-    return flags
-
-
-class _Recorder:
-    """A DuckDB connection that records what it is handed."""
-
-    def __init__(self):
-        self.statements = []
-
-    def connection(self):
-        rec = self
-
-        class _Ctx:
-            async def __aenter__(self_inner):
-                class _Conn:
-                    def execute(self_c, sql, params=None):
-                        rec.statements.append((sql.strip().split()[0], params))
-                return _Conn()
-
-            async def __aexit__(self_inner, *exc):
-                return False
-        return _Ctx()
-
-
-# ─── the repository routes (T-1) ─────────────────────────────────────────────
-
-
-class TestTheRepositoryRoutes:
-
-    def test_the_parse_is_the_one_that_reads_the_brand(self):
-        rows = product_rows(PRODUCTS)
-        assert rows[0].brand == "COSRX" and rows[0].price == 250
-        assert rows[1].brand is None and rows[1].price == 410.5
-
+        monkeypatch.setattr(k2_executor, "hand_over", hand_over)
+        store = AnalyticsStore()
+        assert await store.upsert_products(PRODUCTS) == 2
+        assert await store.upsert_categories(CATEGORIES) == 2
+        assert handed == [("products", PRODUCTS), ("categories", CATEGORIES)]
 
     @pytest.mark.asyncio
-    async def test_an_empty_payload_writes_nowhere_latches_nothing_stamps_nothing(
-            self, flagged):
-        get_pool = AsyncMock(side_effect=AssertionError("asked for a pool"))
-        with patch("core.pg.get_pool", new=get_pool):
-            assert await chain.upsert_products([]) == 0
-            assert await chain.upsert_categories([]) == 0
-        assert not chain_latch.latched(chain.CHAIN)
+    async def test_an_empty_payload_is_no_catalogue(self, monkeypatch):
+        """Written, it would stamp an empty catalogue as the whole one, and
+        every product would read as retired."""
+        from core.store import AnalyticsStore
 
-
-# ─── the precondition (T-3) ──────────────────────────────────────────────────
+        monkeypatch.setattr(k2_executor, "hand_over", AsyncMock(
+            side_effect=AssertionError("an empty catalogue handed over")))
+        store = AnalyticsStore()
+        assert await store.upsert_products([]) == 0
+        assert await store.upsert_categories([]) == 0
 
 
 # ─── the registry (T-4, T-5) ─────────────────────────────────────────────────
@@ -149,71 +85,25 @@ class TestTheRegistrySeesIt:
         assert chain in write_chains.WRITE_CHAINS
         assert write_chains.chain_name(chain) == chain.CHAIN
 
-
-    def test_the_watermarks_are_this_chains_and_move_with_it(self, met):
+    def test_the_watermarks_are_this_chains_and_move_with_it(self):
         for key in chain.CHAIN_SYNC_KEYS:
             assert write_chains.chain_for_sync_key(key) is chain
         assert set(chain.CHAIN_SYNC_KEYS) <= write_chains.sync_keys()
 
 
-# ─── the refusal comes before the latch (T-7) ────────────────────────────────
-
-
-class TestARefusedCatalogueLatchesNothing:
-    @pytest.mark.parametrize("table,rows,named", [
-        ("products", [ProductRow(1, None, 1, None, None, None)], "name"),
-        ("products", [ProductRow(1, "x", 1, None, "SKU\x00", None)], "sku"),
-        ("products", [ProductRow(1, "x", 1, None, None, 1e11)], "price"),
-        ("products", [ProductRow(None, "x", 1, None, None, None)], "id"),
-        ("products", [ProductRow(True, "x", 1, None, None, None)], "id"),
-        ("products", [ProductRow(1, "x", 2 ** 31, None, None, None)], "category_id"),
-        ("products", [ProductRow(1, "x", None, "\ud800", None, None)], "brand"),
-        ("products", [ProductRow(1, "x", None, None, None, "12.5")], "price"),
-        ("categories", [CategoryRow(1, None, None)], "name"),
-        ("categories", [CategoryRow(1, "x", "7")], "parent_id"),
-    ])
-    @pytest.mark.asyncio
-    async def test_refused_whole_before_any_connection(self, flagged, table, rows, named):
-        get_pool = AsyncMock(side_effect=AssertionError("asked for a pool"))
-        good = (ProductRow(5, "fine", None, None, None, 1.0) if table == "products"
-                else CategoryRow(5, "fine", None))
-        with patch("core.pg.get_pool", new=get_pool):
-            with pytest.raises(chain.CatalogueRefused, match=named):
-                await getattr(chain, f"upsert_{table}")([good, *rows])
-        get_pool.assert_not_called()
-        assert not chain_latch.latched(chain.CHAIN)
-        assert not chain_latch.marker_path(chain.CHAIN).exists()
-
-    def test_the_refusal_names_the_id_and_column_never_the_value(self):
-        why = chain._refusal(chain.PRODUCTS, [ProductRow(7, "x", None, None, "s3cr3t\x00", None)])
-        assert "id 7" in why and "sku" in why and "s3cr3t" not in why
-
-    def test_a_price_on_the_boundary_is_postgres_own_rule(self):
-        ok = [ProductRow(1, "x", None, None, None, 9999999999.99)]
-        over = [ProductRow(1, "x", None, None, None, 9999999999.995)]
-        assert chain._refusal(chain.PRODUCTS, ok) is None
-        assert "price" in chain._refusal(chain.PRODUCTS, over)
-
-
-class TestDeduplication:
-    def test_last_wins_and_sorted_by_id(self):
-        rows = [ProductRow(3, "c", None, None, None, None),
-                ProductRow(1, "a", None, None, None, None),
-                ProductRow(3, "c2", None, None, None, None)]
-        assert chain._dedupe(rows) == [(1, "a", None, None, None, None),
-                                       (3, "c2", None, None, None, None)]
+# ─── the record of the chain's writes ────────────────────────────────────────
 
 
 class TestTheRecordOfTheChainsWrites:
-    """What `writes:<table>` holds and who may read it. The statements that
-    write it are proved on a real Postgres (`test_catalogue_writer.py`)."""
+    """What `writes:<table>` holds, as the standing watch reads it. The worker
+    keeps it (`rust/crates/ks-worker/src/k2_catalogue.rs`)."""
 
-    def test_it_reads_what_the_writer_stores(self):
-        record = chain.parse_record('{"stamps": [3, 1, 2], "previous": 7}')
-        assert record == chain.WriteRecord(stamps=frozenset({1, 2, 3}), previous=7)
-        assert chain.parse_record('{"stamps": [], "previous": null}') == chain.WriteRecord()
-        # The empty record the writer creates is one it can read back.
-        assert chain.parse_record(chain._EMPTY_RECORD_TEXT) == chain.WriteRecord()
+    def test_it_reads_what_the_worker_stores(self):
+        record = catalogue_record.parse_record('{"stamps": [3, 1, 2], "previous": 7}')
+        assert record == catalogue_record.WriteRecord(stamps=frozenset({1, 2, 3}), previous=7)
+        # The record of a table before its first write.
+        assert catalogue_record.parse_record('{"stamps": [], "previous": null}') == \
+            catalogue_record.WriteRecord()
 
     @pytest.mark.parametrize("value", [
         "not json", "[]", "null", '{"previous": 1}', '{"stamps": "1,2"}',
@@ -221,17 +111,46 @@ class TestTheRecordOfTheChainsWrites:
         '{"stamps": [], "previous": "1"}', '{"stamps": [], "previous": false}',
     ])
     def test_anything_else_is_unreadable_never_a_guess(self, value):
-        with pytest.raises(chain.WriteRecordUnreadable):
-            chain.parse_record(value)
+        with pytest.raises(catalogue_record.WriteRecordUnreadable):
+            catalogue_record.parse_record(value)
 
     def test_one_key_per_table_beside_the_owner_rows(self):
-        keys = {chain.record_key(t) for t in chain.CHAIN_TABLES}
+        keys = {catalogue_record.record_key(t) for t in chain.CHAIN_TABLES}
         assert keys == {"writes:bronze.products", "writes:bronze.categories"}
         assert not keys & {chain_latch.owner_key(t) for t in chain.CHAIN_TABLES}
         assert not keys & set(chain.CHAIN_SYNC_KEYS)
 
 
-# ─── only the two full-catalogue sync sites reach the writer (T-6) ──────────
+# ─── the catalogue's history: one switch, one stamp ──────────────────────────
+
+
+HISTORY = json.loads((ROOT / "rust" / "contract" / "products.json").read_text(
+    encoding="utf-8"))["capture"]
+
+
+class TestTheHistoryTheWorkerKeeps:
+    """`app.catalogue_versions` is the worker's; Python judges its stamp and
+    shares its switch. The worker is held to the same section of its contract
+    (`k2_products_contract.rs`)."""
+
+    def test_the_watch_reads_the_row_and_the_mark_the_worker_stamps(self):
+        """Kills: a row or a mark renamed on one side — the history's failures
+        would then be nobody's, or a refusal a plain failure."""
+        assert analytics_captures.state_row(HISTORY["table"]) == HISTORY["state_row"]
+        assert analytics_captures.SELF_CHECK_MARK == HISTORY["self_check_mark"]
+        assert all(refusal["stamped"].startswith(analytics_captures.SELF_CHECK_MARK)
+                   for refusal in HISTORY["refusals"])
+
+    def test_one_switch_stops_every_history_whoever_keeps_it(self, monkeypatch):
+        """Kills: a word one side reads as off and the other as on — some
+        histories would run on while the watch says all are stopped."""
+        assert analytics_captures.SWITCH_ENV == HISTORY["switch"]["env"]
+        for raw, on in HISTORY["switch"]["cases"]:
+            monkeypatch.setenv(analytics_captures.SWITCH_ENV, raw)
+            assert analytics_captures.captures_on() is on, repr(raw)
+
+
+# ─── only the two full-catalogue sync sites hand one over (T-6) ─────────────
 
 
 def _calls(tree, attr):
@@ -247,45 +166,26 @@ def _calls(tree, attr):
     return found
 
 
-def _owner(func_call) -> str:
-    target = func_call.func.value
-    return ast.unparse(target)
-
-
-def _walk_callers(attr, *, on=None):
-    """`{(file, function)}` calling `<x>.attr(...)` in core/, web/, scripts/,
-    `on` restricting `<x>` to that expression when given."""
-    out = set()
-    for base in ("core", "web", "scripts"):
-        for path in (ROOT / base).rglob("*.py"):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for name, calls in _calls(tree, attr).items():
-                for call in calls:
-                    if on is None or _owner(call) == on:
-                        out.add((str(path.relative_to(ROOT)), name))
-    return out
+def _walk_callers(attr):
+    """`{(file, function)}` calling `<x>.attr(...)` in core/, web/, scripts/."""
+    return {(str(path.relative_to(ROOT)), name)
+            for base in ("core", "web", "scripts")
+            for path in (ROOT / base).rglob("*.py")
+            for name in _calls(ast.parse(path.read_text(encoding="utf-8")), attr)}
 
 
 class TestTheFullCatalogueContract:
     """Every write stamps the watermark that says "the whole catalogue landed
-    at this instant", so a writer handed part of it would make every row it
-    left out read as retired. Walked, never listed: a new caller fails here."""
-
-    @pytest.mark.parametrize("attr", ["upsert_products", "upsert_categories"])
-    def test_pythons_writer_is_reached_from_nowhere(self, attr):
-        """The Rust worker writes the catalogue (К2 step 5c): the store's two
-        methods hand it over, and nothing calls Python's writer."""
-        assert _walk_callers(attr, on="pg_catalogue_write") == set()
+    at this instant", so handing over part of it would make every row it left
+    out read as retired. Walked, never listed: a new caller fails here."""
 
     @pytest.mark.parametrize("attr,sites", [
-        # `incremental_sync` wrote the products itself on DuckDB's path, until
-        # step 14's S14-09 deleted it; the hourly step is chain 6's alone.
         ("upsert_products", {("core/sync_service.py", "full_sync"),
                              ("core/sync_service.py", "_catalogue_step_postgres")}),
         ("upsert_categories", {("core/sync_service.py", "full_sync")}),
     ])
     def test_the_repository_is_reached_from_the_full_catalogue_sites_alone(self, attr, sites):
-        callers = _walk_callers(attr) - {("core/store.py", attr)}
+        callers = _walk_callers(attr)
         assert callers == sites, callers
 
 
@@ -360,7 +260,7 @@ async def _full_sync(store):
 
 class TestFullSyncContainsThisChainOnly:
     @pytest.mark.asyncio
-    async def test_under_the_flag_a_categories_failure_leaves_its_watermark(self, flagged):
+    async def test_a_categories_failure_leaves_its_watermark(self):
         store = _SyncStore(categories=ConnectionRefusedError("postgres is down"))
         stats, rec = await _full_sync(store)
         assert "ConnectionRefusedError" in stats["categories_error"]
@@ -369,10 +269,11 @@ class TestFullSyncContainsThisChainOnly:
         assert rec.await_args.args[0] == "bronze.categories"
 
     @pytest.mark.asyncio
-    async def test_under_the_flag_a_products_failure_leaves_its_watermark(self, flagged):
-        store = _SyncStore(products=chain.CatalogueRefused("bronze.products id 3: name is NULL"))
+    async def test_a_products_failure_leaves_its_watermark(self):
+        store = _SyncStore(products=k2_executor.BatchRefused(
+            "products", 7, "bronze.products id 3: name is NULL"))
         stats, _ = await _full_sync(store)
-        assert "CatalogueRefused" in stats["products_error"]
+        assert "BatchRefused" in stats["products_error"]
         assert store.stamped == ["categories", "expense_types", "orders"]
 
 
@@ -387,10 +288,10 @@ async def real_store(tmp_path):
     yield s
 
 
-def _tick(monkeypatch, store, *, upsert_products=None):
-    """The REAL `incremental_sync` over a real DuckDB, with KeyCRM, the other
-    steps and the catalogue writer faked. Orders, managers, buyers and
-    inventory are all due, so each can be seen to run."""
+def _tick(monkeypatch, store, *, handed=None):
+    """The REAL `incremental_sync` over the real store, with KeyCRM, the other
+    steps and the worker's answer (`handed`) faked. Orders, managers, buyers
+    and inventory are all due, so each can be seen to run."""
     from core import sync_service as mod
     from core.sync_service import SyncService
 
@@ -412,8 +313,8 @@ def _tick(monkeypatch, store, *, upsert_products=None):
     monkeypatch.setattr(store, "refresh_sku_inventory_status", AsyncMock(return_value=0))
     monkeypatch.setattr(store, "record_sku_inventory_snapshot", AsyncMock())
     monkeypatch.setattr(store, "record_inventory_snapshot", AsyncMock())
-    writer = upsert_products or AsyncMock(return_value=2)
-    monkeypatch.setattr(chain, "upsert_products", writer)
+    writer = handed or AsyncMock(return_value={"products": 2})
+    monkeypatch.setattr(k2_executor, "hand_over", writer)
     # The other chains' steps, each the one entry the tick reaches it by
     # since step 14's S14-11 (every chain writes Postgres, asking nothing).
     # Their watermarks are not the catalogue's, so they never read the
@@ -443,7 +344,7 @@ class TestTheTickSurvivesTheChain:
 
     @pytest.mark.asyncio
     async def test_postgres_down_at_the_watermark_costs_the_step_alone(
-            self, flagged_alone, monkeypatch, real_store):
+            self, monkeypatch, real_store):
         svc, endpoints, writer = _tick(monkeypatch, real_store)
         with patch("core.pg_chain_watermarks.get_value",
                    new=AsyncMock(side_effect=OSError("connection refused"))):
@@ -455,7 +356,7 @@ class TestTheTickSurvivesTheChain:
 
     @pytest.mark.asyncio
     async def test_a_watermark_read_that_never_answers_is_bounded_and_cancelled(
-            self, flagged_alone, monkeypatch, real_store):
+            self, monkeypatch, real_store):
         """A paused Postgres answers nothing at all, which is not an error:
         unbounded, the read would hold the tick — and the heavy-job lock, and
         the orders behind it — for ever (hazard F1; review mutation M-u)."""
@@ -492,10 +393,10 @@ class TestTheTickSurvivesTheChain:
 
     @pytest.mark.asyncio
     async def test_a_failed_write_holds_the_watermark_and_stamps_the_mirror_state(
-            self, flagged_alone, monkeypatch, real_store):
+            self, monkeypatch, real_store):
         svc, endpoints, writer = _tick(
             monkeypatch, real_store,
-            upsert_products=AsyncMock(side_effect=ConnectionRefusedError("gone")))
+            handed=AsyncMock(side_effect=ConnectionRefusedError("gone")))
         setter = AsyncMock()
         with patch("core.pg_chain_watermarks.get_value", new=AsyncMock(return_value=None)), \
              patch("core.pg_chain_watermarks.set_value", new=setter), \
@@ -511,7 +412,7 @@ class TestTheTickSurvivesTheChain:
 
     @pytest.mark.asyncio
     async def test_inside_the_window_it_asks_keycrm_and_postgres_nothing(
-            self, flagged_alone, monkeypatch, real_store):
+            self, monkeypatch, real_store):
         svc, endpoints, _ = _tick(monkeypatch, real_store)
         getter = AsyncMock(side_effect=OSError("connection refused"))
         with patch("core.pg_chain_watermarks.get_value", new=getter):
@@ -524,7 +425,7 @@ class TestTheTickSurvivesTheChain:
 
     @pytest.mark.asyncio
     async def test_after_the_window_a_success_writes_stamps_and_closes_it(
-            self, flagged_alone, monkeypatch, real_store):
+            self, monkeypatch, real_store):
         svc, endpoints, writer = _tick(monkeypatch, real_store)
         setter = AsyncMock()
         with patch("core.pg_chain_watermarks.get_value",
@@ -534,19 +435,16 @@ class TestTheTickSurvivesTheChain:
             svc._catalogue_retry_at = time.monotonic() - 1
             await svc.incremental_sync()
 
-        writer.assert_awaited_once()
-        (rows,), _ = writer.await_args
-        assert rows == product_rows(PRODUCTS)
+        writer.assert_awaited_once_with("products", PRODUCTS)
         assert [c.args[0] for c in setter.await_args_list].count("last_sync_products") == 1
         assert svc.catalogue_step.failures_since_ok == 0
         assert svc._catalogue_retry_in() is None
 
     @pytest.mark.asyncio
     async def test_a_success_tells_the_dashboard_and_a_failure_does_not(
-            self, flagged_alone, monkeypatch, real_store):
-        """The websocket `products_synced` broadcast rides PRODUCTS_SYNCED; the
-        Postgres path must emit it as the DuckDB path does, and only for a
-        catalogue that landed (review mutation R-T9g)."""
+            self, monkeypatch, real_store):
+        """The websocket `products_synced` broadcast rides PRODUCTS_SYNCED,
+        and only for a catalogue that landed (review mutation R-T9g)."""
         from core import sync_service as mod
         from core.events import SyncEvent
 
@@ -565,14 +463,14 @@ class TestTheTickSurvivesTheChain:
         emitted.clear()
         svc, endpoints, writer = _tick(
             monkeypatch, real_store,
-            upsert_products=AsyncMock(side_effect=ConnectionRefusedError("gone")))
+            handed=AsyncMock(side_effect=ConnectionRefusedError("gone")))
         with patch("core.pg_chain_watermarks.get_value", new=AsyncMock(return_value=None)), \
              patch("core.pg_landing._record_failure", new=AsyncMock(return_value=True)):
             await svc.incremental_sync()
         assert SyncEvent.PRODUCTS_SYNCED not in [e for e, _ in emitted]
 
     @pytest.mark.asyncio
-    async def test_not_due_it_fetches_nothing(self, flagged_alone, monkeypatch, real_store):
+    async def test_not_due_it_fetches_nothing(self, monkeypatch, real_store):
         svc, endpoints, writer = _tick(monkeypatch, real_store)
         recent = datetime.now(UTC) - timedelta(minutes=5)
         with patch("core.pg_chain_watermarks.get_value", new=AsyncMock(return_value=recent)):
@@ -695,9 +593,9 @@ class TestTheStandingWatch:
 # ─── /api/health publishes the step (§3.11) ──────────────────────────────────
 
 @pytest.fixture
-def health(flags):
-    """The health module: since step 14's S14-11 its `write_chains` block is
-    the steps' recorders and the spools alone, asking no Postgres."""
+def health():
+    """The health module: its `write_chains` block is the steps' recorders and
+    the spools alone, asking no Postgres."""
     from web.routes.api import health as module
 
     return module

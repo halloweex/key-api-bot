@@ -7,11 +7,12 @@ check. An expense KeyCRM removed, added or re-priced without the order's
 
 Driven through the real `_run_dq_reconciliation`, the real Postgres arm and the
 real repair, over a KeyCRM snapshot made by the job's own `_process_batch` from
-KeyCRM-shaped payloads — so the same function reads both the snapshot and, on
-the repair, the payload the chain writes. Whatever else the shared database
-holds compares equal: the snapshot carries it as Postgres holds it, without
-expense facts. On the commit before the fix the snapshot carried no expenses
-and no order here was reported or re-fetched.
+KeyCRM-shaped payloads. The worker is stood in for by the rules the snapshot
+is read by; that the worker reads alike is held by its contract
+(`tests/unit/test_orders_rules_hold_the_contract.py`). Whatever else the
+shared database holds compares equal: the snapshot carries it as Postgres
+holds it, without expense facts. On the commit before the fix the snapshot
+carried no expenses and no order here was reported or re-fetched.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from core import pg_orders_write as chain
+from core.sync_service import land_orders
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
@@ -206,7 +207,7 @@ async def _run(pool, sched, ids=IDS, served=SERVED, in_flight=INFLIGHT, shape=No
 async def test_an_order_whose_expenses_differ_is_reported_and_repaired(pool):
     from core.scheduler import BackgroundScheduler
 
-    await chain.upsert_orders_with_expenses([_payload(oid, HELD[oid]) for oid in IDS])
+    await land_orders([_payload(oid, HELD[oid]) for oid in IDS])
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE meta.mirror_state SET backfilled_at = now() "
@@ -259,7 +260,7 @@ async def test_a_second_run_after_the_repair_is_clean(pool):
     same snapshot compares equal."""
     from core.scheduler import BackgroundScheduler
 
-    await chain.upsert_orders_with_expenses(
+    await land_orders(
         [_payload(oid, SERVED[oid] if SERVED[oid] is not None else HELD[oid])
          for oid in IDS])
     async with pool.acquire() as conn:
@@ -294,10 +295,10 @@ async def test_an_entry_the_chain_does_not_write_is_neither_reported_nor_re_fetc
     `len(list)`; leave the kept row in Postgres' side."""
     from core.scheduler import BackgroundScheduler
 
-    await chain.upsert_orders_with_expenses([_payload(oid, C1_HELD[oid]) for oid in C1_IDS])
+    await land_orders([_payload(oid, C1_HELD[oid]) for oid in C1_IDS])
     # The minute sync since: KeyCRM's copy of the second expense of the last
     # two turned into one the chain refuses, and it wrote what it could.
-    await chain.upsert_orders_with_expenses(
+    await land_orders(
         [_payload(oid, C1_SERVED[oid]) for oid in C1_IDS], force_update=True)
     async with pool.acquire() as conn:
         await conn.execute(
@@ -336,7 +337,7 @@ async def test_an_order_the_chain_refuses_whole_is_left_to_the_header_comparison
     Mutation killed: compare the expenses of an order the chain refuses."""
     from core.scheduler import BackgroundScheduler
 
-    await chain.upsert_orders_with_expenses([_payload(oid, C2_HELD[oid]) for oid in C2_IDS])
+    await land_orders([_payload(oid, C2_HELD[oid]) for oid in C2_IDS])
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE meta.mirror_state SET backfilled_at = now() "

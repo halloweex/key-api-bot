@@ -1,44 +1,36 @@
-"""Chain 4: buyers, contacts and verdicts written to a real Postgres.
+"""Chain 4 on a real Postgres: the hourly gender derivation and the standing
+watch.
 
-The buyers go through `DuckDBStore.upsert_buyers`, the one method every buyer
-writer calls, so the routing is proved and not the writer called on its own.
-The derivation is called directly: its router is the replication rider.
+The Rust worker writes the buyers, their contacts and, beside each name, its
+verdict (`tests/integration/test_rust_k2_live.py`). What Python still writes
+of the chain is `derive_gender_pg`: the buyers with no verdict of the current
+rules — new rules, or a portion whose verdicts the worker had to mark stale.
+A verdict is a fact about a name, so it lands only beside the name it was
+decided from and never over a person's, and `decided_at` keeps the moment the
+answer last changed.
 
-The names are synthetic and so are the phone numbers; the shapes are the
-parse's. DuckDB is asked nothing about buyers under the flag — a test that
-passed because DuckDB was written in Postgres's place would be the defect.
+The buyers are seeded as the worker lands them. The names are synthetic and so
+are the phone numbers.
 """
 from __future__ import annotations
 
 import asyncio
-import logging
+import json
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import asyncpg
 import pytest
 import pytest_asyncio
 
-from core import pg_buyers_write
-
-from core import chain_latch, pg_buyers_write as chain, write_chains
+from core import chain_latch, pg_buyers_write as chain
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
-              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
+pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
 
-READERS = ("KS_SMS_STORE", "KS_READ_SEARCH_INDEX", "KS_READ_DASHBOARD")
 TABLES = ("bronze.buyer_contacts", "app.buyer_gender", "bronze.buyers")
-
-
-def _buyer(buyer_id: int, name: str = "Олена Петренко", phones=None, **extra):
-    from core.models import Buyer
-
-    payload = {"id": buyer_id, "full_name": name,
-               "phone": phones if phones is not None else [f"+38050{buyer_id:07d}"]}
-    payload.update(extra)
-    return Buyer.from_api(payload)
 
 
 async def _clean(pool):
@@ -50,26 +42,27 @@ async def _clean(pool):
 
 
 @pytest_asyncio.fixture
-async def stores(tmp_path, monkeypatch):
-    """A real DuckDB, a live Postgres, the flag on and every reader of the
-    buyers on postgres — the precondition without which the flag moves
-    nothing."""
-    from core.store import AnalyticsStore
-
-    for c in write_chains.WRITE_CHAINS:
-        monkeypatch.delenv(c.WRITE_ENV, raising=False)
+async def pool(monkeypatch):
     monkeypatch.setenv("KS_PG_DSN", DSN)
-    for reader in READERS:
-        monkeypatch.setenv(reader, "postgres")
-    monkeypatch.setenv(chain.WRITE_ENV, "postgres")
-    store = AnalyticsStore()
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
-    await _clean(pool)
-    with patch("core.pg.get_pool", new=AsyncMock(return_value=pool)), \
+    live = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
+    await _clean(live)
+    with patch("core.pg.get_pool", new=AsyncMock(return_value=live)), \
          patch("core.pg.require_revision", new=AsyncMock()):
-        yield store, pool, monkeypatch
-    await _clean(pool)
-    await pool.close()
+        yield live
+    await _clean(live)
+    await live.close()
+
+
+async def _held(pool, names, *, owned=True):
+    """Buyers the worker landed and nobody has decided: `{id: name}`. The
+    chain's owner rows stand, without which it writes nothing; left out, one
+    derivation's claim of them would make every other wait."""
+    async with pool.acquire() as conn:
+        if owned:
+            await chain_latch.claim(conn, chain.CHAIN_TABLES,
+                                    chain_latch.latch(chain.CHAIN, chain.WRITE_ENV))
+        await conn.executemany("INSERT INTO bronze.buyers (id, full_name) VALUES ($1, $2)",
+                               list(names.items()))
 
 
 async def _verdicts(pool):
@@ -79,106 +72,99 @@ async def _verdicts(pool):
             "decided_at FROM app.buyer_gender ORDER BY buyer_id")}
 
 
-
-
-class TestABuyerLandsWithItsContactsAndItsVerdict:
+class TestTheDerivation:
     @pytest.mark.asyncio
-    async def test_one_transaction_three_tables_and_duckdb_untouched(self, stores):
-        store, pool, _env = stores
-        written = await pg_buyers_write.upsert_buyers([_buyer(1), _buyer(2, "Іван Коваль")])
-        assert written == 2
-        async with pool.acquire() as conn:
-            buyers = await conn.fetch(
-                "SELECT id, full_name, xmin::text AS x FROM bronze.buyers ORDER BY id")
-            contacts = await conn.fetch(
-                "SELECT buyer_id, value FROM bronze.buyer_contacts ORDER BY buyer_id")
-        assert [(r["id"], r["full_name"]) for r in buyers] == [
-            (1, "Олена Петренко"), (2, "Іван Коваль")]
-        assert [r["buyer_id"] for r in contacts] == [1, 2]
+    async def test_a_buyer_with_no_verdict_is_decided_and_the_chain_claimed(self, pool):
+        await _held(pool, {1: "Олена Петренко", 2: "Іван Коваль"}, owned=False)
+        out = await chain.derive_gender_pg()
+        assert (out["error"], out["pending"], out["written"]) == (None, 2, 2)
         verdicts = await _verdicts(pool)
         assert verdicts[1]["gender"] == "f" and verdicts[2]["gender"] == "m"
         assert chain_latch.latched(chain.CHAIN)
+        stamp = chain_latch.latched_at(chain.CHAIN)
+        assert await chain_latch.read_owners(pool) == {t: stamp for t in chain.CHAIN_TABLES}
 
     @pytest.mark.asyncio
-    async def test_decided_at_is_the_writers_utc_clock_not_postgres_now(self, stores):
-        store, pool, _env = stores
+    async def test_decided_at_is_the_web_processs_utc_clock_not_postgres_now(self, pool):
         stamp = datetime(2026, 9, 30, 12, 0, tzinfo=timezone.utc)
+        await _held(pool, {1: "Олена Петренко"})
         with patch.object(chain, "_now_utc", return_value=stamp):
-            await pg_buyers_write.upsert_buyers([_buyer(1)])
+            await chain.derive_gender_pg()
         assert (await _verdicts(pool))[1]["decided_at"] == stamp
 
     @pytest.mark.asyncio
-    async def test_an_equal_verdict_is_not_rewritten(self, stores):
-        """`decided_at` is the moment the answer last changed, and the
-        copy-back orders two versions of a verdict by it."""
-        store, pool, _env = stores
+    async def test_an_equal_verdict_is_not_rewritten(self, pool):
+        """`decided_at` is the moment the answer last changed."""
         first = datetime(2026, 9, 1, tzinfo=timezone.utc)
+        await _held(pool, {1: "Олена Петренко"})
         with patch.object(chain, "_now_utc", return_value=first):
-            await pg_buyers_write.upsert_buyers([_buyer(1)])
+            await chain.derive_gender_pg()
         with patch.object(chain, "_now_utc", return_value=first + timedelta(days=1)):
-            await pg_buyers_write.upsert_buyers([_buyer(1)])
+            out = await chain.derive_gender_pg(rebuild_all=True)
+        assert (out["pending"], out["written"]) == (1, 0)
         assert (await _verdicts(pool))[1]["decided_at"] == first
 
     @pytest.mark.asyncio
-    async def test_a_rename_is_decided_again(self, stores):
-        store, pool, _env = stores
-        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко")])
-        await pg_buyers_write.upsert_buyers([_buyer(1, "Іван Петренко")])
-        assert (await _verdicts(pool))[1]["gender"] == "m"
+    async def test_a_humans_decision_is_never_overwritten(self, pool):
+        """Not chosen by a full re-derivation, and not written over when it
+        lands after one has chosen."""
+        from core.gender import classify
 
-    @pytest.mark.asyncio
-    async def test_a_humans_decision_is_never_overwritten(self, stores):
-        store, pool, _env = stores
-        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко")])
+        await _held(pool, {1: "Олена Петренко"})
+        await chain.derive_gender_pg()
         async with pool.acquire() as conn:
             await conn.execute(
                 "UPDATE app.buyer_gender SET gender = 'm', override_by_human = TRUE "
                 "WHERE buyer_id = 1")
-        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Коваль")])
+        assert (await chain.derive_gender_pg(rebuild_all=True))["pending"] == 0
+        async with pool.acquire() as conn:
+            written = await chain._write_gender_rows(
+                conn, [(1, "Олена Петренко", classify("Олена Петренко"))],
+                datetime.now(timezone.utc))
+        assert written == 0
         verdict = (await _verdicts(pool))[1]
         assert verdict["gender"] == "m" and verdict["override_by_human"] is True
-        assert (await chain.derive_gender_pg(rebuild_all=True))["error"] is None
-        assert (await _verdicts(pool))[1]["gender"] == "m"
 
     @pytest.mark.asyncio
-    async def test_a_buyer_named_twice_in_a_batch_is_the_last_one(self, stores):
-        """Twice in one statement, Postgres refuses the verdicts' ON CONFLICT
-        DO UPDATE outright; DuckDB's INSERT OR REPLACE keeps the last."""
-        store, pool, _env = stores
-        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко"),
-                                   _buyer(1, "Іван Петренко")])
+    async def test_the_verdicts_the_worker_marked_stale_are_decided_again(self, pool):
+        """What the worker leaves of a portion whose verdicts Postgres refused:
+        its own statement marks them, and only this derivation decides them.
+        Kills: a mark the derivation does not select — a renamed buyer would
+        keep the old name's verdict for good."""
+        contract = json.loads((Path(__file__).resolve().parents[2] / "rust" / "contract"
+                               / "buyers.json").read_text(encoding="utf-8"))
+        await _held(pool, {1: "Олена Петренко", 2: "Марія Шевченко"})
+        await chain.derive_gender_pg()
         async with pool.acquire() as conn:
-            assert await conn.fetchval(
-                "SELECT full_name FROM bronze.buyers WHERE id = 1") == "Іван Петренко"
+            await conn.execute("UPDATE bronze.buyers SET full_name = 'Іван Петренко' "
+                               "WHERE id = 1")
+            await conn.execute(contract["stale_verdicts_sql"], [1])
+        out = await chain.derive_gender_pg()
+        assert (out["pending"], out["written"]) == (1, 1)
         assert (await _verdicts(pool))[1]["gender"] == "m"
 
 
 class TestAVerdictLandsOnlyBesideItsName:
     @pytest.mark.asyncio
-    async def test_the_statement_drops_a_verdict_for_a_name_nobody_holds(self, stores):
+    async def test_the_statement_drops_a_verdict_for_a_name_nobody_holds(self, pool):
         from core.gender import classify
 
-        store, pool, _env = stores
-        await pg_buyers_write.upsert_buyers([_buyer(1, "Іван Петренко")])
+        await _held(pool, {1: "Іван Петренко"})
         async with pool.acquire() as conn:
-            await conn.execute("DELETE FROM app.buyer_gender")
             written = await chain._write_gender_rows(
                 conn, [(1, "Олена Петренко", classify("Олена Петренко"))],
                 datetime.now(timezone.utc))
         assert written == 0 and await _verdicts(pool) == {}
 
     @pytest.mark.asyncio
-    async def test_a_rename_that_commits_mid_derivation_is_seen(self, stores):
+    async def test_a_rename_that_commits_mid_derivation_is_seen(self, pool):
         """The critic's a11, run: the derivation read a buyer's old name, and
         a rename is in flight when it writes. Without the share lock the
         INSERT's snapshot still sees the old name and the old name's verdict
         lands at the current rules version — and nothing ever selects that
         buyer again. With it, the derivation waits for the rename and drops
         the verdict."""
-        store, pool, _env = stores
-        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко")])
-        async with pool.acquire() as conn:
-            await conn.execute("DELETE FROM app.buyer_gender")
+        await _held(pool, {1: "Олена Петренко"})
 
         renamer = await pool.acquire()
         tx = renamer.transaction()
@@ -198,11 +184,8 @@ class TestAVerdictLandsOnlyBesideItsName:
         assert await _verdicts(pool) == {}, "the old name's verdict landed"
 
     @pytest.mark.asyncio
-    async def test_two_derivations_over_one_set_agree(self, stores):
-        store, pool, _env = stores
-        await pg_buyers_write.upsert_buyers([_buyer(i, "Олена Петренко") for i in range(1, 40)])
-        async with pool.acquire() as conn:
-            await conn.execute("DELETE FROM app.buyer_gender")
+    async def test_two_derivations_over_one_set_agree(self, pool):
+        await _held(pool, {i: "Олена Петренко" for i in range(1, 40)})
         a, b = await asyncio.wait_for(asyncio.gather(
             chain.derive_gender_pg(), chain.derive_gender_pg()), 20)
         assert a["error"] is None and b["error"] is None
@@ -210,102 +193,9 @@ class TestAVerdictLandsOnlyBesideItsName:
         assert len(await _verdicts(pool)) == 39
 
     @pytest.mark.asyncio
-    async def test_nothing_pending_latches_nothing(self, stores):
-        store, pool, env = stores
+    async def test_nothing_pending_latches_nothing(self, pool):
         assert (await chain.derive_gender_pg())["pending"] == 0
         assert not chain_latch.marker_path(chain.CHAIN).exists()
-
-
-class TestABuyerPostgresRefuses:
-    @pytest.mark.asyncio
-    async def test_it_is_skipped_by_id_and_the_rest_land(self, stores, caplog):
-        """A lone surrogate passes every check the parse makes, and asyncpg
-        refuses it as a DataError. Refused before the latch now (review of
-        PR-3); the rest of the batch lands."""
-        store, pool, _env = stores
-        skipped = []
-        poisoned = _buyer(2, "Олена \ud800 Петренко")
-        with caplog.at_level(logging.ERROR, logger=chain.__name__):
-            written = await pg_buyers_write.upsert_buyers(
-                [_buyer(1), poisoned, _buyer(3)], skipped_out=skipped)
-        assert written == 2 and skipped == [2]
-        async with pool.acquire() as conn:
-            ids = [r["id"] for r in await conn.fetch(
-                "SELECT id FROM bronze.buyers ORDER BY id")]
-        assert ids == [1, 3]
-        assert set(await _verdicts(pool)) == {1, 3}
-        assert "\ud800" not in caplog.text, "a value reached the log"
-
-    @pytest.mark.parametrize("poison", ["numeric", "surrogate"])
-    @pytest.mark.asyncio
-    async def test_a_first_batch_of_only_refused_buyers_leaves_no_marker(
-            self, stores, poison):
-        """What the driver would refuse whole is refused before the latch, so
-        the flip is not spent on a batch that writes nothing."""
-        store, _pool, _env = stores
-        skipped = []
-        bad = (_buyer(1, loyalty=[{"discount": 5000}]) if poison == "numeric"
-               else _buyer(1, "Олена \ud800"))
-        assert await pg_buyers_write.upsert_buyers([bad], skipped_out=skipped) == 0
-        assert skipped == [1]
-        assert not chain_latch.marker_path(chain.CHAIN).exists()
-
-    @pytest.mark.asyncio
-    async def test_what_nobody_foresaw_is_retried_buyer_by_buyer(self, stores):
-        """A DataError the pre-check could not see: the portion is retried one
-        buyer at a time, the refused one skipped, the rest committed with
-        their owner rows."""
-        from core import pg_buyer_rows
-
-        store, pool, _env = stores
-        real = pg_buyer_rows._write_buyer_rows
-
-        async def refusing_666(conn, rows, contacts):
-            if any(r[0] == 666 for r in rows):
-                raise asyncpg.DataError("invalid input for query argument $1")
-            return await real(conn, rows, contacts)
-
-        skipped = []
-        with patch("core.pg_buyer_rows._write_buyer_rows", new=refusing_666):
-            written = await pg_buyers_write.upsert_buyers(
-                [_buyer(1), _buyer(666), _buyer(3)], skipped_out=skipped)
-        assert written == 2 and skipped == [666]
-        async with pool.acquire() as conn:
-            assert [r["id"] for r in await conn.fetch(
-                "SELECT id FROM bronze.buyers ORDER BY id")] == [1, 3]
-        assert await chain_latch.read_owners(pool)
-
-    @pytest.mark.asyncio
-    async def test_a_cancelled_statement_is_not_retried(self, stores):
-        """The statement timeout firing is not bad data: retrying 500 buyers
-        one by one, each against the same timeout, is the tick held for ten
-        minutes. It raises at once."""
-        store, _pool, _env = stores
-        calls = []
-
-        async def cancelled(conn, rows, contacts):
-            calls.append(len(rows))
-            raise asyncpg.QueryCanceledError("canceling statement due to statement timeout")
-
-        with patch("core.pg_buyer_rows._write_buyer_rows", new=cancelled):
-            with pytest.raises(asyncpg.QueryCanceledError):
-                await pg_buyers_write.upsert_buyers([_buyer(1), _buyer(2)])
-        assert calls == [2]
-
-
-class TestAVerdictThatFailsCostsNoBuyer:
-    @pytest.mark.asyncio
-    async def test_the_buyers_land_and_the_derivation_decides_them_later(self, stores):
-        store, pool, _env = stores
-
-        async def broken(conn, verdicts, decided_at):
-            await conn.execute("SELECT 1/0")
-
-        with patch.object(chain, "_write_gender_rows", new=broken):
-            assert await pg_buyers_write.upsert_buyers([_buyer(1)]) == 1
-        assert await _verdicts(pool) == {}
-        out = await chain.derive_gender_pg()
-        assert out["written"] == 1 and set(await _verdicts(pool)) == {1}
 
 
 class TestTheStandingWatchReadsRealRows:
@@ -314,10 +204,9 @@ class TestTheStandingWatchReadsRealRows:
     PR-3)."""
 
     @pytest.mark.asyncio
-    async def test_each_fact_lands_in_its_field_and_its_finding(self, stores):
+    async def test_each_fact_lands_in_its_field_and_its_finding(self, pool):
         from core import pg_chain_invariants as inv
 
-        store, pool, _env = stores
         async with pool.acquire() as conn:
             await conn.execute(
                 "INSERT INTO bronze.buyers (id, full_name, phone, email) VALUES "

@@ -1,41 +1,52 @@
-"""The one reading of a KeyCRM buyer, for both stores.
+"""A buyer's birthday, read twice by one grammar.
 
-Each writer used to render the Buyer model for itself, and they had drifted: the
-DuckDB writer passed the raw birthday string to DuckDB's CAST, the Postgres
-mirror cut it with `date.fromisoformat(v[:10])`. So `1990-1-5` landed in one
-store and failed the other, and a birthday DuckDB refuses rolled back the whole
-batch — once a minute, taking the offers and stocks syncs behind it along.
+KeyCRM serves whatever somebody typed. The Rust worker reads it and stores an
+unreadable one as NULL; the buyers step counts those by Python's own reading
+(`core.landing_rows.birthday_is_unreadable`), which /api/health publishes. The
+worker is held to the cases of `rust/contract/buyers.json`, and here so is
+Python's copy: read apart, the count would name birthdays the worker stored,
+or miss ones it dropped.
 
-Now both are handed `core.landing_rows.parse_buyers`, which makes them agree by
-construction. What these tests protect is the reading itself: a birthday a
-person could type becomes the date they meant, and one that cannot be a date
-becomes None — never an exception, which cost the batch and the syncs behind
-it. The rule was measured against DuckDB 1.5.5's own CAST when the parser was
-written (80 shapes, the parser's comment); the cases below state its answers.
+What the grammar protects is the reading itself: a birthday a person could
+type becomes the date they meant, and one that cannot be a date becomes None,
+which costs that birthday and nothing else. It was measured against DuckDB
+1.5.5's own CAST when it was written (80 shapes, the parser's comment); the
+literal cases state its answers.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+import json
+from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 
-from core.landing_rows import (
-    BUYER_COLUMNS, UNKNOWN_NAME, ContactRow, _as_date,
-    birthday_is_unreadable, buyer_row, contact_rows, parse_buyers,
-)
+from core.landing_rows import _as_date, birthday_is_unreadable
+
+CONTRACT = json.loads((Path(__file__).resolve().parents[2] / "rust" / "contract"
+                       / "buyers.json").read_text(encoding="utf-8"))["parse_cases"]
+BIRTHDAYS = [case for case in CONTRACT
+             if isinstance(case["payload"], dict) and "birthday" in case["payload"]]
 
 
-class _Buyer:
-    def __init__(self, **kw):
-        self.id = kw.pop("id", 1)
-        for field in BUYER_COLUMNS:
-            if field != "id":
-                setattr(self, field, None)
-        self.full_name = "Олена Петренко"
-        self.phones = None
-        self.emails = None
-        for k, v in kw.items():
-            setattr(self, k, v)
+class TestTheWorkersCases:
+    @pytest.mark.parametrize("case", BIRTHDAYS, ids=[c["label"] for c in BIRTHDAYS])
+    def test_a_birthday_reads_as_the_worker_reads_it(self, case):
+        """Kills: a rule moved in Python's copy alone."""
+        typed, worker = case["payload"]["birthday"], case["python"]
+        if "error" in worker:
+            # A year past C's int: the worker refuses the batch it comes in.
+            with pytest.raises(OverflowError):
+                birthday_is_unreadable(typed)
+            return
+        read = _as_date(typed)
+        assert (read and read.isoformat()) == worker["row"]["birthday"]
+        assert birthday_is_unreadable(typed) is worker["unreadable_birthday"]
+
+    def test_the_contract_holds_birthdays_of_both_kinds(self):
+        """Not vacuous: the file still carries read and unread ones."""
+        unread = [c["python"].get("unreadable_birthday") for c in BIRTHDAYS]
+        assert unread.count(True) >= 10 and unread.count(False) >= 10
 
 
 class TestBirthdays:
@@ -59,7 +70,7 @@ class TestBirthdays:
         ("\xa01990-01-05", None),                # a no-break space in front
     ])
     def test_a_birthday_reads_as_a_date_or_none(self, text, expected):
-        assert buyer_row(_Buyer(birthday=text)).birthday == expected
+        assert _as_date(text) == expected
         assert birthday_is_unreadable(text) is (expected is None)
 
     def test_a_date_or_datetime_passes_through(self):
@@ -75,65 +86,3 @@ class TestBirthdays:
     def test_no_birthday_is_not_an_unreadable_one(self):
         assert not birthday_is_unreadable(None)
         assert not birthday_is_unreadable("1990-01-05")
-
-
-class TestTheRow:
-    def test_nul_is_stripped_from_every_text_value(self):
-        row = buyer_row(_Buyer(
-            full_name="Оле\x00на", note="a\x00b", phone="\x00+380", email="e\x00@x",
-            company_name="c\x00", city="Київ\x00", region="\x00r",
-            loyalty_program_name="p\x00", loyalty_level_name="l\x00"))
-        texts = [v for v in row if isinstance(v, str)]
-        assert texts and not any("\x00" in v for v in texts)
-        assert row.full_name == "Олена"
-
-    @pytest.mark.parametrize("name", ["", "   ", "\t\n", "\x00\x00", None])
-    def test_a_blank_name_is_the_unknown_one(self, name):
-        assert buyer_row(_Buyer(full_name=name)).full_name == UNKNOWN_NAME
-
-    def test_a_real_name_is_kept_exactly_padding_and_all(self):
-        # Only blank becomes Unknown. Trimming a real name would rewrite a
-        # value both stores already hold and make it a difference.
-        assert buyer_row(_Buyer(full_name=" Олена ")).full_name == " Олена "
-
-    def test_an_unreadable_birthday_is_none_and_the_row_still_builds(self):
-        assert buyer_row(_Buyer(birthday="1990-02-30")).birthday is None
-
-    def test_timestamps_stay_strict(self):
-        stamp = datetime(2026, 8, 27, 12, tzinfo=timezone.utc)
-        assert buyer_row(_Buyer(created_at=stamp)).created_at == stamp
-        with pytest.raises(ValueError):
-            buyer_row(_Buyer(created_at="вчора ввечері"))
-
-
-class TestContactsAsTheyHaveAlwaysBeenWritten:
-
-    def test_an_object_or_list_among_the_phones_is_skipped_not_raised(self):
-        """KeyCRM documents strings. An object used to reach DuckDB as a bound
-        parameter and be coerced to text; in the dict that collapses duplicates
-        it cannot even be hashed, and the whole portion would fail."""
-        buyer = _Buyer(phones=["p", {"v": "q"}, ["a"]], phone={"v": "q"})
-        assert contact_rows(buyer) == [ContactRow(1, "phone", "p", True)]
-        assert buyer_row(buyer).phone is None     # Postgres would refuse a dict
-        assert parse_buyers([buyer]).rows[0].id == 1
-
-    def test_a_number_is_kept_as_its_digits(self):
-        rows = contact_rows(_Buyer(phones=[380501112233]))
-        assert rows == [ContactRow(1, "phone", "380501112233", True)]
-
-    def test_nul_in_a_contact_is_stripped_and_an_all_nul_one_skipped(self):
-        rows = contact_rows(_Buyer(phones=["+38\x0050", "\x00"], emails=["a@b.ua"]))
-        assert rows == [ContactRow(1, "phone", "+3850", True),
-                        ContactRow(1, "email", "a@b.ua", True)]
-
-
-class TestTheBatch:
-    def test_unreadable_birthdays_are_reported_by_id_only(self):
-        parsed = parse_buyers([
-            _Buyer(id=7, birthday="1990-01-05"),
-            _Buyer(id=8, birthday="0000-00-00"),
-            _Buyer(id=9, birthday=None),
-        ])
-        assert parsed.unreadable_birthdays == [8]
-        assert [r.id for r in parsed.rows] == [7, 8, 9]
-        assert [bid for bid, _ in parsed.contacts] == [7, 8, 9]

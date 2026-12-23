@@ -42,12 +42,16 @@ def _declares_a_write_chain(path: pathlib.Path) -> bool:
     return {"CHAIN_TABLES", "_latch"} <= names
 
 
+def _module_chains() -> list:
+    from core.write_chains import WRITE_CHAINS, WorkerChain
+
+    return [c for c in WRITE_CHAINS if not isinstance(c, WorkerChain)]
+
+
 class TestEveryWriteChainIsRegistered:
     def test_the_walk_finds_them_all_and_the_registry_holds_them_all(self):
-        from core import write_chains
-
         found = {p.stem for p in CORE.glob("*.py") if _declares_a_write_chain(p)}
-        registered = {m.__name__.rsplit(".", 1)[-1] for m in write_chains.WRITE_CHAINS}
+        registered = {m.__name__.rsplit(".", 1)[-1] for m in _module_chains()}
         assert found, "the walk found no write chain — it is not looking"
         assert found == registered, (
             f"declared but not registered: {sorted(found - registered)}; "
@@ -59,7 +63,18 @@ class TestEveryWriteChainIsRegistered:
         the registry above to be proven rather than assumed."""
         found = {p.stem for p in CORE.glob("*.py") if _declares_a_write_chain(p)}
         assert {"pg_inventory_write", "pg_expenses_write", "pg_goals_write",
-                "pg_expense_types_write"} <= found
+                "pg_buyers_write"} <= found
+
+    def test_two_chains_are_the_workers_whole(self):
+        """Kept under the names the latch markers, `/api/health` and the
+        findings know. Kills: one dropped with its module — its tables would
+        leave the standing watch and nobody could claim them on a new
+        database."""
+        from core.write_chains import WRITE_CHAINS, WorkerChain
+
+        assert {c.CHAIN: c.CHAIN_TABLES for c in WRITE_CHAINS if isinstance(c, WorkerChain)} == {
+            "pg_catalogue_write": ("bronze.products", "bronze.categories"),
+            "pg_expense_types_write": ("bronze.expense_types",)}
 
 
 # ─── The walk: every function that writes bronze.* or app.* in Postgres ─────
@@ -81,23 +96,18 @@ def walk():
 
 
 def _chain_modules() -> set:
-    from core.write_chains import WRITE_CHAINS
-
-    return {c.__name__.replace(".", "/") + ".py" for c in WRITE_CHAINS}
+    return {c.__name__.replace(".", "/") + ".py" for c in _module_chains()}
 
 
 class TestTheWalk:
     def test_the_walk_is_not_vacuous(self, walk):
         """A walk that found nothing, or stopped resolving what it found,
-        would pass every test that reads it. The writers every chain 3–4
-        table goes through, and the archive's capture. (At least 27 writers
-        were found before step 14's S14-13 deleted the shippers and the copies
-        among them.)"""
+        would pass every test that reads it. The repairs' writer of the
+        orders, the archive's capture and the hourly verdicts."""
         writers = walk.writers()
         assert {
-            ("core/pg_landing.py", "_write_rows"),
             ("core/pg_landing.py", "_write_order_rows"),
-            ("core/pg_buyer_rows.py", "_write_buyer_rows"),
+            ("core/pg_buyers_write.py", "_write_gender_rows"),
             ("core/pg_order_versions.py", "capture_versions"),
         } <= set(writers), sorted(writers)
         assert len(writers) >= 15, sorted(writers)
@@ -109,6 +119,50 @@ class TestTheWalk:
         chains = _chain_modules()
         writing = {key[0] for key in walk.writers()}
         assert chains <= writing, chains - writing
+
+
+class TestTheLandingsAreTheWorkers:
+    """Every function in Python that writes a table of К2's landings, and why
+    it does: a repair, or a fact KeyCRM does not serve. The landings
+    themselves are the Rust worker's (step 5c)."""
+
+    PYTHONS = {
+        "bronze.orders": {("core/pg_landing.py", "_write_order_rows")},
+        "bronze.order_products": {("core/pg_landing.py", "_write_order_rows")},
+        "bronze.expenses": set(),
+        "app.expense_deletions": set(),
+        "app.order_versions": {("core/pg_order_versions.py", "capture_versions")},
+        "app.order_backfill_misses": {("core/pg_orders_write.py", "record_backfill_misses")},
+        "bronze.buyers": set(),
+        "bronze.buyer_contacts": set(),
+        "app.buyer_gender": {("core/pg_buyers_write.py", "_write_gender_rows")},
+        "bronze.products": set(),
+        "bronze.categories": set(),
+        "app.catalogue_versions": set(),
+        "bronze.expense_types": set(),
+        "bronze.offers": set(),
+        "bronze.offer_stocks": set(),
+        "app.stock_movements": set(),
+        "bronze.managers": {("core/pg_managers_write.py", "set_manager_retail_status")},
+        "app.manager_classifications": {
+            ("core/pg_managers_write.py", "set_manager_retail_status")},
+    }
+
+    @pytest.mark.parametrize("table", sorted(PYTHONS))
+    def test_python_writes_it_from_there_alone(self, walk, table):
+        """Kills: a second writer of a landing coming back beside the worker,
+        which neither side's locks would hold apart."""
+        assert {key for key, targets in walk.writers().items()
+                if table in targets} == self.PYTHONS[table]
+
+    def test_one_write_beside_them_hides_its_table_from_the_walk(self, walk):
+        """The managers' statistics come rendered from `core.sql_dialect`.
+        Kills: a second writer whose table the walk cannot read, in any module
+        that writes a landing's."""
+        modules = {key[0] for keys in self.PYTHONS.values() for key in keys}
+        assert {key for key, targets in walk.writers().items()
+                if key[0] in modules and "{?}" in targets} == {
+            ("core/pg_managers_write.py", "update_manager_stats")}
 
 
 def _targets_of(source: str, name: str) -> set:
@@ -308,11 +362,10 @@ def _chains_splitting_the_order_tables(chains) -> list:
 
 
 class TestOwnershipOfTheOrderTablesPassesAsAUnit:
-    """Why the two order tables are one chain's. Not that they ship together —
-    `write_orders`' core with `replace_products=False` writes headers alone
-    every day, from the 05:15 status refresh and the comment backfills (the
-    comment ship until step 14's S14-09) — but that whoever takes the
-    headers takes their line items: a chain declares both or neither. Walked
+    """Why the two order tables are one chain's. Not that they are written
+    together — the 05:15 refresh and the comment restore write headers alone —
+    but that whoever takes the headers takes their line items: a chain
+    declares both or neither. Walked
     over the real registry, which `TestEveryWriteChainIsRegistered` holds equal
     to every module that declares a chain."""
 
@@ -327,37 +380,22 @@ class TestOwnershipOfTheOrderTablesPassesAsAUnit:
 
         for tables in ((ORDERS,), (LINES,), (LINES, "app.something_else")):
             fake = types.ModuleType("core.pg_orders_write")
-            fake.CHAIN_TABLES = tables
+            fake.CHAIN, fake.CHAIN_TABLES = "pg_orders_write", tables
             assert _chains_splitting_the_order_tables((fake,)) == ["pg_orders_write"]
         whole = types.ModuleType("core.pg_orders_write")
-        whole.CHAIN_TABLES = (ORDERS, LINES)
+        whole.CHAIN, whole.CHAIN_TABLES = "pg_orders_write", (ORDERS, LINES)
         assert _chains_splitting_the_order_tables((whole,)) == []
 
 
 class TestTheOrderWatchesOutliveTheStandDown:
-    """The 23.09 question (DN-22a's review), settled in DN-22b (the stand-down
-    itself went with the sync's mirror in step 14's S14-09 and S14-13): when a chain
-    owns the order tables, the stand-down cuts the sync's mirror off from
-    `write_orders` — and `write_orders` is the only thing that moves the
-    `bronze.orders` watermark the canary pages on (`mirror_stale`, 8 h) and
-    the only thing that writes `app.order_versions`, whose liveness check
-    files `order_versions_stalled` (CRITICAL). Either the two watches learn to
-    read the stand-down, or the chain's writer keeps feeding both.
-
-    The writer keeps feeding both. The chain-3 writer ships through
-    `write_orders`, because nothing else may write the order tables or the
-    archive: the capture must land in the transaction that writes the row
-    (`core/pg_order_versions.py`), and a second writer of `bronze.orders`
-    beside it is exactly what `order_versions_missing` already reports as
-    "something is writing bronze.orders without going through write_orders".
-    So the watermark keeps moving and the archive keeps being written under
-    the chain, and both watches keep meaning what they say. Teaching them the
-    stand-down instead would blind the one liveness check on the one table
-    nothing can rebuild, at the moment its writer changes hands.
-
-    Pinned here, from the walk: the order tables and the archive each have
-    one writer — a chain module included, which the registry walk would
-    otherwise excuse as a destination."""
+    """Two watches read what a write of the orders leaves: the canary the
+    `bronze.orders` watermark (`mirror_stale`, 8 h), and the archive's liveness
+    check `app.order_versions` (`order_versions_stalled`, CRITICAL). The Rust
+    worker feeds both, held by the К2 harness. Python's repairs must feed them
+    too: a restored header whose version was not captured in its own
+    transaction is what `order_versions_missing` reports, on the one table
+    nothing can rebuild. Pinned here, from the walk: in Python the order tables
+    and the archive each have one writer."""
 
     ORDER_TABLES = {ORDERS, LINES}
     ARCHIVE = "app.order_versions"
@@ -366,10 +404,8 @@ class TestTheOrderWatchesOutliveTheStandDown:
         return {key for key, targets in walk.writers().items()
                 if targets & set(tables)}
 
-    # Since chain 3's PR-1 the statements live in `_write_order_rows`, on the
-    # caller's transaction: `write_orders` runs them for every path that
-    # ships DuckDB's orders, and chain 3's writer for its own. Still one
-    # writer — the chain module spells no statement against these tables.
+    # On the caller's transaction: the chain module spells no statement against
+    # these tables.
     CORE = ("core/pg_landing.py", "_write_order_rows")
 
     def test_the_order_tables_have_one_writer(self, walk):
@@ -386,11 +422,13 @@ class TestTheOrderWatchesOutliveTheStandDown:
         canary reads and a version for an order it has not seen."""
         from core.landing_rows import landed_orders
         from core.mirror_reconciliation import WATCHED_MIRRORS
-        from core.pg_landing import write_orders
+        from core.pg_landing import _write_order_rows
         from core.pg_order_versions import TABLE
 
         orders, products = landed_orders([_order(1)])
-        await write_orders(orders, products, replace_products=True)
+        async with pool.acquire() as conn, conn.transaction():
+            await _write_order_rows(conn, orders, products, replace_products=True,
+                                    version_kind="backfill")
         assert ORDERS in WATCHED_MIRRORS
         assert any("INSERT INTO meta.mirror_state" in s for s in pool.sql)
         assert pool.wrote(TABLE)
@@ -398,19 +436,13 @@ class TestTheOrderWatchesOutliveTheStandDown:
 
 class TestEveryChainNamesItselfOnce:
     """`CHAIN` is the string the latch, the owner rows, health and the canary
-    key on; `chain_name` is what the registry derives from the module. A chain
-    whose two disagree is held down by its owner rows while the health block
-    and the canary look for it under the other name and see nothing — found
-    reviewing chain 4's plan, before a third chain could be the first to do it.
-    """
+    key on. A module that names itself otherwise is held down by its owner
+    rows while the health block and the canary look for it under the other
+    name and see nothing."""
 
-    @pytest.mark.parametrize("chain", __import__(
-        "core.write_chains", fromlist=["WRITE_CHAINS"]).WRITE_CHAINS,
-        ids=lambda c: c.__name__)
-
+    @pytest.mark.parametrize("chain", _module_chains(), ids=lambda c: c.CHAIN)
     def test_chain_is_the_module_basename(self, chain):
-        from core.write_chains import chain_name
-        assert chain.CHAIN == chain_name(chain)
+        assert chain.CHAIN == chain.__name__.rsplit(".", 1)[-1]
 
 
 # ─── The analysts' captures (revision 0036) ──────────────────────────────────
@@ -477,10 +509,14 @@ class TestTheCaptureTables:
     @pytest.mark.parametrize("table", _capture_tables())
     def test_a_capture_has_exactly_its_one_writer(self, capture_walk, table):
         """Kills: a capture whose writer stopped writing it — the call
-        removed, or moved into a module the spec does not name."""
+        removed, or moved into a module the spec does not name. The two that
+        ride on a К2 landing are the Rust worker's: nothing here writes them."""
+        from core.analytics_captures import WORKER
         from core.write_chains import CAPTURE_TABLES
 
-        assert _modules_writing(capture_walk, table) == {_path(CAPTURE_TABLES[table])}
+        writer = CAPTURE_TABLES[table]
+        assert _modules_writing(capture_walk, table) == (
+            set() if writer == WORKER else {_path(writer)})
 
     @pytest.mark.parametrize("table", _key_tables())
     def test_the_key_tables_have_no_writer_yet(self, capture_walk, table):

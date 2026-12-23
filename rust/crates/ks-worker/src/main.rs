@@ -14,6 +14,7 @@
 //! ks-worker k2-replay [--max N]
 //! ks-worker gender --names FILE
 //! ks-worker gender-check
+//! ks-worker catalogue-versions --accept-mass-retirement
 //! ks-worker utm --comments FILE
 //! ks-worker derive --target shadow [--force] [--seed]
 //! ks-worker run
@@ -49,6 +50,12 @@
 //! (`ks_worker::gender::check`), and prints the counts, the differences by
 //! kind and the buyers' ids of each, never a name. Exit 0 when every one
 //! agrees, 1 on a difference, 2 when the check could not run.
+//!
+//! `catalogue-versions --accept-mass-retirement` keeps the catalogue's history
+//! once without its mass-delete guard (`ks_worker::catalogue_versions`), for a
+//! retirement a person has confirmed in KeyCRM: `{"catalogue_versions": n}`,
+//! or `{"error": …}` and exit 1. Every products write keeps the history by
+//! itself, guard and all.
 //!
 //! `expense-types` is К2's first table (`ks_worker::landing::expense_types`):
 //! the KeyCRM payloads in FILE, a JSON list as Python's full sync hands it
@@ -144,6 +151,7 @@ const USAGE: &str = "usage:
   ks-worker k2-live
   ks-worker gender --names FILE
   ks-worker gender-check
+  ks-worker catalogue-versions --accept-mass-retirement
   ks-worker utm --comments FILE
   ks-worker derive --target shadow [--force] [--seed]
   ks-worker run";
@@ -382,6 +390,34 @@ async fn k2_replay_once(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+async fn accept_mass_retirement(args: &[String]) -> ExitCode {
+    if args != ["--accept-mass-retirement"] {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    let kept = match PgSettings::from_env() {
+        Err(error) => Err(error.to_string()),
+        Ok(settings) => {
+            let pool = settings.pool();
+            let kept =
+                ks_worker::catalogue_versions::accept_mass_retirement(&pool, settings.timeout)
+                    .await;
+            pool.close().await;
+            kept
+        }
+    };
+    match kept {
+        Ok(versions) => {
+            println!("{}", json!({ "catalogue_versions": versions }));
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            println!("{}", json!({ "error": why }));
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -859,6 +895,7 @@ async fn main() -> ExitCode {
         Some("k2-live") => k2_live_alone().await,
         Some("gender") => gender_names(&args[1..]),
         Some("gender-check") => gender_check(&args[1..]).await,
+        Some("catalogue-versions") => accept_mass_retirement(&args[1..]).await,
         Some("utm") => utm_comments(&args[1..]),
         Some("derive") => derive_once(&args[1..]).await,
         Some("run") => run().await,

@@ -177,6 +177,10 @@ class CaptureSpec:
         return None if self.cadence is None else self.cadence + self.grace
 
 
+# Who writes a capture that rides on a К2 landing: the Rust worker, by the same
+# `KS_ANALYTICS_CAPTURES` (`capture.rs` stamps it as `_stamp_failed` does).
+WORKER = "the Rust worker (ks-worker)"
+
 # The seven captures of revision 0036. The four key tables beside them have
 # no writer in this build (`write_chains.KEY_TABLES`).
 CAPTURES: Dict[str, CaptureSpec] = {
@@ -186,9 +190,10 @@ CAPTURES: Dict[str, CaptureSpec] = {
         "core.pg_inventory_write", IN_TRANSACTION,
         cadence=timedelta(days=1), grace=timedelta(hours=2),
         history="cost history"),
-    # Chain 6's hourly products step writes the whole catalogue every hour.
+    # The whole catalogue is written every hour, and its history after it, by
+    # the Rust worker (`rust/crates/ks-worker/src/catalogue_versions.rs`).
     "app.catalogue_versions": CaptureSpec(
-        "core.pg_catalogue_write", OWN_TRANSACTION,
+        WORKER, OWN_TRANSACTION,
         cadence=timedelta(hours=1), grace=timedelta(hours=2), self_checked=True,
         history="catalogue history"),
     # Chain 7b-3's training, Mon and Thu 03:30: Thu to Mon is the longest
@@ -209,7 +214,7 @@ CAPTURES: Dict[str, CaptureSpec] = {
     # Chain 3's delete of expenses KeyCRM stopped listing (O2 (a)): it runs
     # only when an order is re-fetched without one.
     "app.expense_deletions": CaptureSpec(
-        "core.pg_orders_write", IN_TRANSACTION, cadence=None,
+        WORKER, IN_TRANSACTION, cadence=None,
         history="deleted-expense log"),
     # A daily job of its own; six hours of grace for GA4's quota.
     "app.ga4_funnel": CaptureSpec(

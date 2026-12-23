@@ -25,7 +25,6 @@ privileges are exactly what its statements do.
 """
 from __future__ import annotations
 
-import importlib
 import importlib.util
 import json
 import re
@@ -50,18 +49,9 @@ LANDING_SHADOWS = {
     for p in sorted(LANDING.glob("*.rs"))
     for name in re.findall(r'^pub const SHADOW_[A-Z_]+: &str = "([a-z_]+\.[a-z_]+)";',
                            p.read_text(), re.M)}
-# Each landing module, and the harness that writes its shadows beside the
-# live tables Python writes.
-K2_HARNESSES = {
-    "buyers.rs": "tests.integration.test_rust_k2_buyers",
-    "categories.rs": "tests.integration.test_rust_k2_categories",
-    "expense_types.rs": "tests.integration.test_rust_k2_expense_types",
-    "managers.rs": "tests.integration.test_rust_k2_managers",
-    "offers.rs": "tests.integration.test_rust_k2_offers",
-    "orders.rs": "tests.integration.test_rust_k2_orders",
-    "products.rs": "tests.integration.test_rust_k2_products",
-    "stocks.rs": "tests.integration.test_rust_k2_stocks",
-}
+# The landing modules.
+K2_LANDINGS = ("buyers.rs", "categories.rs", "expense_types.rs", "managers.rs", "offers.rs",
+               "orders.rs", "products.rs", "stocks.rs")
 
 
 # The revision that brought К2's shadow and journal to production, and grants
@@ -185,18 +175,12 @@ def test_insert_and_update_on_exactly_what_it_writes():
 
 
 def test_k2s_shadows_and_journal_are_the_revisions():
-    """Each К2 shadow is granted by revision 0041 and by its harness, with the
-    same statements, and by nothing in this file. The worker writes the
-    shadows as this login in the harness, so a grant it lacks fails there.
-    Every statement is rendered from the shadows' names, never from the live
-    tables'. The journal it replays is read, and only its stamp written."""
-    assert {p.name for p in LANDING.glob("*.rs")} - {"mod.rs"} == set(K2_HARNESSES)
-    harnesses = [importlib.import_module(name) for name in K2_HARNESSES.values()]
-    shadows = {shadow: live for k2 in harnesses for shadow, live in k2.SHADOWS.items()}
-    assert LANDING_SHADOWS == set(shadows)
-    for shadow, live in shadows.items():
-        assert shadow == live + "_rust"
-    assert {grant for k2 in harnesses for grant in k2.SHADOW_GRANTS} == {
+    """Each К2 shadow is granted by revision 0041 and by nothing in this file.
+    The journal is read, and only its stamp written."""
+    revision = _revision()
+    assert set(revision.SHADOWS) == LANDING_SHADOWS
+    assert all(shadow.endswith("_rust") for shadow in revision.SHADOWS)
+    assert set(revision.SHADOW_GRANTS) == {
         "GRANT USAGE ON SCHEMA bronze TO ks_rust_worker",
         # A buyer's contacts are deleted and written again, never updated.
         "GRANT SELECT, INSERT, DELETE ON bronze.buyer_contacts_rust TO ks_rust_worker",
@@ -221,10 +205,6 @@ def test_k2s_shadows_and_journal_are_the_revisions():
         "GRANT USAGE, SELECT, UPDATE ON SEQUENCE app.stock_movements_rust_id_seq "
         "TO ks_rust_worker",
     }
-    revision = _revision()
-    assert set(revision.SHADOW_GRANTS) == {
-        grant for k2 in harnesses for grant in k2.SHADOW_GRANTS}
-    assert set(revision.SHADOWS) == LANDING_SHADOWS
     assert set(revision.JOURNAL_GRANTS) == {
         "GRANT SELECT ON meta.k2_journal, meta.k2_payloads TO ks_rust_worker",
         "GRANT UPDATE (replayed_at, answer) ON meta.k2_journal TO ks_rust_worker",
@@ -233,7 +213,7 @@ def test_k2s_shadows_and_journal_are_the_revisions():
     assert replay.count("UPDATE meta.k2_journal") == 1
     assert '"UPDATE meta.k2_journal SET replayed_at = now(), answer = $2::jsonb ' in replay
     assert "bronze" not in STATEMENTS
-    for module in K2_HARNESSES:
+    for module in K2_LANDINGS:
         source = (LANDING / module).read_text()
         assert "LazyLock::new(|| upsert_sql(SHADOW_TABLE))" in source, module
     managers = (LANDING / "managers.rs").read_text()
@@ -262,7 +242,7 @@ def test_k2s_shadows_and_journal_are_the_revisions():
                           "synced_sql(LIVE_", "levels_sql(LIVE_",
                           "products_sql(offers::LIVE_", "movements_sql(LIVE_",
                           "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
-        for module in K2_HARNESSES:
+        for module in K2_LANDINGS:
             if rendered_live in _module_source(module):
                 ported = LIVE_WRITES.get(module, ("", ()))[1]
                 assert any(rendered_live in mine for mine in ported), (module, rendered_live)

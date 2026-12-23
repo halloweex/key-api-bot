@@ -1,18 +1,13 @@
-//! The Rust product load against the Python one's own answers.
+//! The worker's products landing against its specification.
 //!
-//! `contract/products.json` is exported from the Python app by
-//! `tests/rust_k2_products_contract.py`, and
-//! `tests/unit/test_rust_k2_products_contract.py` fails the Python suite the
-//! day the app parses, judges or writes the products differently. Then this
-//! fails until the Rust side follows: the table, its columns, the brand's
-//! field, the price's NUMERIC, the upsert, the watermark that stamps the
-//! shadow's state row, every other statement of Python's transaction and the
-//! history after it, what every payload parses to and the column that
-//! refuses it; and, for the live write (К2 step 4), Python's transaction in
-//! its order and the history's statements, sentences and switch. What a
-//! price is stored as, and the batch's rules, are the harness's to prove
-//! (`tests/integration/test_rust_k2_products.py`, and
-//! `tests/integration/test_rust_k2_live.py` for the live write).
+//! `contract/products.json` is what Python's writer of this landing did, exported
+//! from the app until К2 step 5c deleted that writer. It is frozen, and it is
+//! what the landing must do: the tables and columns, the statements and their
+//! order in the write's transaction, and what every payload parses to and the
+//! column that refuses it. A change to the landing changes that file by hand,
+//! in the same commit. Python's names here are the deleted writer's. What the
+//! write leaves in a real Postgres is the harness's to prove
+//! (`tests/integration/test_rust_k2_live.py`).
 
 use ks_core::watermark;
 use ks_worker::catalogue_versions::{self, Failure, Refused};

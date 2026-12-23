@@ -107,23 +107,17 @@ class TestEveryWriterOfASourceRaisesTheSignal:
         assert found, "the walk found no writer at all — it is not looking"
         assert found == set(pg_derivation.MARK_SITES), found
 
-    # The cores that write a source table on their CALLER's transaction. Chain
-    # 3's PR-1 moved the order statements into `_write_order_rows` (and the
-    # expenses' into `_write_rows`) for the same reason chain 4 moved the
-    # buyers': the chain's owner row must share an `xmin` with its row.
-    CALLER_TRANSACTION_CORES = ("_write_buyer_rows", "_write_order_rows", "_write_rows")
+    # The core that writes a source table on its CALLER's transaction: a
+    # chain's owner row must share an `xmin` with its row.
+    CALLER_TRANSACTION_CORES = ("_write_order_rows",)
 
     @pytest.mark.parametrize("core_name", CALLER_TRANSACTION_CORES)
-    def test_every_caller_of_the_buyers_writer_owns_the_transaction(self, core_name):
-        """`pg_buyer_rows._write_buyer_rows` writes on its CALLER's transaction
-        and opens a savepoint around nothing but the mark, so the check below
-        passes on it whether or not the rows and the mark share a transaction.
-        Before chain 4's PR-2 the registered site was `pg_buyers._write`, whose
-        own transaction held rows, watermarks and mark, and removing it failed
-        that check; the review found the move had left nothing guarding it.
-        So every call of the core — the mirror's today, the chain's next — must
-        sit lexically inside an `async with <x>.transaction()` of the function
-        making it: walked over the tree, not named."""
+    def test_every_caller_of_the_core_owns_the_transaction(self, core_name):
+        """The core opens a savepoint around nothing but the mark, so the check
+        below passes on it whether or not the rows and the mark share a
+        transaction. So every call of it must sit lexically inside an
+        `async with <x>.transaction()` of the function making it: walked over
+        the tree, not named."""
         calls = []
         for root in ("core", "web", "bot", "scripts"):
             for path in (REPO / root).rglob("*.py"):

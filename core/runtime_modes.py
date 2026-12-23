@@ -13,7 +13,7 @@ this one would have inherited the same hole.
 
 So every entry point that can reach a landing writer calls `configure_modes()`
 first: web's startup, before the boot sync; the scheduler, again, which is
-harmless; and the scripts that reach `write_orders`. The test that walked all
+harmless; and the scripts that write a chain's tables. The test that walked all
 three went with the step-14 tombstones (#390); that the call loads the latch
 is held by `tests/unit/test_chain_latch.py`.
 

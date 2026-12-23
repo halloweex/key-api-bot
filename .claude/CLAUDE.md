@@ -16,7 +16,8 @@ key-api-bot/
 │   ├── store.py                 # The analytics store (AnalyticsStore), over Postgres;
 │   │                            # its old name's shim, duckdb_store.py, went at the final stage
 │   ├── repositories/            # Nine mixins composed into AnalyticsStore
-│   ├── pg_*_write.py            # The thirteen write chains, one writer per table set
+│   ├── pg_*_write.py            # The write chains, one writer per table set; К2's
+│   │                            # landings are written by the Rust worker (rust/)
 │   ├── pg_derivation.py         # Silver, Gold and UTM derived in Postgres on a signal
 │   ├── models.py                # Data models (Order, OrderProduct, Buyer, Manager) and the source/status enums
 │   ├── filters.py               # Date period parsing (DateRange, parse_period)
@@ -2752,6 +2753,20 @@ to a Rust worker on its own, and no job runs in two processes at once.
   (`pg_managers_write`), the stock photographs (`pg_inventory_write`), the
   comment and discount restores and the misses' ledger (`pg_orders_write`),
   the hourly gender verdicts (`pg_buyers_write`).
+  Python's landing writers were deleted by step 5c. What a landing must do is
+  in two places since: `rust/contract/<landing>.json`, frozen from those
+  writers (the statements in their order, and what every payload parses to and
+  is refused for; `cargo test -p ks-worker`), and the К2 harness
+  (`rust/harness/k2.sh`, CI's `k2` job), which hands every batch of
+  `tests/k2_batches/` to the worker and compares what it leaves in a real
+  Postgres with what Python's writers left, recorded before they went
+  (`tests/helpers/k2_golden.py`). Neither file is regenerated: a change to a
+  landing changes the contract, and the harness's expectation, by hand in the
+  same commit. Python keeps the orders' reading for the 05:30 reconciliation
+  and the discount backfill, held to the same contract
+  (`tests/unit/test_orders_rules_hold_the_contract.py`). The chains keep their
+  names in the latch, `/api/health` and the findings; the two with no module
+  left are `core.write_chains.CATALOGUE` and `EXPENSE_TYPES`.
   A catalogue write (revision 0044) keeps chain 6's record of its write
   instants, the row `writes:<table>`, through two SECURITY DEFINER functions
   that run the record's statements on that row alone and only the worker's
@@ -3784,11 +3799,10 @@ database to 43 GB.
 
 Three decisions that read as details and are not:
 
-- **The capture runs inside `write_orders`' transaction**, not in
-  `mirror_orders`. The mirror never raises because the backfill can ship what it
-  missed; **this has no backfill and cannot have one**, so it must not inherit
-  that contract. The version and the row it describes land together or neither
-  does.
+- **The capture runs inside the header's transaction**, in the Rust worker's
+  write and in the two backfills' (`pg_landing._write_order_rows`). **It has no
+  backfill and cannot have one.** The version and the row it describes land
+  together or neither does.
 - **It reads the stored row, never the payload.** `manager_comment` is upserted
   as `COALESCE(EXCLUDED, stored)` because it carries UTM attribution, and 32 437
   of 46 685 orders have a value in it. Comparing an incoming payload that omits
@@ -3923,11 +3937,11 @@ warehouse (design revision 3.1, every recommendation approved by the owner on
 | Table | A row is | Written by | When | Bound, a year |
 |---|---|---|---|---|
 | `app.offer_cost_daily` | an offer's `purchased_price` and `price` as the day's per-SKU photograph found them, NULL kept | chain 1, `pg_inventory_write.record_sku_inventory_snapshot` | in the photograph's transaction, once a Kyiv day, `ON CONFLICT DO NOTHING`: a cost changed during day D is D+1's row | ~920 offers × 365 = 336 k rows, 29 MB (measured) |
-| `app.catalogue_versions` | a version of a product's name, brand and category (SCD2), or a tombstone | chain 6, `pg_catalogue_write._capture_versions` | a content diff after each products write, in its own transaction | 1–2 k rows |
+| `app.catalogue_versions` | a version of a product's name, brand and category (SCD2), or a tombstone | the Rust worker (`catalogue_versions.rs`), after chain 6's products | a content diff after each products write, in its own transaction | 1–2 k rows |
 | `app.revenue_prediction_vintages` | a stored forecast row a training replaced, with its `made_at` (NULL kept) | chain 7b-3, `pg_forecast_write.store_predictions` | in the training's transaction, after its lock, before its DELETE | ≤ 61 a training, ~6.3 k rows, < 1 MB |
 | `app.revenue_goal_history` | every goal written: `set`, `reset_to_auto`, `recalculated`; and the goal in force before a write overwrites it, when the history does not end with it | chain 7a, `pg_goals_write.set_goal` | in the goal's transaction, read back from the stored row | tens of rows |
 | `app.order_channel_verdicts` | an order's verdict when it first appeared and each time it moved, with `rule_version` | `pg_utm_parse` | a content diff after each parse commits, in its own transaction | 15–50 k rows, < 10 MB, after a seed of one row per verdict held |
-| `app.expense_deletions` | an expense chain 3 deleted because KeyCRM stopped listing it (O2 (a)) | chain 3, `pg_orders_write` | in the group's transaction, from the DELETE's own `RETURNING` | tens of rows |
+| `app.expense_deletions` | an expense chain 3 deleted because KeyCRM stopped listing it (O2 (a)) | the Rust worker, with chain 3's orders | in the batch's transaction, from the DELETE's own `RETURNING` | tens of rows |
 | `app.ga4_funnel` | a closed day's, ISO week's or month's funnel, by channel group and device, in both scopes | `core/ga4_capture.py`, job `ga4_capture` | daily 02:40, oldest first, 24 periods a run | ~73 k rows, 12 MB (measured), after a backfill of what GA4 still holds |
 
 **Anything that accumulates declares its bound, and these are histories kept
@@ -4041,8 +4055,11 @@ says so too.
   both of the last two full writes (one short write never retires anything)
   or its bronze row gone. More than max(50, 1 %) of the products held live
   tombstoned in one run is refused whole; a genuine mass retirement in KeyCRM
-  holds the refusal until a person who has seen it runs `_capture_versions`
-  with `guard=False` once (its docstring has the line). Repeatable read,
+  holds the refusal until a person who has seen it there runs, once, `docker
+  exec ks-rust-worker ks-worker catalogue-versions --accept-mass-retirement`:
+  the worker's own binary and login, the guard lifted for that run alone and
+  the self-check kept. Nothing is lost while it holds: the accepted run
+  versions what moved since the last kept one. Repeatable read,
   behind a lock on the history table, so two captures queue. The diff
   compares columns, never `row_hash`: the canonical row is not injective
   (NULL and the text `\N` render alike), and deciding by the hash would

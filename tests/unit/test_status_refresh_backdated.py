@@ -24,8 +24,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from core import pg_orders_write
 from core.store import AnalyticsStore
+from core.sync_service import land_orders
 from tests.helpers.app_client import signed_in
 from tests.helpers.orders_sync import (
     keycrm_serving_orders, order_payload, orders_held, orders_in_postgres, versions_of)
@@ -123,8 +123,8 @@ def _keycrm_order(oid, *, created: datetime, ordered: datetime, status_id: int):
 
 
 async def _refresh(store, client, upsert):
-    """`refresh_order_statuses` against `store`, with KeyCRM and the order
-    writer replaced — the writer is chain 3's business, tested there."""
+    """`refresh_order_statuses` against `store`, with KeyCRM and the write of
+    the orders replaced."""
     from unittest.mock import AsyncMock
 
     from core import sync_service as sync_module
@@ -151,7 +151,7 @@ class TestTheRefreshReachesThem:
         once; order 1, in the window and unchanged, gains no version."""
         created, ordered, recent = _kyiv_noon(35), _kyiv_noon(5), _kyiv_noon(3)
         async with orders_in_postgres(), signed_in("admin") as admin:
-            await pg_orders_write.upsert_orders_with_expenses([
+            await land_orders([
                 order_payload(777, created=created, ordered=ordered),
                 order_payload(1, created=recent)])
             served = keycrm_serving_orders(monkeypatch, [

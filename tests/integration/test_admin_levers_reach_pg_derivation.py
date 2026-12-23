@@ -147,16 +147,17 @@ class TestTheStatusPage:
     @pytest.mark.asyncio
     async def test_it_says_owed_once_an_order_lands_after_a_run(self, held_at_the_floor):
         from core.landing_rows import OrderRow
-        from core.pg_landing import write_orders
+        from core.pg_landing import _write_order_rows
 
         async with signed_in("admin") as admin:
             assert (await admin.post("/api/warehouse/refresh")).status_code == 200
             after_run = (await admin.get("/api/warehouse/status")).json()["postgres"]
-            await write_orders([OrderRow(
-                id=LANDED_LATER, source_id=1, status_id=1, status_group_id=1,
-                grand_total=50.0, ordered_at=AT, created_at=AT, updated_at=AT,
-                buyer_id=None, manager_id=None, manager_comment=None, promocode=None,
-            )], [], replace_products=False)
+            async with held_at_the_floor.acquire() as conn, conn.transaction():
+                await _write_order_rows(conn, [OrderRow(
+                    id=LANDED_LATER, source_id=1, status_id=1, status_group_id=1,
+                    grand_total=50.0, ordered_at=AT, created_at=AT, updated_at=AT,
+                    buyer_id=None, manager_id=None, manager_comment=None, promocode=None,
+                )], [], replace_products=False, version_kind="change")
             after_mark = (await admin.get("/api/warehouse/status")).json()["postgres"]
 
         assert after_run["owed"] is False

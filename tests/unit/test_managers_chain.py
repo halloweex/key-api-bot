@@ -1,70 +1,65 @@
 """Chain 5 — the manager classification and stats, without a database.
 
-What is pinned here, each with the mutation it must kill:
+The Rust worker writes the managers KeyCRM serves (`tests/integration/
+test_rust_k2_live.py`, `rust/contract/managers.json`); Python writes a
+person's classification and the stats. What is pinned here, each with the
+mutation it must kill:
 
-- the payload is read once, for both stores (`core.landing_rows.manager_row`);
-- the stats body is one text, and its date is Kyiv's in both engines rather
-  than the process's — a laptop or CI under UTC used to store a day early.
-
-The copy-back's fourth source — chain 5's two tables derived from what the
-replicator ships and the daily comparison compares — its handover and its
-full rebuild went with the copy-back in step 14's S14-04.
+- the seed a new manager gets and the lock all three writers take first are
+  one on both sides;
+- what a classification may not be is refused before Postgres is asked, and
+  the route says which refusal it was;
+- the managers step is contained: a failure costs that step, its watermark is
+  held, and the tick and the full sync go on;
+- the standing watch's verdicts, each shape its own finding.
 
 Everything that needs Postgres is in
 `tests/integration/test_managers_chain_writer.py`.
-
-Since step 14's S14-00 the chain writes Postgres whatever its flag says and
-asks no precondition, and step 13's way back is not this code's: the tests
-of the flag, of each precondition, of the preflight before the flip and of
-the refused way back went with them, as did those of DuckDB's own stats and
-boot seed.
 """
 from __future__ import annotations
 
 import ast
 import inspect
+import json
+import re
 import textwrap
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
 
-from core import landing_rows
+ROOT = Path(__file__).resolve().parents[2]
+MANAGERS_RS = ROOT / "rust" / "crates" / "ks-worker" / "src" / "landing" / "managers.rs"
 
 
-# ─── The one reading of a KeyCRM user ───────────────────────────────────────
+# ─── The hand-over ───────────────────────────────────────────────────────────
 
 
-class TestTheManagerRow:
-    @pytest.mark.parametrize("payload,expected", [
-        ({"id": 1, "name": "Олена", "email": "o@x", "status": "active"},
-         (1, "Олена", "o@x", "active", False)),
-        # `name` empty, `full_name` there: the fallback.
-        ({"id": 2, "name": "", "full_name": "Петро"}, (2, "Петро", None, None, False)),
-        # Neither: 'Unknown'.
-        ({"id": 3}, (3, "Unknown", None, None, False)),
-        # `full_name` present and null stays null — DuckDB's expression, which
-        # the writers then refuse rather than invent a name.
-        ({"id": 5, "name": None, "full_name": None}, (5, None, None, None, False)),
-        # A listed id seeds retail; an unlisted one does not.
-        ({"id": 4, "name": "R"}, (4, "R", None, None, True)),
-    ])
-    def test_every_edge_reads_as_it_always_did(self, payload, expected):
-        """Mutation: change a fallback, or the seed, in the shared function."""
-        assert tuple(landing_rows.manager_row(payload)) == expected
+class TestTheHandOver:
+    @pytest.mark.asyncio
+    async def test_the_managers_are_handed_over_as_keycrm_served_them(self, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from core import k2_executor
+        from core.store import AnalyticsStore
+
+        users = [{"id": 1, "full_name": "Олена"}, {"id": 4, "name": "R", "status": "active"}]
+        handed = AsyncMock(return_value={"managers": 2})
+        monkeypatch.setattr(k2_executor, "hand_over", handed)
+        assert await AnalyticsStore().upsert_managers(users) == 2
+        handed.assert_awaited_once_with("managers", users)
+        assert await AnalyticsStore().upsert_managers([]) == 0
+        assert handed.await_count == 1, "an empty batch handed over"
 
     def test_the_seed_is_the_constant(self):
+        """The worker seeds `is_retail` for a manager it has never seen;
+        Silver's CASE reads the same list where no manager has landed yet.
+        Mutation: an id added on one side alone."""
         from core.duckdb_constants import RETAIL_MANAGER_IDS
 
-        for mid in RETAIL_MANAGER_IDS:
-            assert landing_rows.manager_row({"id": mid, "name": "x"}).is_retail is True
-
-    def test_a_batch_keeps_keycrms_order(self):
-        rows = landing_rows.manager_rows([{"id": 9, "name": "a"}, {"id": 1, "name": "b"},
-                                          {"id": 9, "name": "c"}])
-        assert [(r.id, r.name) for r in rows] == [(9, "a"), (1, "b"), (9, "c")]
-
-
-# ─── The stats body ─────────────────────────────────────────────────────────
+        contract = json.loads((ROOT / "rust" / "contract" / "managers.json").read_text(
+            encoding="utf-8"))
+        assert contract["retail_manager_ids"] == list(RETAIL_MANAGER_IDS)
 
 
 def _utc(*args) -> datetime:
@@ -116,38 +111,22 @@ def _strings(node):
             if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
-class TestTheUpsert:
-    def test_is_retail_is_never_in_the_conflict_update(self):
-        """Measured on 17.2 (design, M4): writing the seed in DO UPDATE puts it
-        over every classification a human made. Mutation: add
-        `is_retail = EXCLUDED.is_retail`."""
-        import re
-
-        from core import pg_managers_write
-
-        (sql,) = [s for s in _strings(_fn_tree(pg_managers_write.upsert_managers))
-                  if s.startswith("INSERT INTO bronze.managers")]
-        head, _, update = sql.partition("DO UPDATE SET")
-        assert "is_retail" in head, "the seed is inserted for a new manager"
-        targets = re.findall(r"(\w+)\s*=\s*EXCLUDED\.\w+", update)
-        assert targets == ["name", "email", "status", "mirrored_at"]
-
-    def test_it_seeds_every_manager_without_an_interval_not_only_the_batch(self):
-        """`_m0006`'s twin. Mutation: narrow the seed to the batch's ids — a
-        manager the replica carried without a baseline would never get one."""
-        from core import pg_managers_write
-
-        (seed,) = [s for s in _strings(_fn_tree(pg_managers_write.upsert_managers))
-                   if s.startswith("INSERT INTO app.manager_classifications")]
-        assert "FROM bronze.managers m" in seed and "NOT EXISTS" in seed
-        assert "$2" not in seed and "ANY(" not in seed
-        assert "DATE '1970-01-01'" in seed
-
-
 class TestOneLockForAllThree:
-    WRITERS = ("upsert_managers", "update_manager_stats", "set_manager_retail_status")
+    def test_the_workers_write_takes_the_same_key(self):
+        """The third writer is the worker's. Mutation: another key on either
+        side — a sync and a classification would interleave again, and so
+        would the stats and the upsert, on the same rows."""
+        from core import pg_managers_write
 
-    @pytest.mark.parametrize("name", WRITERS)
+        source = MANAGERS_RS.read_text(encoding="utf-8")
+        found = re.search(r"pub const CHAIN_LOCK_KEY: i64 = (0x[0-9A-F_]+);", source)
+        assert found and int(found.group(1), 16) == pg_managers_write.CHAIN_LOCK_KEY
+        live = source[source.index("async fn write_live("):]
+        lock = live.index('"SELECT pg_advisory_xact_lock($1)"')
+        assert live.index(".bind(CHAIN_LOCK_KEY)", lock) < live.index("k2_live::owned(")
+        assert lock < live.index("LIVE_UPSERT") < live.index("LIVE_BASELINE")
+
+    @pytest.mark.parametrize("name", ("update_manager_stats", "set_manager_retail_status"))
     def test_the_advisory_lock_comes_before_the_claim_and_every_table(self, name):
         """M5: without it two classifications of one manager leave two open
         intervals. Mutation: drop the lock, or take it after a statement."""
@@ -271,42 +250,6 @@ def pool(monkeypatch):
     monkeypatch.setattr("core.pg.get_pool", AsyncMock(return_value=fake))
     monkeypatch.setattr("core.pg.require_revision", AsyncMock())
     return fake
-
-
-def _row(mid, name="M", email=None, status="active", retail=False):
-    return landing_rows.ManagerRow(mid, name, email, status, retail)
-
-
-class TestWhatPostgresWouldRefuse:
-    @pytest.mark.asyncio
-    async def test_a_batch_of_nothing_but_refusals_raises_and_latches_nothing(self, pool):
-        from core import chain_latch, pg_managers_write
-
-        with pytest.raises(pg_managers_write.ManagersRefused):
-            await pg_managers_write.upsert_managers(
-                [_row(2 ** 31), _row(4, name=None)], set_at=T0)
-        assert pool.acquired == 0
-        assert not chain_latch.marker_path(pg_managers_write.CHAIN).exists()
-
-    @pytest.mark.asyncio
-    async def test_an_empty_batch_asks_nothing_and_latches_nothing(self, pool):
-        from core import chain_latch, pg_managers_write
-
-        assert await pg_managers_write.upsert_managers([], set_at=T0) == 0
-        assert pool.acquired == 0
-        assert not chain_latch.marker_path(pg_managers_write.CHAIN).exists()
-
-    @pytest.mark.asyncio
-    async def test_the_copy_back_clock_is_the_callers(self, pool):
-        """`set_at` is the web container's clock, never Postgres's `now()`."""
-        from core import pg_managers_write
-
-        await pg_managers_write.upsert_managers([_row(1)], set_at=T0)
-        (seed,) = [args for sql, args in pool.conn.calls
-                   if sql.startswith("INSERT INTO app.manager_classifications")]
-        assert seed == (T0,)
-        with pytest.raises(ValueError, match="set_at"):
-            await pg_managers_write.upsert_managers([_row(1)], set_at=None)
 
 
 class TestAClassificationThatCannotLand:

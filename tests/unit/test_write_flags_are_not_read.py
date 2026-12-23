@@ -63,8 +63,9 @@ def test_a_fresh_interpreter_imports_and_starts_with_junk_in_all_thirteen(tmp_pa
     test signing secrets and runs from `tmp_path`: under `-c` `load_dotenv()`
     walks up from the cwd, and from a worktree that reaches the main
     checkout's real `.env`; the child asserts it found none."""
-    modules = sorted({c.__name__ for c in __import__(
-        "core.write_chains", fromlist=["WRITE_CHAINS"]).WRITE_CHAINS})
+    from core.write_chains import WRITE_CHAINS, WorkerChain
+
+    modules = sorted(c.__name__ for c in WRITE_CHAINS if not isinstance(c, WorkerChain))
     code = (
         "import importlib, sys\n"
         f"sys.path.insert(0, {str(ROOT)!r})\n"

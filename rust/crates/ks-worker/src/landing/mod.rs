@@ -1,21 +1,23 @@
 //! К2, the load from KeyCRM (the plan, revision 4): each landing table's
-//! parse and write, ported one table at a time, cheapest first. Rust writes
-//! the shadow beside each table, and a live table only once a person has
-//! switched it, after the owner's yes ([`Landing::ship_live`], step 4).
+//! parse and write. The worker is the one writer of all eight
+//! ([`Landing::ship_live`]): Python hands each batch over and waits
+//! (`core/k2_executor.py`), and has no writer of its own since step 5c.
 //!
-//! Step 1 ported the first table, chain 6a's expense-type dictionary
-//! ([`expense_types`]). Chain 5's managers ([`managers`]) are the second:
-//! `bronze.managers` and the baseline classification every new manager
-//! gets. Chain 6's category tree ([`categories`]) is the third, and its
-//! products ([`products`]) the fourth. Chain 1's offers ([`offers`]) open
-//! the inventory chain, and its stock levels with the movements they imply
-//! ([`stocks`]) follow. Chain 3's order headers, their line items and the
-//! expenses they carry ([`orders`]) open the orders'. Chain 4's buyers ([`buyers`]), with their
-//! phones and emails, read the payload through Python's own answers
-//! ([`crate::py`]). Each is
-//! proven against Python on the same payloads: a contract under `contract/`
-//! for the parse, and a harness under `tests/integration/test_rust_k2_*.py`
-//! for the write.
+//! PYTHON'S NAMES IN THESE MODULES
+//!
+//! Each landing was ported from a Python writer and proven against it, and
+//! its docs say what it does in that writer's names: `pg_orders_write.
+//! upsert_orders_with_expenses`, `pg_buyers_write._refusal`,
+//! `landing_rows.product_row` and their like. Those are the modules as they
+//! stood when step 5c deleted them. What they did is in two places now: the
+//! contracts under `contract/`, frozen from them, for the parse and the
+//! statements, and `tests/integration/golden/k2_live.json.gz`, their writes
+//! of every batch of the harness (`tests/integration/test_rust_k2_live.py`).
+//! Where a doc says a batch is Python's to write, it was: a refusal is
+//! nobody's write since step 5b.
+//!
+//! The shadow beside each table ([`Landing::ship`]) is how the ports were
+//! proven in production before their switch. Nothing feeds it any more.
 
 use std::time::Duration;
 

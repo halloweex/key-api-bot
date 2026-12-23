@@ -276,19 +276,19 @@ class TestInsideTheGraceIsCountedNotPaged:
 
 
 class TestTheGraceClockIsTheLastWrite:
-    """The blind spot the module states, held to the real mirror write.
+    """The blind spot the module states, held to the order tables' statements.
 
     `mirrored_at` is stamped on every upsert of the row, identical rewrites
-    included — the 05:15 status refresh force-writes ~1,400 unchanged orders
-    and a backfill ship re-stamps what it carries. So an order whose verdict
-    has been missing for days reads as in flight for one grace after such a
-    rewrite. If the mirror ever stops re-stamping an unchanged row, this
-    fails, and the comment that says otherwise has to move with it.
+    included — the 05:15 status refresh force-writes ~1,400 unchanged orders.
+    So an order whose verdict has been missing for days reads as in flight for
+    one grace after such a rewrite. If the upsert ever stops re-stamping an
+    unchanged row, this fails, and the comment that says otherwise has to move
+    with it. The worker sends the same text
+    (`tests/unit/test_orders_rules_hold_the_contract.py`).
     """
 
     @pytest.mark.asyncio
-    async def test_an_identical_rewrite_puts_a_long_missing_verdict_in_flight(
-            self, conn, monkeypatch):
+    async def test_an_identical_rewrite_puts_a_long_missing_verdict_in_flight(self, conn):
         from core import pg_landing
 
         # Postgres stamps `now()`, which inside the fixture's transaction is
@@ -305,15 +305,14 @@ class TestTheGraceClockIsTheLastWrite:
 
         assert await names() == ["pg_order_utm_missing"]
 
-        # The order exactly as it stands, written again by the mirror's own
-        # writer: nothing about it changes but the stamp.
+        # The order exactly as it stands, written again by the order tables'
+        # own statements: nothing about it changes but the stamp.
         from core.landing_rows import ORDER_COLUMNS
 
         same = await conn.fetchrow(
             f"SELECT {', '.join(ORDER_COLUMNS)} FROM bronze.orders WHERE id = 601")
-        with patch("core.pg.get_pool",
-                   new=AsyncMock(return_value=_OneConnectionPool(conn))):
-            await pg_landing.write_orders([tuple(same)], [], replace_products=False)
+        await pg_landing._write_order_rows(
+            conn, [tuple(same)], [], replace_products=False, version_kind="change")
 
         assert await names() == ["pg_order_utm_in_flight"]
 

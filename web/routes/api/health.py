@@ -266,8 +266,7 @@ async def _write_chains_block() -> dict:
     `latched_at`, `mismatch` and `unmet_precondition`, and chains 1 and 5 a
     `preflight` asking Postgres; they went with the flags."""
     from core import (
-        pg_catalogue_write, pg_inventory_write, pg_managers_write,
-        pg_orders_write,
+        pg_inventory_write, pg_managers_write, pg_orders_write, write_chains,
     )
 
     block = _write_chains()
@@ -277,7 +276,7 @@ async def _write_chains_block() -> dict:
     # Chain 6's hourly products step, in chain 1's shape: recorded instead of
     # ending the tick. Not judged by the canary — the freshness check watches
     # `last_sync_products` at 48 h.
-    block[pg_catalogue_write.CHAIN]["sync_step"] = await _catalogue_sync_step()
+    block[write_chains.CATALOGUE.CHAIN]["sync_step"] = await _catalogue_sync_step()
     _pending_entries(block)
     return block
 

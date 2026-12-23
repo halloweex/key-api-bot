@@ -10,10 +10,9 @@ ONE ENGINE SINCE STEP 14 (S14-07)
 a literal (`tests/integration/golden/expenses.json`): DuckDB's answer on this
 file's fixture, pinned to 2026-09-15, recorded while the same run asserted
 Postgres answered each one equally (rule 9 of the step-14 plan; all fourteen
-agreed). Postgres derives Silver from the seeded Bronze — the production path
-— and the expenses and their types go through the shared parse
-(`core.landing_rows`), as the sync lands them. The store's DuckDB connection
-is a trap, so an answer can only be Postgres's.
+agreed). Postgres derives Silver from the seeded Bronze — the production path.
+The expenses and their types are seeded as the Rust worker stores them. The
+store's DuckDB connection is a trap, so an answer can only be Postgres's.
 
 The fixture is built to attack the two things the port changed in both
 engines:
@@ -68,7 +67,7 @@ ORDERS = [
     (5, 1, 700.0, 6, 19, None),
 ]
 TYPES = [
-    (1, "dictionaries.expense_types.delivery", "delivery", True),
+    (1, "Delivery", "delivery", True),
     (2, "Комісія", "commission", True),
     (3, "Retired", "retired", False),
 ]
@@ -88,32 +87,18 @@ SPEND = [
 
 
 async def _populate(conn, pool):
-    from core.landing_rows import (
-        EXPENSE_COLUMNS, EXPENSE_TYPE_COLUMNS, expense_rows, expense_type_rows,
-    )
-
     await seed(conn, orders=[
         (oid, src, status, total, NOW - timedelta(days=days), oid, mgr, None)
         for oid, src, total, days, status, mgr in ORDERS])
     await derive(pool)
-    # The shared parse, as the sync lands them: the localisation-key name is
-    # resolved there, not here.
-    types = expense_type_rows([
-        {"id": i, "name": n, "alias": a, "is_active": act} for i, n, a, act in TYPES])
     await conn.executemany(
-        f"INSERT INTO bronze.expense_types ({', '.join(EXPENSE_TYPE_COLUMNS)}) "
-        f"VALUES ($1,$2,$3,$4)", [tuple(r) for r in types])
-    expenses = expense_rows([
-        {"id": oid, "expenses": [
-            {"id": eid, "expense_type_id": tid, "amount": amt,
-             "description": f"exp {eid}", "status": "paid", "payment_date": None,
-             "created_at": NOW - timedelta(days=1)}
-            for eid, o, tid, amt in EXPENSES if o == oid]}
-        for oid in sorted({o for _, o, _, _ in EXPENSES})])
+        "INSERT INTO bronze.expense_types (id, name, alias, is_active)"
+        " VALUES ($1,$2,$3,$4)", TYPES)
     await conn.executemany(
-        f"INSERT INTO bronze.expenses ({', '.join(EXPENSE_COLUMNS)}) "
-        f"VALUES ({', '.join(f'${i}' for i in range(1, len(EXPENSE_COLUMNS) + 1))})",
-        [tuple(r) for r in expenses])
+        "INSERT INTO bronze.expenses (id, order_id, expense_type_id, amount, description,"
+        " status, created_at) VALUES ($1,$2,$3,$4,$5,'paid',$6)",
+        [(eid, oid, tid, amt, f"exp {eid}", NOW - timedelta(days=1))
+         for eid, oid, tid, amt in EXPENSES])
     await conn.executemany(
         "INSERT INTO app.manual_expenses (id, expense_date, category, expense_type,"
         " amount, currency, note, created_at, platform)"
@@ -276,14 +261,6 @@ async def test_the_expense_total_survives_the_fix(in_postgres):
     assert round(sum(out["chart"]["datasets"][1]["data"]), 2) == expected
     summary = await in_postgres.get_expense_summary(*W)
     assert summary["metrics"]["totalExpenses"] == expected
-
-
-@pytest.mark.asyncio
-async def test_the_localisation_key_arrives_resolved(in_postgres):
-    """The parse that had to move before the table gained a second writer."""
-    names = {t["name"] for t in await in_postgres.get_expense_types()}
-    assert "Delivery" in names
-    assert not any(n.startswith("dictionaries.") for n in names)
 
 
 @pytest.mark.asyncio

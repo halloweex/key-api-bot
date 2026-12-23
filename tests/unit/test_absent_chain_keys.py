@@ -35,8 +35,6 @@ import pytest
 from tests.helpers.orders_sync import keycrm_serving_orders, orders_in_postgres
 from tests.integration.pg_tab_seed import needs_postgres
 
-pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
-
 ROOT = Path(__file__).resolve().parents[2]
 UTC = timezone.utc
 DSN = os.getenv("KS_PG_DSN")
@@ -128,11 +126,12 @@ class TestChain6sProductsKeyIsSimplyDue:
     async def test_and_the_hourly_step_syncs_the_catalogue_at_once(self, monkeypatch):
         """Kills: a step that read an absent key as "not due" — the catalogue
         would then never sync again until a full sync. Real store over the test
-        Postgres, KeyCRM faked at its transport."""
+        Postgres, KeyCRM faked at its transport and the worker at the
+        hand-over, where the whole catalogue must arrive."""
         import asyncpg
         import httpx
 
-        from core import pg
+        from core import k2_executor, pg
         from core.keycrm import KeyCRMClient
         from core.store import AnalyticsStore
         from core.sync_service import SyncService
@@ -149,25 +148,28 @@ class TestChain6sProductsKeyIsSimplyDue:
                 return httpx.Response(200, json={"data": data})
             return None
 
+        handed = []
+
+        async def hand_over(landing, payloads):
+            handed.append((landing, [p["id"] for p in payloads]))
+            return {landing: len(payloads)}
+
+        monkeypatch.setattr(k2_executor, "hand_over", hand_over)
         async with orders_in_postgres():
             conn = await asyncpg.connect(os.environ["KS_PG_DSN"])
             try:
                 await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = 'last_sync_products'")
-                await conn.execute("DELETE FROM bronze.products WHERE id BETWEEN 990000 AND 990999")
                 keycrm_serving_orders(monkeypatch, [], answer=products)
                 stats: dict = {}
                 await SyncService(AnalyticsStore())._catalogue_step_postgres(
                     KeyCRMClient(api_key="test"), stats)
 
-                held = await conn.fetch(
-                    "SELECT id FROM bronze.products WHERE id BETWEEN 990000 AND 990999 ORDER BY id")
                 key = await conn.fetchval(
                     "SELECT value FROM meta.chain_watermarks WHERE key = 'last_sync_products'")
             finally:
-                await conn.execute("DELETE FROM bronze.products WHERE id BETWEEN 990000 AND 990999")
                 await conn.close()
                 await pg.close_pool()
-        assert [r["id"] for r in held] == [990_001, 990_002, 990_003]
+        assert handed == [("products", [990_001, 990_002, 990_003])]
         assert key is not None
         assert stats["products"] == 3
 

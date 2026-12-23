@@ -47,27 +47,25 @@ import pytest
 import pytest_asyncio
 
 from core import (
-    chain_latch, pg_buyers_write, pg_expense_types_write, pg_expenses_write,
-    pg_goals_write, pg_inventory_write, pg_managers_write, pg_orders_write,
-    write_chains,
+    chain_latch, pg_buyers_write, pg_expenses_write, pg_goals_write,
+    pg_inventory_write, pg_managers_write, pg_orders_write, write_chains,
 )
-from core import pg_catalogue_write
 from core import (  # noqa: E402 — the shadow chains' block
     pg_dq_journal_write, pg_traffic_ledger_write, pg_watchdog_write,
     pg_weekly_ledger_write,
 )
 from core import pg_forecast_write
 from core.pg import SchemaVersionError
+from tests.helpers.chain_writers import python_chains
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
-              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
+pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
 
 # What the tests below write when a write is meant to land. Emptied before and
 # after each test, with the owner rows — left behind, an owner row reads in the
 # next module as a chain owning a table with no local marker.
-_WRITTEN = ("bronze.offers", "app.manual_expenses", "app.revenue_goals",
-            "bronze.expense_types", "bronze.buyer_contacts", "app.buyer_gender",
+_WRITTEN = ("app.manual_expenses", "app.revenue_goals", "app.inventory_history",
+            "bronze.buyer_contacts", "app.buyer_gender",
             "bronze.buyers", "bronze.order_products", "bronze.expenses",
             "bronze.orders", "app.order_backfill_misses",
             # The shadow chains (OD-02 (c)).
@@ -75,9 +73,6 @@ _WRITTEN = ("bronze.offers", "app.manual_expenses", "app.revenue_goals",
             "app.data_quality_runs",
             "app.disk_samples", "app.data_dir_samples", "app.memory_samples",
             "app.weekly_report_sends", "app.traffic_report_sends")
-# Chain 6's two tables, and the watermark row each write stamps beside them.
-_WRITTEN += ("bronze.products", "bronze.categories")
-
 # Chain 3's order, and the archive rows its write captures: `app.order_versions`
 # is append-only for every writer in the repository, so only this order's are
 # removed, by a test, and never the table.
@@ -90,9 +85,6 @@ _WRITTEN += ("app.manager_classifications", "bronze.managers")
 _WRITTEN += ("app.seasonal_indices", "app.growth_metrics", "app.weekly_patterns",
              "app.revenue_predictions")
 
-STOCK = {"id": 1, "sku": "S-1", "price": 500, "purchased_price": 250,
-         "quantity": 40, "reserve": 0}
-
 
 async def _clean(pool):
     async with pool.acquire() as conn:
@@ -101,8 +93,6 @@ async def _clean(pool):
         await conn.execute("DELETE FROM app.order_versions WHERE order_id = $1", ORDER_ID)
         await conn.execute("DELETE FROM meta.chain_watermarks WHERE key LIKE 'owner:%' "
                            "OR key = 'dq_digest_last_sent'")
-        await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
-                           list(pg_catalogue_write.CHAIN_TABLES))
 
 
 def _caller(depth: int = 2) -> str:
@@ -218,13 +208,6 @@ class _RollsBackTheWriter:
         return getattr(self._live, name)
 
 
-def _buyer(buyer_id: int = 1):
-    from core.models import Buyer
-
-    return Buyer.from_api({"id": buyer_id, "full_name": "Олена Петренко",
-                           "phone": ["+380500000001"]})
-
-
 async def _derive(_store):
     """Chain 4's derivation, with one buyer waiting for a verdict — without
     one it returns before the latch, which is the point of reading first.
@@ -252,14 +235,6 @@ def _order_payload(oid: int = ORDER_ID) -> dict:
         "expenses": [{"id": 77_301, "expense_type_id": 1, "amount": 10.5,
                       "status": "paid"}],
     }
-
-
-def _sync_orders(store):
-    """Chain 3's order write, through the one call site every sync path
-    reaches (`SyncService._upsert_orders_with_expenses`)."""
-    from core.sync_service import SyncService
-
-    return SyncService(store)._upsert_orders_with_expenses([_order_payload()])
 
 
 async def _classify(store):
@@ -353,9 +328,6 @@ NEVER_RAISES = {"derive_gender_pg"}
 # writer the latch guard's walk finds, and nothing else — a test below checks
 # the two lists against each other.
 WRITERS = {
-    "upsert_offers": (pg_inventory_write, lambda s: s.upsert_offers(
-        [{"id": 1, "product_id": 101, "sku": "S-1"}])),
-    "upsert_stocks": (pg_inventory_write, lambda s: s.upsert_stocks([STOCK])),
     "rebuild_sku_inventory_status": (
         pg_inventory_write, lambda s: s.refresh_sku_inventory_status()),
     "record_sku_inventory_snapshot": (
@@ -367,11 +339,7 @@ WRITERS = {
     "update_expense": (pg_expenses_write, lambda s: s.update_expense(1, amount=20)),
     "delete_expense": (pg_expenses_write, lambda s: s.delete_expense(1)),
     "set_goal": (pg_goals_write, lambda s: s.set_goal("daily", 60_000.0)),
-    "upsert_expense_types": (pg_expense_types_write, lambda s: s.upsert_expense_types(
-        [{"id": 1, "name": "Delivery"}])),
-    "upsert_buyers": (pg_buyers_write, lambda s: pg_buyers_write.upsert_buyers([_buyer()])),
     "derive_gender_pg": (pg_buyers_write, _derive),
-    "upsert_orders_with_expenses": (pg_orders_write, _sync_orders),
     "record_backfill_misses": (pg_orders_write, lambda s: s.record_backfill_misses(
         {ORDER_ID: "not_in_keycrm"})),
     # Reached from the two comment backfills, which call it directly; with no
@@ -380,14 +348,8 @@ WRITERS = {
         pg_orders_write.restore_manager_comments({ORDER_ID: "utm_source=ig"}))),
     # Reached from `scripts/backfill_discounts.py`, page by page.
     "restore_discounts": (pg_orders_write, _restore_discounts),
-    "upsert_managers": (pg_managers_write, lambda s: s.upsert_managers(
-        [{"id": 1, "name": "M1"}])),
     "update_manager_stats": (pg_managers_write, lambda s: s.update_manager_stats()),
     "set_manager_retail_status": (pg_managers_write, _classify),
-    "upsert_products": (pg_catalogue_write, lambda s: s.upsert_products(
-        [{"id": 1, "name": "Toner", "category_id": 10, "sku": "T-1", "price": 250}])),
-    "upsert_categories": (pg_catalogue_write, lambda s: s.upsert_categories(
-        [{"id": 10, "name": "Care", "parent_id": None}])),
     # Chain 7b-3. The recalculation reads its history first, through
     # `core.pg_goals_read` — which is served the live pool — so only the
     # writer's own acquire is interfered with.
@@ -533,7 +495,7 @@ def test_every_writer_the_latch_guard_finds_is_driven_here():
     through another module's function is past what the walk follows."""
     from tests.helpers.chain_writers import _writers
 
-    found = {(chain.__name__, name) for chain in write_chains.WRITE_CHAINS
+    found = {(chain.__name__, name) for chain in python_chains()
              for name in _writers(chain)}
     driven = {(chain.__name__, _writer_name(key)) for key, (chain, _call) in WRITERS.items()}
     assert driven == found
@@ -678,14 +640,13 @@ class TestAClaimRollsBackWithItsWrite:
 
 # The first write of each chain, and the row it lands: (table, key column, key).
 FIRST_WRITES = {
-    "pg_inventory_write": ("upsert_offers", "bronze.offers", "id", 1),
+    "pg_inventory_write": ("record_inventory_snapshot", "app.inventory_history", None, None),
     "pg_expenses_write": ("add_expense", "app.manual_expenses", None, None),
     "pg_goals_write": ("set_goal", "app.revenue_goals", "period_type", "daily"),
-    "pg_expense_types_write": ("upsert_expense_types", "bronze.expense_types", "id", 1),
-    "pg_buyers_write": ("upsert_buyers", "bronze.buyers", "id", 1),
-    "pg_orders_write": ("upsert_orders_with_expenses", "bronze.orders", "id", ORDER_ID),
-    "pg_managers_write": ("upsert_managers", "bronze.managers", "id", 1),
-    "pg_catalogue_write": ("upsert_products", "bronze.products", "id", 1),
+    "pg_buyers_write": ("derive_gender_pg", "app.buyer_gender", "buyer_id", 2),
+    "pg_orders_write": ("record_backfill_misses", "app.order_backfill_misses", "order_id",
+                        ORDER_ID),
+    "pg_managers_write": ("set_manager_retail_status", "bronze.managers", "id", 34),
     "pg_forecast_write": ("store_predictions", "app.revenue_predictions",
                           "sales_type", "retail"),
     "pg_dq_journal_write": ("persist_run", "app.data_quality_runs", "run_id", 1),
@@ -697,8 +658,7 @@ FIRST_WRITES = {
 
 class TestAFirstWriteLatchesAndClaimsInItsOwnTransaction:
     def test_every_registered_chain_has_a_first_write_here(self):
-        assert set(FIRST_WRITES) == {write_chains.chain_name(c)
-                                     for c in write_chains.WRITE_CHAINS}
+        assert set(FIRST_WRITES) == {write_chains.chain_name(c) for c in python_chains()}
 
     @pytest.mark.parametrize("chain_name", list(FIRST_WRITES))
     @pytest.mark.asyncio

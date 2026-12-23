@@ -5,24 +5,19 @@ the six branches of `silver_sales_type_case` read them, and every dashboard
 endpoint defaults to `retail`. KeyCRM knows a manager's name, email and status,
 and nothing about whether they sell retail, wholesale, internally or to
 bloggers — only a human does, through `POST /api/managers/{id}/retail-status`.
-Until this chain DuckDB was where that decision lived and
-`core.pg_replication.replicate_managers` (deleted in step 14's S14-13)
-full-replaced both tables into Postgres out of it. Under `KS_WRITE_MANAGERS=postgres` (default `duckdb`) the
-three writers write Postgres and DuckDB's copies freeze.
 
-THE THREE WRITERS, AND THE ONE ORDER THEY TAKE THEIR LOCKS IN
+THE WRITERS, AND THE ONE ORDER THEY TAKE THEIR LOCKS IN
 
-- `upsert_managers` — the daily sync's managers, from the shared parse
-  (`core.landing_rows.manager_row`). **`is_retail` is not in the conflict
-  update**: it is a seed for a manager this store has never seen, and writing
-  it on conflict reverts every human classification to the constant — measured
-  on PostgreSQL 17.2 (chain 5's design, M4). The same transaction seeds a
-  baseline interval for EVERY manager without one, `_m0006`'s Postgres twin: in
-  DuckDB a manager synced today gets its baseline only at the next boot (M2);
-  here it has one the moment it lands.
+- The daily sync's managers are the Rust worker's (`rust/crates/ks-worker/src/
+  landing/managers.rs`), which took them over from this module; К2 step 5c
+  deleted Python's. **`is_retail` is not in its conflict update**: it is a seed
+  for a manager this store has never seen, and writing it on conflict would
+  revert every human classification to the constant — measured on PostgreSQL
+  17.2 (chain 5's design, M4). The same transaction seeds a baseline interval
+  for EVERY manager without one.
 - `update_manager_stats` — first and last order date and the count, from
-  `bronze.orders`, by the one body DuckDB runs too (`core.sql_dialect.
-  manager_stats_sql`), with the order's date in Kyiv.
+  `bronze.orders` (`core.sql_dialect.manager_stats_sql`), with the order's date
+  in Kyiv.
 - `set_manager_retail_status` — close the open interval, replace a same-day
   one, open the new one and set the current answer, in ONE transaction: four
   autocommits once left a manager with no open interval, every order from that
@@ -47,7 +42,7 @@ is: changing what it accepts changes production, and that is its own decision.
 
 THE DERIVATION SIGNAL
 
-Silver reads `is_retail` and the intervals, so `upsert_managers` and
+Silver reads `is_retail` and the intervals, so the worker's write and
 `set_manager_retail_status` raise it (`pg_derivation.mark`) in their
 own transactions. `update_manager_stats` does not: Silver reads none of the
 three stats columns. Today's `write_managers` raises it after every replicate,
@@ -62,34 +57,6 @@ it, since S14-04 deleted this build's), so it is the web container's clock
 passed in by the caller — `datetime.now(timezone.utc)` — never Postgres'
 `now()`; DuckDB's `CURRENT_TIMESTAMP` default reads the same host clock.
 Chain 7a's rule.
-
-HELD ON DUCKDB UNTIL WHAT READS THE TABLES FOLLOWS — UNTIL STEP 14
-
-Since step 14's S14-00 the chain wrote Postgres whatever its flag said and
-asked no precondition, and since S14-11 there is nothing to ask: the flag,
-`writes_postgres`, `mode`, `reads_postgres`, `unmet_precondition`, the
-pre-flip `preflight` and `duckdb_orders_frozen` are gone. What follows is
-the history.
-
-`unmet_precondition()` names four things; until all hold an unlatched chain
-runs as duckdb whatever its flag says (DN-26's hook, generic in the registry).
-`goals_bridge` was a fifth, while the goal calculators read DuckDB's
-classification through the DN-12 sales-type bridge; chain 7b-4 deleted the
-bridge, and the goal history is Silver's, which step 13 makes Postgres':
-
-- `lockout` — this build requires `LOCKOUT_REVISION` (0035), which refuses
-  every image built before the chain (`chain_latch.lockout_unmet`).
-- `step13` — while DuckDB derives Silver it derives `sales_type` from a
-  classification this chain would freeze.
-- `chain3` — `update_manager_stats` reads the orders, and the copy-backs had
-  to run in reverse order of the flips (deleted in step 14's S14-04). Asked
-  of `core.pg_orders_write` by name, so a build without chain 3 reads as
-  unmet rather than failing to import.
-- `read_fallback_off` — a failed read must be a 503, never DuckDB's frozen
-  classification.
-
-Every fact is local — a code constant, a cached verdict, the environment — so
-`/api/health` can ask it with Postgres down.
 
 AND THE FIRST WRITE TAKES THE FLAG'S PLACE
 
@@ -106,7 +73,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Optional, Tuple
 
 from core import chain_latch
 
@@ -155,18 +122,10 @@ ACQUIRE_TIMEOUT_S = 10
 
 # The holes every shared statement reading these tables carries —
 # `core.sql_dialect.render_tables` fills `{managers}`; `{classifications}` is
-# the dialect's name for the intervals. `tests/unit/test_managers_chain.py`
-# walks `core/` and `web/` for every such statement — each must reach a router
-# that reads Postgres alone (step 14, S14-06). `reads_the_chain`, which
-# recognised a read by them, went with the chain's routing in S14-11.
+# the dialect's name for the intervals.
 TABLE_HOLES: Tuple[str, ...] = ("{managers}", "{classifications}")
 
 _INT32 = (-2 ** 31, 2 ** 31 - 1)
-
-
-class ManagersRefused(ValueError):
-    """Every manager in a batch was one Postgres would refuse. Nothing was
-    written and nothing latched."""
 
 
 class ManagerNotFound(LookupError):
@@ -254,100 +213,7 @@ def _int_refusal(column: str, value, *, nullable: bool) -> Optional[str]:
     return None
 
 
-def _refusal(row) -> Optional[str]:
-    """Why Postgres would refuse this manager, or None. Asked before the latch:
-    a first batch the server refused whole would leave the marker with no
-    owner row behind it. Nothing files that direction since step 14's S14-12
-    (the integrity layer's chain invariants judge only owner rows with no
-    marker); an image from before step 14 pages it as CRITICAL
-    `chain_latch_disagrees`."""
-    return (_int_refusal("id", row.id, nullable=False)
-            or _text_refusal("name", row.name, nullable=False)
-            or _text_refusal("email", row.email, nullable=True)
-            or _text_refusal("status", row.status, nullable=True)
-            or (None if isinstance(row.is_retail, bool)
-                else "is_retail is not a boolean"))
-
-
 # ─── The writers ─────────────────────────────────────────────────────────────
-
-
-async def upsert_managers(rows: Sequence[Any], *, set_at: datetime) -> int:
-    """Write the sync's managers, and a baseline for every manager without one.
-    Returns how many managers were written. Raises.
-
-    `rows` are `core.landing_rows.ManagerRow`s. A row Postgres would refuse is
-    skipped and its id logged; a batch of nothing but such rows raises
-    `ManagersRefused` without latching. An empty batch writes nothing and
-    latches nothing.
-    """
-    from core.pg_derivation import mark
-
-    if set_at is None:
-        raise ValueError("set_at must be supplied — it is the copy-back's clock")
-    kept: Dict[int, Any] = {}
-    refused: List[Any] = []
-    for row in rows:
-        why = _refusal(row)
-        if why:
-            logger.error("managers: manager %r not written to Postgres: %s", row.id, why)
-            refused.append(row.id)
-            continue
-        kept[row.id] = row          # the last version served, as DuckDB keeps
-    if not kept:
-        if refused:
-            raise ManagersRefused(
-                f"all {len(refused)} manager(s) would be refused by Postgres: {refused}")
-        return 0
-    # In id order, so every writer of these rows takes its locks the same way.
-    ordered = [tuple(kept[i]) for i in sorted(kept)]
-
-    pool = await _pool()
-    async with pool.acquire(timeout=ACQUIRE_TIMEOUT_S) as conn:
-        # Inside the acquire, not before it: an acquire that ends without a
-        # connection is a write that never reached Postgres (`_latch`).
-        stamp = _latch()
-        async with conn.transaction():
-            await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-            await conn.execute("SELECT pg_advisory_xact_lock($1)", CHAIN_LOCK_KEY)
-            # The owner rows and the managers land together or neither does.
-            await chain_latch.claim(conn, CHAIN_TABLES, stamp)
-            # `is_retail` is inserted for a manager this store has never seen
-            # and is NOT in the conflict update: there it would put the seed
-            # over every classification a human made (design, M4). Spelled in
-            # the function, not a module constant, so the latch guard's walk
-            # sees the writer.
-            await conn.executemany(
-                "INSERT INTO bronze.managers "
-                "(id, name, email, status, is_retail, mirrored_at) "
-                "VALUES ($1, $2, $3, $4, $5, now()) "
-                "ON CONFLICT (id) DO UPDATE SET "
-                "name = EXCLUDED.name, "
-                "email = EXCLUDED.email, "
-                "status = EXCLUDED.status, "
-                "mirrored_at = EXCLUDED.mirrored_at",
-                ordered,
-            )
-            # `_m0006`'s twin, for every manager without an interval — not
-            # only this batch's: a manager the replica carried before the flip
-            # without its baseline (DuckDB seeds only at a boot) gets one here.
-            await conn.execute(
-                "INSERT INTO app.manager_classifications "
-                "(manager_id, is_retail, valid_from, valid_to, set_by, set_at, "
-                " note, mirrored_at) "
-                "SELECT m.id, COALESCE(m.is_retail, FALSE), DATE '1970-01-01', "
-                "       NULL, NULL, $1, 'baseline frozen from managers.is_retail', "
-                "       now() "
-                "FROM bronze.managers m "
-                "WHERE NOT EXISTS (SELECT 1 FROM app.manager_classifications mc "
-                "                  WHERE mc.manager_id = m.id) "
-                "ORDER BY m.id "
-                "ON CONFLICT (manager_id, valid_from) DO NOTHING",
-                set_at,
-            )
-            # Silver reads `is_retail` and the intervals: it owes a rebuild.
-            await mark(conn)
-    return len(ordered)
 
 
 async def update_manager_stats() -> int:

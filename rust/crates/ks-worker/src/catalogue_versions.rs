@@ -259,8 +259,8 @@ impl fmt::Display for Refused {
                     "mass-delete guard: {} of the {live} products held live would be \
                      tombstoned in one run, over the {limit} allowed (e.g. id {}); nothing \
                      written. A truncated or emptied bronze.products clears this once its \
-                     rows are back; a retirement confirmed in KeyCRM is accepted with \
-                     guard=False (pg_catalogue_write._capture_versions)",
+                     rows are back; a retirement confirmed in KeyCRM is accepted, once, by \
+                     `ks-worker catalogue-versions --accept-mass-retirement`",
                     tombstoned.len(),
                     shown.join(", ")
                 )
@@ -326,32 +326,47 @@ struct Owed {
 /// _capture_versions)` runs it: whether it was kept. Never fails the write,
 /// never changes its answer.
 pub async fn capture(pool: &PgPool, timeout: Duration) -> bool {
+    captures_on() && keep(pool, timeout, true).await.is_ok()
+}
+
+/// One capture without the mass-delete guard: what a person runs once a
+/// retirement on that scale is confirmed in KeyCRM (`ks-worker
+/// catalogue-versions --accept-mass-retirement`). Until then every run is
+/// refused and no catalogue change is versioned; none is lost either, since
+/// the next accepted run diffs against the last version kept. The self-check
+/// holds here as it does everywhere. How many versions it wrote, or why none.
+pub async fn accept_mass_retirement(pool: &PgPool, timeout: Duration) -> Result<usize, String> {
     if !captures_on() {
-        return false;
+        return Err(format!("{SWITCH_ENV} says off"));
     }
+    keep(pool, timeout, false).await
+}
+
+/// One run in a transaction of its own, a failure stamped and said.
+async fn keep(pool: &PgPool, timeout: Duration, guard: bool) -> Result<usize, String> {
     // One transaction from the worker's pool, as the write's was: its
     // connection is back in the pool, and nothing else is held meanwhile.
     let tx = match tokio::time::timeout(ACQUIRE_TIMEOUT, pool.begin()).await {
         Ok(Ok(tx)) => tx,
         Ok(Err(error)) => {
             tracing::error!("capture failed: {TABLE} could not reach Postgres: {error}");
-            return false;
+            return Err(error.to_string());
         }
         Err(_) => {
             tracing::error!(
                 "capture failed: {TABLE} could not reach Postgres: no connection in {} s",
                 ACQUIRE_TIMEOUT.as_secs()
             );
-            return false;
+            return Err(format!("no connection in {} s", ACQUIRE_TIMEOUT.as_secs()));
         }
     };
-    match run(tx, timeout).await {
-        Ok(_) => true,
+    match run(tx, timeout, guard).await {
+        Ok(kept) => Ok(kept),
         Err(failure) => {
             let reason = failure.reason();
             tracing::error!("capture failed: {TABLE}: {reason}");
             stamp_failed(pool, &reason).await;
-            false
+            Err(reason)
         }
     }
 }
@@ -376,7 +391,11 @@ async fn stamp_failed(pool: &PgPool, reason: &str) {
 
 /// `_capture_versions` and the ok stamp after it, on `tx`, which a failure
 /// rolls back as it drops it: how many versions it wrote.
-async fn run(mut tx: Transaction<'static, Postgres>, timeout: Duration) -> Result<usize, Failure> {
+async fn run(
+    mut tx: Transaction<'static, Postgres>,
+    timeout: Duration,
+    guard: bool,
+) -> Result<usize, Failure> {
     for statement in [ISOLATION_SQL, STATEMENT_TIMEOUT_SQL, LOCK_SQL] {
         within(timeout, sqlx::query(statement).execute(&mut *tx)).await?;
     }
@@ -439,7 +458,7 @@ async fn run(mut tx: Transaction<'static, Postgres>, timeout: Duration) -> Resul
         .map(|version| version.product_id)
         .collect();
     let limit = limit(live);
-    if i64::try_from(tombstoned.len()).unwrap_or(i64::MAX) > limit {
+    if guard && i64::try_from(tombstoned.len()).unwrap_or(i64::MAX) > limit {
         return Err(Failure::Refused(Refused::MassDelete {
             tombstoned,
             live,

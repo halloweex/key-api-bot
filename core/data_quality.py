@@ -1192,7 +1192,7 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("chain_dictionary_empty",
      "Run a full sync — the only path KeyCRM serves expense types to; until then /expenses shows every cost as Other"),
     ("chain_name_unresolved",
-     "Find the write that skipped core.landing_rows.expense_type_rows, then run a full sync to rewrite the names"),
+     "Find the write that went round the Rust worker, then run a full sync to rewrite the names"),
     # Chain 4's buyers. Nothing deletes a buyer and every writer writes the
     # three tables together, so an orphan is a write that went round them.
     ("chain_buyer_orphan_rows",
@@ -1210,7 +1210,7 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("chain_manager_open_interval",
      "Per id: a forward classification through POST /api/managers/{id}/retail-status closes the extra open interval; none open needs one"),
     ("chain_manager_unclassified",
-     "Find the write that skipped core.pg_managers_write.upsert_managers; its next run seeds the baseline"),
+     "Find the write that went round the Rust worker's managers; the next daily sync seeds the baseline"),
     ("chain_manager_intervals_broken",
      "A human decides each overlap or gap per id — it changes past sales_type; never let a job rewrite history"),
     ("chain_manager_retail_disagrees",
@@ -1220,7 +1220,7 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("chain_catalogue_empty",
      "POST /api/jobs/full_sync_weekly/trigger lands both tables; until then every Postgres order line reads Unknown"),
     ("chain_catalogue_written_around",
-     "Find the writer that is not pg_catalogue_write; delete a stray id or restore that one row from DuckDB, mirrored_at too; never re-ship the catalogue"),
+     "Find the writer that is not the Rust worker; delete a stray id or restore that one row from DuckDB, mirrored_at too; never re-ship the catalogue"),
     ("chain_catalogue_rows_lost",
      "Nothing deletes this table: find the statement; the next hourly products sync restores what KeyCRM serves"),
     ("chain_catalogue_retired",
@@ -1382,7 +1382,7 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     # KeyCRM as it refuses a wiped bronze.products: the lever is a person's.
     ("capture_self_check_failed:app.catalogue_versions",
      "Read last_error in meta.mirror_state capture.app.catalogue_versions; a "
-     "mass retirement seen in KeyCRM: _capture_versions(guard=False), once"),
+     "retired in KeyCRM: ks-worker catalogue-versions --accept-mass-retirement"),
     ("capture_stalled:",
      "Read the writer's job in /api/jobs and meta.mirror_state capture.<table>; "
      "check KS_ANALYTICS_CAPTURES is not off"),

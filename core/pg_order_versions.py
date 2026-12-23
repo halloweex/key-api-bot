@@ -8,9 +8,10 @@ WHERE THE CHANGES COME FROM, AND WHY NOT FROM A POLL
 `DuckDBStore.upsert_orders` already computed `updated_ids` on every tick — the
 exact set of orders it wrote, with rows that were already in the desired state
 excluded into `skipped_unchanged`. That set decided what the mirror shipped and
-was then discarded. It was the capture point, and it was free. Chain 3's
-writer computes the same set and runs the same capture (`write_orders`' core);
-step 14's S14-09 deleted DuckDB's writer.
+was then discarded. It was the capture point, and it was free. The Rust worker,
+which writes the orders since К2 step 5c, computes the same set and captures it
+by this module's statement (`rust/contract/orders.json`); Python's own writes of
+a header, the two backfills', run it here.
 
 The alternative — a periodic scan keyed on `updated_at` — cannot work here, and
 fails on precisely the transitions the archive exists for: KeyCRM does not bump
@@ -28,7 +29,7 @@ Two reasons, and the second one only shows up on real data.
    cannot have one** — KeyCRM serves current state, so a transition that was
    not written when it happened is not recoverable from anywhere. It
    therefore cannot inherit the mirror's "lose it quietly" contract. Writing
-   it inside `write_orders`, in the same transaction as the header it
+   it inside the header's write, in the same transaction as the header it
    describes, means the version and the row it is a version of land together
    or neither does.
 
@@ -160,8 +161,8 @@ def _capture_sql() -> str:
     about the vocabulary. `kind` has never carried a CHECK — verified on a
     migrated revision 0033 database, where `app.order_versions` holds only its
     primary key and an `INSERT ... VALUES (1, 'nonsense')` is accepted — so
-    the vocabulary is enforced in code, by `capture_versions` before it binds
-    and by `write_orders` earlier still, before the pool is acquired. A first
+    the vocabulary is enforced in code, by `capture_versions` before it binds.
+    A first
     sighting stays `'create'` under every caller, because that is the archive
     speaking about itself rather than about the write.
     """
@@ -199,8 +200,8 @@ async def capture_versions(
 ) -> int:
     """Archive a version for each of `order_ids` whose header actually moved.
 
-    Takes an open connection and no pool: the caller is `write_orders`, already
-    inside its transaction, and acquiring a second connection here would put the
+    Takes an open connection and no pool: the caller is
+    `pg_landing._write_order_rows`, already inside its transaction, and acquiring a second connection here would put the
     version outside the transaction that writes the row it describes — which is
     the one thing this must not do.
 
@@ -208,13 +209,12 @@ async def capture_versions(
     for the two `manager_comment` backfills. It defaults to the sync's answer
     so that every existing caller keeps writing exactly what it wrote before.
 
-    **The label is checked here, and not only in `write_orders`.** This is a
+    **The label is checked here.** This is a
     public function and it is where the string actually reaches the archive;
     a caller arriving directly would otherwise write an unvetted `kind` into
     an append-only table nothing can delete from, and both liveness checks
     match kinds exactly, so they would silently count it as the writer's
-    output. `write_orders` keeps its own copy of the check because it can
-    refuse before acquiring the pool, which is a different thing worth having.
+    output.
 
     Returns the number of versions written, which is `<= len(order_ids)` by
     construction and usually far less: the 05:15 status refresh offers ~1,400

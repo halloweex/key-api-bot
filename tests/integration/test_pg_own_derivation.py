@@ -36,6 +36,19 @@ def _order(oid, *, source_id=1, total=100.0, days_ago=2, is_return=False):
                     manager_id=None, manager_comment=None, promocode=None)
 
 
+async def _land(*orders):
+    """Order headers landed by the order tables' own statements, in one
+    transaction, the derivation's mark raised in it. The Rust worker lands
+    KeyCRM's orders by the same ones."""
+    from core.pg import get_pool
+    from core.pg_landing import _write_order_rows
+
+    pool = await get_pool()
+    async with pool.acquire() as conn, conn.transaction():
+        await _write_order_rows(conn, orders, [], replace_products=False,
+                                version_kind="change")
+
+
 async def _reset(pool):
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM app.order_versions WHERE order_id = ANY($1::int[])", list(IDS))
@@ -96,21 +109,17 @@ def _alerted(raise_alert):
 class TestTheWritersRaiseTheSignal:
     @pytest.mark.asyncio
     async def test_under_own_landing_orders_owes_a_rebuild(self, own):
-        from core.pg_landing import write_orders
-
         pool, _s, _a = own
-        await write_orders([_order(IDS[0])], [], replace_products=False)
+        await _land(_order(IDS[0]))
         assert await _signal(pool) == (2, 0)
 
 
 class TestTheJob:
     @pytest.mark.asyncio
     async def test_a_run_builds_everything_validates_and_settles_the_debt(self, own):
-        from core.pg_landing import write_orders
-
         pool, scheduler, raise_alert = own
-        await write_orders([_order(IDS[0], total=120), _order(IDS[1], source_id=2, total=80),
-                            _order(IDS[2], total=50, is_return=True)], [], replace_products=False)
+        await _land(_order(IDS[0], total=120), _order(IDS[1], source_id=2, total=80),
+                    _order(IDS[2], total=50, is_return=True))
 
         result = await scheduler._run_pg_derivation()
 
@@ -149,11 +158,9 @@ class TestTheJob:
 
     @pytest.mark.asyncio
     async def test_a_mark_after_a_run_is_owed_again(self, own):
-        from core.pg_landing import write_orders
-
         pool, scheduler, _a = own
         await scheduler._run_pg_derivation()
-        await write_orders([_order(IDS[0])], [], replace_products=False)
+        await _land(_order(IDS[0]))
         result = await scheduler._run_pg_derivation()
         assert result["status"] == "success" and result["trigger"] == "signal"
         requested, built = await _signal(pool)
@@ -161,12 +168,10 @@ class TestTheJob:
 
     @pytest.mark.asyncio
     async def test_the_floor_holds_an_owed_rebuild(self, own, monkeypatch):
-        from core.pg_landing import write_orders
-
         pool, scheduler, _a = own
         await scheduler._run_pg_derivation()
         monkeypatch.setenv("KS_PG_SILVER_INTERVAL_S", "600")
-        await write_orders([_order(IDS[0])], [], replace_products=False)
+        await _land(_order(IDS[0]))
         assert await scheduler._run_pg_derivation() == {"skipped": True, "reason": "floor"}
         assert await _signal(pool) == (2, 1)
 
@@ -175,7 +180,6 @@ class TestTheJob:
         """A new process has derived nothing and stamped nothing of its own;
         the journal row the old one wrote is what keeps a deploy from
         resetting the floor."""
-        from core.pg_landing import write_orders
         from core.scheduler import BackgroundScheduler
 
         pool, scheduler, _a = own
@@ -183,7 +187,7 @@ class TestTheJob:
         BackgroundScheduler._pg_derive_ran = False          # the restart
         BackgroundScheduler._pg_derive_started = None
         monkeypatch.setenv("KS_PG_SILVER_INTERVAL_S", "600")
-        await write_orders([_order(IDS[0])], [], replace_products=False)
+        await _land(_order(IDS[0]))
 
         assert await BackgroundScheduler()._run_pg_derivation() == {
             "skipped": True, "reason": "floor"}
@@ -255,13 +259,12 @@ class TestEveryStageLeavesAWatermark:
         """Not passed is a finding, journalled and alerted as
         `validation_failed`; the tail itself completed, so the failure an
         earlier tail left is cleared."""
-        from core.pg_landing import _record_failure, write_orders
+        from core.pg_landing import _record_failure
 
         pool, scheduler, _a = own
         await _record_failure("meta.derivation_runs", "RuntimeError: an earlier tail")
         assert (await _watermark(pool, "meta.derivation_runs"))["failures_since_ok"] == 1
-        await write_orders([_order(IDS[0]), _order(IDS[1], days_ago=3)], [],
-                           replace_products=False)
+        await _land(_order(IDS[0]), _order(IDS[1], days_ago=3))
         with TestValidation._tamper(
             "DELETE FROM gold.daily_revenue WHERE source_id IS NULL AND ctid IN"
             " (SELECT ctid FROM gold.daily_revenue WHERE source_id IS NULL LIMIT 1)"):
@@ -319,7 +322,6 @@ class TestEveryStageLeavesAWatermark:
         """The floor read the journal alone: a run whose row could not be
         written was followed by another on the next tick, every minute."""
         from core import pg_derivation
-        from core.pg_landing import write_orders
 
         pool, scheduler, _a = own
         monkeypatch.setenv("KS_PG_SILVER_INTERVAL_S", "600")
@@ -328,7 +330,7 @@ class TestEveryStageLeavesAWatermark:
             first = await scheduler._run_pg_derivation()
             assert first["status"] == "error" and first["stage"] == "validation"
             assert await _runs(pool) == []
-            await write_orders([_order(IDS[0])], [], replace_products=False)
+            await _land(_order(IDS[0]))
             requested, built = await _signal(pool)
             assert requested > built, "the test needs a debt for the floor to hold"
             assert await scheduler._run_pg_derivation() == {"skipped": True, "reason": "floor"}
@@ -343,7 +345,6 @@ class TestEveryStageLeavesAWatermark:
         unjournaled run — the earlier is the journal-only floor, which re-ran
         every minute."""
         from core import pg_derivation
-        from core.pg_landing import write_orders
 
         pool, scheduler, _a = own
         monkeypatch.setenv("KS_PG_SILVER_INTERVAL_S", "600")
@@ -355,7 +356,7 @@ class TestEveryStageLeavesAWatermark:
                           AsyncMock(side_effect=RuntimeError("journal boom"))):
             first = await scheduler._run_pg_derivation()
             assert first["status"] == "error" and first["stage"] == "validation"
-            await write_orders([_order(IDS[0])], [], replace_products=False)
+            await _land(_order(IDS[0]))
             requested, built = await _signal(pool)
             assert requested > built, "the test needs a debt for the floor to hold"
             assert await scheduler._run_pg_derivation() == {"skipped": True, "reason": "floor"}
@@ -380,10 +381,8 @@ class TestValidation:
 
     @pytest.mark.asyncio
     async def test_a_missing_roll_up_cell_fails_validation(self, own):
-        from core.pg_landing import write_orders
-
         pool, scheduler, raise_alert = own
-        await write_orders([_order(IDS[0]), _order(IDS[1], days_ago=3)], [], replace_products=False)
+        await _land(_order(IDS[0]), _order(IDS[1], days_ago=3))
         with self._tamper(
             "DELETE FROM gold.daily_revenue WHERE source_id IS NULL AND ctid IN"
             " (SELECT ctid FROM gold.daily_revenue WHERE source_id IS NULL LIMIT 1)"):
@@ -400,10 +399,8 @@ class TestValidation:
 
     @pytest.mark.asyncio
     async def test_an_unknown_sales_type_is_reported_apart(self, own):
-        from core.pg_landing import write_orders
-
         pool, scheduler, raise_alert = own
-        await write_orders([_order(IDS[0], total=333)], [], replace_products=False)
+        await _land(_order(IDS[0], total=333))
         with self._tamper(
             "UPDATE gold.daily_revenue SET sales_type = 'mystery' WHERE ctid IN"
             " (SELECT ctid FROM gold.daily_revenue WHERE source_id IS NULL AND revenue > 0 LIMIT 1)"):
@@ -443,10 +440,7 @@ class TestADroppedMarkHeals:
 
     @staticmethod
     async def _write(pool):
-        from core.pg_landing import write_orders
-
-        await write_orders([_order(IDS[0], total=120), _order(IDS[1], source_id=2, total=80)],
-                           [], replace_products=False)
+        await _land(_order(IDS[0], total=120), _order(IDS[1], source_id=2, total=80))
 
     @pytest.mark.asyncio
     async def test_a_drop_before_the_run_is_healed_by_a_validated_rebuild(self, own):
@@ -562,10 +556,9 @@ async def _unmarked(monkeypatch, *orders):
     from step 14's S14-00 and went in S14-15), so the missing mark is made by
     hand for this one write — what the journal's twin exists to catch."""
     from core import pg_derivation
-    from core.pg_landing import write_orders
 
     with patch.object(pg_derivation, "mark", AsyncMock(return_value=True)):
-        await write_orders(list(orders), [], replace_products=False)
+        await _land(*orders)
 
 
 async def _missed(pool):
@@ -587,11 +580,8 @@ async def _high_water(pool, run_id):
 class TestTheHighWaterMark:
     @pytest.mark.asyncio
     async def test_a_run_records_the_latest_mirrored_at_bronze_held(self, own):
-        from core.pg_landing import write_orders
-
         pool, scheduler, _a = own
-        await write_orders([_order(IDS[0]), _order(IDS[1], days_ago=3)], [],
-                           replace_products=False)
+        await _land(_order(IDS[0]), _order(IDS[1], days_ago=3))
         assert (await scheduler._run_pg_derivation())["status"] == "success"
 
         (run,) = await _runs(pool)
@@ -621,9 +611,7 @@ class TestTheSignalMissed:
 
     @staticmethod
     async def _first_run(pool, scheduler):
-        from core.pg_landing import write_orders
-
-        await write_orders([_order(IDS[2], days_ago=5)], [], replace_products=False)
+        await _land(_order(IDS[2], days_ago=5))
         assert (await scheduler._run_pg_derivation())["trigger"] == "signal"
         (run,) = await _runs(pool)
         assert await _high_water(pool, run["id"]) is not None
@@ -649,11 +637,9 @@ class TestTheSignalMissed:
 
     @pytest.mark.asyncio
     async def test_a_marked_write_between_two_runs_is_nothing(self, own):
-        from core.pg_landing import write_orders
-
         pool, scheduler, _a = own
         await self._first_run(pool, scheduler)
-        await write_orders([_order(IDS[0])], [], replace_products=False)
+        await _land(_order(IDS[0]))
         assert (await scheduler._run_pg_derivation())["trigger"] == "signal"
         first, second = await _runs(pool)
         assert await _high_water(pool, second["id"]) > await _high_water(pool, first["id"])
@@ -764,11 +750,9 @@ class TestTheUtmParseIsTheLastStep:
     async def test_a_mirrored_order_with_a_utm_comment_has_its_row_in_the_same_run(
         self, utm_postgres,
     ):
-        from core.pg_landing import write_orders
-
         pool, scheduler, raise_alert = utm_postgres
         order = _commented(IDS[0])
-        await write_orders([order], [], replace_products=False)
+        await _land(order)
 
         with _no_ship():
             result = await scheduler._run_pg_derivation()
@@ -788,10 +772,8 @@ class TestTheUtmParseIsTheLastStep:
     async def test_a_gold_fault_does_not_stop_it(self, utm_postgres):
         """After step 9 this is the only classifier; a Gold fault must not
         file new orders as organic for its whole length."""
-        from core.pg_landing import write_orders
-
         pool, scheduler, _a = utm_postgres
-        await write_orders([_commented(IDS[1])], [], replace_products=False)
+        await _land(_commented(IDS[1]))
 
         with _no_ship(), patch("core.pg_gold.rebuild_gold",
                                new=AsyncMock(side_effect=RuntimeError("gold boom"))):
@@ -809,11 +791,10 @@ class TestTheUtmParseIsTheLastStep:
         """`POST /api/traffic/refresh`'s half in Postgres: the incremental,
         under the layer lock, reading `bronze.orders` — the DuckDB store is
         not read at all."""
-        from core.pg_landing import write_orders
         from core.pg_utm_parse import reparse_router
 
         pool, _s, _a = utm_postgres
-        await write_orders([_commented(IDS[2])], [], replace_products=False)
+        await _land(_commented(IDS[2]))
 
         with _no_ship():
             result = await reparse_router()

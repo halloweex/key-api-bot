@@ -67,7 +67,7 @@ class TestTheSpec:
         assert len(cap.CAPTURES) == 7
         for table, spec in cap.CAPTURES.items():
             assert table.startswith("app."), table
-            assert spec.writer.startswith("core."), table
+            assert spec.writer == cap.WORKER or spec.writer.startswith("core."), table
             assert spec.kind in (cap.IN_TRANSACTION, cap.OWN_TRANSACTION, cap.JOB), table
 
     def test_the_kinds_are_the_designs(self):

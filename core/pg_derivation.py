@@ -5,12 +5,10 @@ Chain 2, step 2; revision 0033 says why the tables exist and why they are in
 
 THE ONE RULE: A MARK CAN NEVER COST THE ROWS IT MARKS
 
-The marks will be raised inside the Postgres landing writers' transactions, and
-`write_orders` captures `app.order_versions` in that same transaction — the
-archive nothing can rebuild. A mark that raised there would roll back the order,
-its line items and the version together, and `mirror_orders`, the sync's path
-then (until step 14's S14-09), would have swallowed the error, so the
-transition would be gone for good. The chain-2 review found exactly that in
+The marks are raised inside the landing writers' transactions, and the orders'
+captures `app.order_versions` in that same transaction — the archive nothing
+can rebuild. A mark that raised there would roll back the order, its line items
+and the version together, and the transition would be gone for good. The chain-2 review found exactly that in
 the first design.
 
 So `mark` runs in a savepoint with a one-second lock timeout, and any error is
@@ -109,16 +107,13 @@ def signal_unreadable_ticks() -> int:
 # — dropping that mark changes chain 4's writer and when the derivation runs,
 # which O6 did not decide. A test
 # walks the code for writers of those tables and fails on one not listed here,
-# and fails on a listed one that does not call `mark`. The buyers'
-# writer is `core.pg_buyer_rows`, which chain 4's writer runs (the landing
-# mirror ran it too, until step 14's S14-13 deleted `core.pg_buyers`).
-# `core.pg_replication.write_managers`, the classification copy, was listed
-# here until S14-13 deleted it with its module.
+# and fails on a listed one that does not call `mark`. The landings
+# themselves — the orders, the managers and the buyers KeyCRM serves — are the
+# Rust worker's since К2 step 5c, and raise it there, in their transactions
+# (`k2_live::mark`).
 MARK_SITES: Dict[str, str] = {
     "core.pg_landing": "_write_order_rows",
-    "core.pg_buyer_rows": "_write_buyer_rows",
-    # Chain 5's classification writer; its `upsert_managers` marks too, pinned
-    # in tests/unit/test_managers_chain.py — one function per module here.
+    # Chain 5's classification writer.
     "core.pg_managers_write": "set_manager_retail_status",
 }
 SOURCE_TABLES = ("bronze.orders", "bronze.managers",

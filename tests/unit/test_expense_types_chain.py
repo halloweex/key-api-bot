@@ -1,23 +1,27 @@
 """Chain 6a, the expense-type dictionary, without a database (DN-26).
 
-The real-Postgres half is `tests/integration/test_expense_types_writer.py` and
-it proves the statements; this proves the routing around them: that the flag
-off changes nothing, that the flag on hands the writer the rows the shared
-parse produced and never touches DuckDB, that a fault in this chain stops this
-chain and not the full sync it rides in, and that the standing watch, the
-shipper and the comparison see the chain. (The copy-back saw it too, until
-step 14's S14-04 deleted the copy-back and its tests with it.)
+The Rust worker writes `bronze.expense_types`, the whole dictionary each time.
+Here is what Python keeps around that write: the hand-over, the registry's
+entry of a chain with no module, that a fault in it stops this chain and not
+the full sync it rides in, and the standing watch's verdicts and limits.
+
+What a dictionary lands as is `tests/integration/test_rust_k2_live.py`'s and
+the contract's (`rust/contract/expense_types.json`); the watch on real rows is
+`tests/integration/test_expense_types_writer.py`'s.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from core import chain_latch, pg_chain_invariants as inv, pg_expense_types_write as chain
+from core import k2_executor, pg_chain_invariants as inv
 from core import sync_service as sync_module
 from core import write_chains
+from core.write_chains import EXPENSE_TYPES as chain
 
 PAYLOAD = [
     {"id": 1, "name": "Доставка", "alias": "delivery", "is_active": True},
@@ -27,32 +31,28 @@ PAYLOAD = [
 ]
 
 
-@pytest.fixture
-def flags(monkeypatch):
-    """No chain's variable set, and the read flag on as production's is.
-    Since S14-00 neither routes anything; the tests of the precondition the
-    read flag was went with it."""
-    for c in write_chains.WRITE_CHAINS:
-        monkeypatch.delenv(c.WRITE_ENV, raising=False)
-    monkeypatch.setenv("KS_READ_EXPENSES", "postgres")
-    return monkeypatch
+class TestTheHandOver:
+    @pytest.mark.asyncio
+    async def test_the_dictionary_is_handed_over_as_keycrm_served_it(self, monkeypatch):
+        """The worker resolves the names; Python reads nothing out of them."""
+        from core.store import AnalyticsStore
 
-
-class TestTheRepositoryRoutes:
-
+        handed = AsyncMock(return_value={"expense_types": 3})
+        monkeypatch.setattr(k2_executor, "hand_over", handed)
+        assert await AnalyticsStore().upsert_expense_types(PAYLOAD) == 3
+        handed.assert_awaited_once_with("expense-types", PAYLOAD)
 
     @pytest.mark.asyncio
-    async def test_an_empty_payload_writes_nowhere_and_latches_nothing(self, flags):
-        flags.setenv(chain.WRITE_ENV, "postgres")
-        assert await chain.upsert_expense_types([]) == 0
-        assert not chain_latch.latched(chain.CHAIN)
+    async def test_an_empty_payload_is_handed_to_nobody(self, monkeypatch):
+        from core.store import AnalyticsStore
+
+        monkeypatch.setattr(k2_executor, "hand_over", AsyncMock(
+            side_effect=AssertionError("an empty dictionary handed over")))
+        assert await AnalyticsStore().upsert_expense_types([]) == 0
 
 
 class TestTheRegistrySeesIt:
-
-    def test_the_watermark_is_this_chains_and_moves_with_it(self, flags):
-        """Since S14-00 the chain is on Postgres whatever its flag says, and
-        its key with it."""
+    def test_the_watermark_is_this_chains_and_moves_with_it(self):
         assert write_chains.chain_for_sync_key("last_sync_expense_types") is chain
         assert "last_sync_expense_types" in write_chains.sync_keys()
         assert "bronze.expense_types" in write_chains.chain_tables()
@@ -120,10 +120,7 @@ async def _full_sync(store):
 
 class TestFullSyncContainsThisChainOnly:
     @pytest.mark.asyncio
-    async def test_under_the_flag_a_postgres_failure_leaves_the_watermark_and_the_sync_goes_on(
-        self, flags,
-    ):
-        flags.setenv(chain.WRITE_ENV, "postgres")
+    async def test_a_failure_leaves_the_watermark_and_the_sync_goes_on(self):
         store = _SyncStore(ConnectionRefusedError("postgres is down"))
 
         stats = await _full_sync(store)
@@ -140,6 +137,15 @@ class TestFullSyncContainsThisChainOnly:
 class TestTheStandingWatch:
     def test_the_chain_has_a_reader(self):
         assert inv._reader_groups()[chain.CHAIN] == "expense_types"
+
+    def test_an_unresolved_name_is_told_by_the_prefix_the_worker_resolves(self):
+        """The watch counts the names still carrying KeyCRM's key. Kills: the
+        prefix moved on one side — a dictionary of keys would read as clean."""
+        from core.landing_rows import _LOCALISATION_PREFIX
+
+        contract = Path(__file__).resolve().parents[2] / "rust/contract/expense_types.json"
+        assert _LOCALISATION_PREFIX == json.loads(
+            contract.read_text(encoding="utf-8"))["localisation_prefix"]
 
     def test_a_full_dictionary_of_display_names_is_clean(self):
         facts = inv.Facts(watched=(chain.CHAIN,),
@@ -249,7 +255,7 @@ class TestTheFreshnessCheckBridgesTheWeekAfterTheFlip:
                 self.NOW - timedelta(hours=expense_types_age_h)).isoformat()
         return rows
 
-    def _judge(self, flags, rows, marks):
+    def _judge(self, rows, marks):
         """Since S14-00 every chain is on Postgres, so every other chain's key
         is judged from `meta.chain_watermarks`: fresh there, as production's
         are, so the only thing that can be said is about the dictionary."""
@@ -264,14 +270,13 @@ class TestTheFreshnessCheckBridgesTheWeekAfterTheFlip:
                 for i in _freshness_check(self.NOW, frozen_rows=rows,
                                           chain_watermarks={**others, **marks})]
 
-    def test_once_postgres_holds_the_key_it_wins(self, flags):
+    def test_once_postgres_holds_the_key_it_wins(self):
         """Postgres's stamp is the one judged: a stale Postgres stamp beside a
         fresh DuckDB one is a stall."""
         from datetime import timedelta
 
         stale = (self.NOW - timedelta(hours=200)).isoformat()
-        (issue,) = self._judge(flags, self._duckdb(10),
-                               {"last_sync_expense_types": stale})
+        (issue,) = self._judge(self._duckdb(10), {"last_sync_expense_types": stale})
         assert issue[0] == "freshness_expense_types" and issue[2] == 200
         assert "before the switch" not in issue[3]
 

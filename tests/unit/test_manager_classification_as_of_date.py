@@ -13,7 +13,7 @@ went with `KS_WRITE_MANAGERS`, and DuckDB derives nothing since step 13. The
 same properties are held in Postgres: chain 5's writer by
 `tests/integration/test_managers_chain_writer.py` (forward close-and-open in
 one transaction, the same date twice is one row, a failure before the insert
-leaves everything as it was, a baseline for every manager), and Postgres'
+leaves everything as it was), and Postgres'
 Silver, every sales type on every branch with classified intervals and the
 exhibition source, by `tests/unit/test_goals_history_silver.py` and
 `tests/unit/test_goals_off_duckdb_silver.py`. What stays here is the one

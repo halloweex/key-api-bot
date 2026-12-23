@@ -1,85 +1,27 @@
-"""К2's harness for chain 1's stock levels and the movements they imply:
-written by Python and by the Rust worker from the same bytes, compared with
-tolerance zero (the plan, revision 4).
+"""The К2 harness's batches of the stock levels: the payloads, the tables they are
+written over, the door they go through and the readers of what came of them.
 
-Python writes what it writes in production, `bronze.offer_stocks` and
-`app.stock_movements`, through `AnalyticsStore.upsert_stocks`, the path the
-inventory step takes. The worker writes the shadows, `bronze.offer_stocks_rust`
-and `app.stock_movements_rust`, the movement ids from the shadow's own
-sequence, and its row `rust_shadow.bronze.offer_stocks` in `meta.mirror_state`,
-as its own login where the harness made one (`deploy/rust/ks_rust_worker.sql`).
-Both sides start from the same stored levels, offers and movements. Each batch
-is one file, read by Python's `json` and by serde_json. Then the levels are
-compared row for row, with which rows the batch stamped; the movements it
-recorded in their order, ids apart (each side has its own allocator), each
-stamped with its offer's instant and above every stored id; and whether each
-side wrote, skipped rows or refused the batch.
-
-The batches the worker refuses where Python goes on are named, with what
-Python wrote: JSON serde_json does not read (`NaN`, `1e400`, a lone
-surrogate), whose row Python skips; a price Python stores and rust_decimal
-cannot hold (NaN written as text, a list of three, digits outside ASCII); and
-what asyncpg refuses at the execute (more than 16 383 decimal places, a change
-past int4), which Python answers by writing the batch row by row.
-
-The shadow tables, the sequence and their grants are made here, by the
-statements the revision that brings the shadows to production will run. Until
-that revision (after Z3) nothing in production holds them. Every name in it is
-synthetic.
+The levels, and by them the movements: over offers and levels an earlier sync
+left, some of whose rows the batch does not name.
+Run by `tests/integration/test_rust_k2_live.py`, against what Python's writer did
+with each (`tests/helpers/k2_golden.py`).
 """
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from decimal import Decimal
 from typing import Any, Dict, List, Tuple, Union
-from unittest.mock import AsyncMock, patch
 
-import asyncpg
-import pytest
-import pytest_asyncio
 
-from tests.integration import test_rust_k2_offers as offers_k2
+from tests.k2_batches import offers as offers_k2
 
-DSN = os.getenv("KS_PG_DSN")
-pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
-              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL (KS_PG_DSN)"),
-    pytest.mark.skipif(
-        not os.getenv("KS_RUST_WORKER_BIN"),
-        reason="needs the Rust worker (KS_RUST_WORKER_BIN): rust/harness/k2.sh runs it",
-    )]
 
 LIVE = "bronze.offer_stocks"
-SHADOW = "bronze.offer_stocks_rust"
 LIVE_MOVES = "app.stock_movements"
-SHADOW_MOVES = "app.stock_movements_rust"
 LIVE_SEQUENCE = "app.stock_movements_id_seq"
-SEQUENCE = "app.stock_movements_rust_id_seq"
-SHADOWS = {SHADOW: LIVE, SHADOW_MOVES: LIVE_MOVES}
-STATE = "rust_shadow.bronze.offer_stocks"
 CHAIN_KEYS = offers_k2.CHAIN_KEYS
-WORKER = "ks_rust_worker"
-ANSWER, ERROR = "stocks", "stocks_error"
+ANSWER = "stocks"
 
-SHADOW_DDL = (
-    f"CREATE TABLE IF NOT EXISTS {SHADOW} (LIKE {LIVE} INCLUDING ALL)",
-    f"CREATE SEQUENCE IF NOT EXISTS {SEQUENCE}",
-    # Not the live default, which draws from the live sequence: the shadow
-    # draws from its own, and the port's floor keeps it above every id held.
-    f"CREATE TABLE IF NOT EXISTS {SHADOW_MOVES} "
-    f"(LIKE {LIVE_MOVES} INCLUDING ALL EXCLUDING DEFAULTS)",
-    f"ALTER TABLE {SHADOW_MOVES} ALTER COLUMN id SET DEFAULT nextval('{SEQUENCE}')",
-    f"ALTER SEQUENCE {SEQUENCE} OWNED BY {SHADOW_MOVES}.id",
-)
-SHADOW_GRANTS = (
-    f"GRANT USAGE ON SCHEMA bronze TO {WORKER}",
-    f"GRANT SELECT, INSERT, UPDATE ON {SHADOW} TO {WORKER}",
-    # Movements are only ever inserted; the floor reads MAX(id).
-    f"GRANT SELECT, INSERT ON {SHADOW_MOVES} TO {WORKER}",
-    # nextval, and the floor's read of last_value and its setval.
-    f"GRANT USAGE, SELECT, UPDATE ON SEQUENCE {SEQUENCE} TO {WORKER}",
-)
 
 SEEDED_AT = "2001-01-01 00:00:00+00"
 SEEDED_OFFERS = [(1, 10, "SKU-1"), (2, 20, None), (3, 30, "SKU-3"), (900, 90, "GONE"),
@@ -234,9 +176,8 @@ MOVED = {
 
 async def _clean(pool) -> None:
     async with pool.acquire() as conn:
-        for table in (LIVE, SHADOW, LIVE_MOVES, SHADOW_MOVES, offers_k2.LIVE, offers_k2.SHADOW):
+        for table in (LIVE, LIVE_MOVES, offers_k2.LIVE):
             await conn.execute(f"DELETE FROM {table}")
-        await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = $1", STATE)
         await conn.execute(
             "DELETE FROM meta.chain_watermarks WHERE key = ANY($1::text[])", CHAIN_KEYS)
 
@@ -244,39 +185,20 @@ async def _clean(pool) -> None:
 async def _seed(pool) -> None:
     await _clean(pool)
     async with pool.acquire() as conn:
-        for table in (offers_k2.LIVE, offers_k2.SHADOW):
-            await conn.executemany(
-                f"INSERT INTO {table} (id, product_id, sku, synced_at) "
-                f"VALUES ($1, $2, $3, TIMESTAMPTZ '{SEEDED_AT}')", SEEDED_OFFERS)
-        for table in (LIVE, SHADOW):
-            await conn.executemany(
-                f"INSERT INTO {table} ({LEVEL_COLUMNS}, mirrored_at) "
-                f"VALUES ($1, $2, $3, $4, $5, $6, TIMESTAMPTZ '{SEEDED_AT}')", SEEDED)
-        for table in (LIVE_MOVES, SHADOW_MOVES):
-            await conn.executemany(
-                f"INSERT INTO {table} (id, offer_id, product_id, movement_type, "
-                f"quantity_before, quantity_after, delta, reserve_before, reserve_after, "
-                f"recorded_at, source) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, "
-                f"TIMESTAMPTZ '{SEEDED_AT}', 'sync')", SEEDED_MOVES)
+        await conn.executemany(
+            f"INSERT INTO {offers_k2.LIVE} (id, product_id, sku, synced_at) "
+            f"VALUES ($1, $2, $3, TIMESTAMPTZ '{SEEDED_AT}')", SEEDED_OFFERS)
+        await conn.executemany(
+            f"INSERT INTO {LIVE} ({LEVEL_COLUMNS}, mirrored_at) "
+            f"VALUES ($1, $2, $3, $4, $5, $6, TIMESTAMPTZ '{SEEDED_AT}')", SEEDED)
+        await conn.executemany(
+            f"INSERT INTO {LIVE_MOVES} (id, offer_id, product_id, movement_type, "
+            f"quantity_before, quantity_after, delta, reserve_before, reserve_after, "
+            f"recorded_at, source) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, "
+            f"TIMESTAMPTZ '{SEEDED_AT}', 'sync')", SEEDED_MOVES)
 
 
-@pytest_asyncio.fixture
-async def stores():
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
-    async with pool.acquire() as conn:
-        for ddl in (offers_k2.SHADOW_DDL, *SHADOW_DDL):
-            await conn.execute(ddl)
-        if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
-            for grant in (*offers_k2.SHADOW_GRANTS, *SHADOW_GRANTS):
-                await conn.execute(grant)
-    with patch("core.pg.get_pool", new=AsyncMock(return_value=pool)), \
-            patch("core.pg.require_revision", new=AsyncMock()):
-        yield pool
-    await _clean(pool)
-    await pool.close()
-
-
-async def _python(path) -> Dict[str, Any]:
+async def _door(path) -> Dict[str, Any]:
     from core.store import AnalyticsStore
 
     try:
@@ -284,18 +206,6 @@ async def _python(path) -> Dict[str, Any]:
         return {"written": await AnalyticsStore().upsert_stocks(payloads)}
     except Exception as exc:  # the stock step's failure
         return {"error": f"{type(exc).__name__}: {exc}"}
-
-
-def _rust(path) -> Tuple[Dict[str, Any], int, str]:
-    env = dict(os.environ)
-    if os.getenv("KS_K2_WORKER_PG_DSN"):
-        env["KS_PG_DSN"] = os.environ["KS_K2_WORKER_PG_DSN"]
-    process = subprocess.run(
-        [os.environ["KS_RUST_WORKER_BIN"], "stocks", "--payloads", str(path)],
-        capture_output=True, text=True, timeout=120, env=env,
-    )
-    assert process.stdout.strip(), process.stderr[-4000:]
-    return json.loads(process.stdout), process.returncode, process.stderr
 
 
 async def _levels(pool, table: str) -> List[Tuple[Any, ...]]:
@@ -338,75 +248,3 @@ async def _astray(pool, levels: str, moves: str) -> Tuple[int, int]:
             f"SELECT count(*) FROM {moves} "
             f"WHERE recorded_at > TIMESTAMPTZ '{SEEDED_AT}' AND id <= $1", SEEDED_ID)
     return unstamped, below
-
-
-async def _state(pool) -> Tuple[Any, ...]:
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT failures_since_ok, last_error IS NOT NULL, last_rows, "
-            "last_ok_at IS NOT NULL FROM meta.mirror_state WHERE table_name = $1", STATE)
-    return tuple(row) if row else ()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label, text, expected", BATCHES, ids=[b[0] for b in BATCHES])
-async def test_python_and_rust_write_the_same_levels_and_movements(
-        stores, tmp_path, label, text, expected):
-    pool = stores
-    await _seed(pool)
-    path = tmp_path / "payloads.json"
-    path.write_text(text, encoding="utf-8")
-
-    python = await _python(path)
-    rust, code, stderr = _rust(path)
-    state = await _state(pool)
-
-    if isinstance(expected, tuple):
-        assert python == {"written": expected[1]}, python
-        assert ERROR in rust and code == 1, (rust, stderr[-2000:])
-        assert await _levels(pool, SHADOW) == SEEDED, f"{label}: a refused batch wrote levels"
-        assert await _moves(pool, SHADOW_MOVES) == [], f"{label}: a refused batch moved stock"
-        assert state[:2] == (1, True), state
-        return
-
-    assert "error" not in python, f"{label}: Python {python}"
-    assert ERROR not in rust and code == 0, (rust, stderr[-2000:])
-    assert await _levels(pool, SHADOW) == await _levels(pool, LIVE), f"{label}: the levels"
-    live_touched, live_stamps = await _touched(pool, LIVE)
-    shadow_touched, shadow_stamps = await _touched(pool, SHADOW)
-    assert shadow_touched == live_touched, f"{label}: the batch stamped other rows"
-    assert live_stamps <= 1 and shadow_stamps <= 1, "a batch is one transaction"
-    live_moves = await _moves(pool, LIVE_MOVES)
-    assert await _moves(pool, SHADOW_MOVES) == live_moves, f"{label}: the movements"
-    assert len(live_moves) == (1 if expected == SKIPS else MOVED[label]), live_moves
-    for levels, moves in ((LIVE, LIVE_MOVES), (SHADOW, SHADOW_MOVES)):
-        assert await _astray(pool, levels, moves) == (0, 0), f"{label}: {moves}"
-    if expected == SKIPS:
-        assert python == {"written": 1}, f"{label}: Python {python}"
-    assert rust == {ANSWER: python["written"]}
-    assert state == (0, False, python["written"], True)
-
-
-@pytest.mark.asyncio
-async def test_the_worker_writes_the_shadows_and_cannot_touch_the_live_tables(stores):
-    async with stores.acquire() as conn:
-        if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
-            pytest.fail(f"{WORKER} is not here: the harness makes it from "
-                        "deploy/rust/ks_rust_worker.sql")
-        tables = {
-            (table, privilege): await conn.fetchval(
-                "SELECT has_table_privilege($1, $2, $3)", WORKER, table, privilege)
-            for table in (LIVE, SHADOW, LIVE_MOVES, SHADOW_MOVES)
-            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
-        }
-        sequences = {
-            (sequence, privilege): await conn.fetchval(
-                "SELECT has_sequence_privilege($1, $2, $3)", WORKER, sequence, privilege)
-            for sequence in (LIVE_SEQUENCE, SEQUENCE)
-            for privilege in ("USAGE", "SELECT", "UPDATE")
-        }
-    assert {key for key, granted in tables.items() if granted} == {
-        (SHADOW, "SELECT"), (SHADOW, "INSERT"), (SHADOW, "UPDATE"),
-        (SHADOW_MOVES, "SELECT"), (SHADOW_MOVES, "INSERT")}
-    assert {key for key, granted in sequences.items() if granted} == {
-        (SEQUENCE, "USAGE"), (SEQUENCE, "SELECT"), (SEQUENCE, "UPDATE")}

@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core import pg_orders_write
+from core.sync_service import land_orders
 from tests.helpers.alerts_journal_pg import settle
 from tests.helpers.ci_bot_sched_heavy_lock import (
     admin_in_this_loop, derivation_stand, fresh_scheduler, parked_behind,
@@ -66,8 +66,7 @@ class TestTheManualLeversWaitForTheLock:
     async def test_a_status_refresh(self, monkeypatch, background):
         created = _ago(hours=3)
         async with orders_in_postgres(), postgres_by_connection(DSN):
-            await pg_orders_write.upsert_orders_with_expenses(
-                [order_payload(OID, created=created)])
+            await land_orders([order_payload(OID, created=created)])
             keycrm = keycrm_serving_orders(monkeypatch, [
                 order_payload(OID, created=created, status=19, group=6)])
             lock = fresh_scheduler(monkeypatch)._heavy_job_lock
@@ -124,7 +123,7 @@ async def _write_beside_the_lock(monkeypatch, run, *, held, served, prepare=None
     started while the test holds the lock. Returns the orders Postgres held
     while it waited, and once it was done."""
     async with orders_in_postgres(), postgres_by_connection(DSN):
-        await pg_orders_write.upsert_orders_with_expenses(held)
+        await land_orders(held)
         keycrm_serving_orders(monkeypatch, served)
         scheduler = fresh_scheduler(monkeypatch)
         if prepare is not None:

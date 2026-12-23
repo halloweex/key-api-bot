@@ -1,31 +1,21 @@
-"""Chain 3: the orders writer, its decision and the paths that reach it.
+"""Chain 3 around its write: the orders' refusals, step, keys and page.
 
-`core/pg_orders_write.py` writes the orders, their line items, their expenses
-and the backfill-miss ledger to Postgres once `KS_WRITE_ORDERS=postgres` and
-every precondition holds (OD-13 (a)). Production has the flag off; what is
-pinned here is that off means today's behaviour, that on means Postgres and
-nothing else, and that the flag cannot move the writes before step 13,
-chain 1 and the backups say it may (the goal bridge went in chain 7b-4).
-Against a real Postgres the writer is proved in
+The Rust worker writes the orders. What is pinned here is what Python keeps
+beside it: what Postgres would refuse (`core/pg_orders_write.py`, read by the
+05:30 reconciliation and the discount backfill), the order step's containment,
+the watermarks that move with the chain, the wait for the heavy-job lock, and
+the canary's CRITICAL on a step that stopped. What Python still writes of the
+chain's tables is proved against a real Postgres in
 `tests/integration/test_orders_chain_writer.py`.
 
 Each test names the mutation it exists to fail on.
-
-Since step 14's S14-00 the chain writes Postgres whatever its flag says, with
-no precondition and no start hold, so the tests of the flag off, of a typo,
-of each precondition and of the hold went with them. S14-09 deleted those
-answers, the preflight and DuckDB's own order writers: DuckDB's decision is
-pinned as a literal of what it answered (`TestTheDecisionIsDuckDBs`), and what
-stays is the writer, its decision, what Postgres would refuse, the paths that
-reach it and the order step's containment.
 """
 from __future__ import annotations
 
 import asyncio
-import itertools
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -37,19 +27,15 @@ UTC = timezone.utc
 T0 = datetime(2026, 9, 20, 10, 0, tzinfo=UTC)
 
 
-def _payload(oid, *, updated=T0, comment=None, total="100.00", products=1,
-             expenses=(), ordered=T0, source=1):
+def _payload(oid, *, products=1):
     return {
-        "id": oid, "source_id": source, "status_id": 12, "status_group_id": 4,
-        "grand_total": total, "ordered_at": ordered.isoformat() if ordered else None,
-        "created_at": T0.isoformat(),
-        "updated_at": updated.isoformat() if updated else None,
+        "id": oid, "source_id": 1, "status_id": 12, "status_group_id": 4,
+        "grand_total": "100.00", "ordered_at": T0.isoformat(),
+        "created_at": T0.isoformat(), "updated_at": T0.isoformat(),
         "buyer": {"id": 500 + oid}, "manager": {"id": 4},
-        "manager_comment": comment, "promocode": None,
+        "manager_comment": None, "promocode": None,
         "products": [{"name": f"Товар {i}", "quantity": 1, "price_sold": "50.00",
                       "offer": {"product_id": 700 + i}} for i in range(products)],
-        "expenses": [{"id": e, "expense_type_id": 1, "amount": "10.00",
-                      "status": "paid"} for e in expenses],
     }
 
 
@@ -67,12 +53,6 @@ def met(flags):
     return flags
 
 
-# ─── G2: the preconditions ───────────────────────────────────────────────────
-
-
-# ─── G3: the decision is DuckDB's ────────────────────────────────────────────
-
-
 @pytest_asyncio.fixture
 async def duck(tmp_path, flags):
     from core.store import AnalyticsStore
@@ -82,96 +62,7 @@ async def duck(tmp_path, flags):
     yield store
 
 
-class TestTheDecisionIsDuckDBs:
-    """`decide` against what `DuckDBStore.upsert_orders` itself answered, on
-    a grid of stored and incoming stamps, force and skip_products. Until step
-    14's S14-09 the grid ran DuckDB's writer beside the decider; S14-09
-    deleted the writer, and `DUCKDB_ANSWERED` is its answer on this grid,
-    recorded on the commit before (`d544144c`), where both were asserted
-    equal in the same run (rule 9) — written, skipped as unchanged, or
-    deferred to a full writer. Mutations: drop the header-only deferral;
-    compare without reading a naive stamp as UTC; write a stored order whose
-    payload has no stamp."""
-
-    STORED = [None, T0 - timedelta(hours=1), T0, T0 + timedelta(hours=1)]
-    INCOMING = [T0, None]
-    # (stored index, incoming index, force_update, skip_products) → verdict.
-    DUCKDB_ANSWERED = {
-        (0, 0, False, False): 'written',
-        (0, 0, False, True): 'deferred',
-        (0, 0, True, False): 'written',
-        (0, 0, True, True): 'deferred',
-        (0, 1, False, False): 'written',
-        (0, 1, False, True): 'deferred',
-        (0, 1, True, False): 'written',
-        (0, 1, True, True): 'deferred',
-        (1, 0, False, False): 'written',
-        (1, 0, False, True): 'written',
-        (1, 0, True, False): 'written',
-        (1, 0, True, True): 'written',
-        (1, 1, False, False): 'skipped',
-        (1, 1, False, True): 'skipped',
-        (1, 1, True, False): 'skipped',
-        (1, 1, True, True): 'skipped',
-        (2, 0, False, False): 'skipped',
-        (2, 0, False, True): 'skipped',
-        (2, 0, True, False): 'written',
-        (2, 0, True, True): 'written',
-        (2, 1, False, False): 'skipped',
-        (2, 1, False, True): 'skipped',
-        (2, 1, True, False): 'skipped',
-        (2, 1, True, True): 'skipped',
-        (3, 0, False, False): 'skipped',
-        (3, 0, False, True): 'skipped',
-        (3, 0, True, False): 'skipped',
-        (3, 0, True, True): 'skipped',
-        (3, 1, False, False): 'skipped',
-        (3, 1, False, True): 'skipped',
-        (3, 1, True, False): 'skipped',
-        (3, 1, True, True): 'skipped',
-    }
-
-    def test_the_grid_is_whole(self):
-        assert set(self.DUCKDB_ANSWERED) == set(itertools.product(
-            range(len(self.STORED)), range(len(self.INCOMING)), [False, True], [False, True]))
-
-    @pytest.mark.parametrize("case", sorted(DUCKDB_ANSWERED))
-    def test_on_a_grid(self, case):
-        si, ii, force, skip = case
-        oid = 1000
-        stored = self.STORED[si]
-        existing = {} if stored is None else {oid: stored}
-        rows = landed_orders([_payload(oid, updated=self.INCOMING[ii])],
-                             with_products=not skip).orders
-        to_write, skipped, deferred = pow_.decide(
-            rows, existing, force_update=force, skip_products=skip)
-        verdict = ("written" if to_write else "skipped" if skipped
-                   else "deferred" if deferred else "nothing")
-        assert (len(to_write), len(skipped), deferred) in ((1, 0, 0), (0, 1, 0), (0, 0, 1))
-        assert verdict == self.DUCKDB_ANSWERED[case], (stored, self.INCOMING[ii], force, skip)
-
-    def test_a_payload_without_a_stamp_never_rewrites_a_stored_order(self):
-        """DuckDB reads the missing stamp as pandas' NaT, which no comparison
-        passes — under force too. Mutation: follow `should_update_order`'s
-        own None rule, which would rewrite the order."""
-        (row,) = landed_orders([_payload(1, updated=None)]).orders
-        for force in (False, True):
-            to_write, skipped, _d = pow_.decide(
-                [row], {1: T0}, force_update=force, skip_products=False)
-            assert (to_write, skipped) == ([], [1])
-        to_write, _s, _d = pow_.decide([row], {1: None}, force_update=False,
-                                       skip_products=False)
-        assert [r.id for r in to_write] == [1]
-
-    def test_a_naive_stamp_is_read_as_utc(self):
-        rows = landed_orders([_payload(1, updated=T0)]).orders
-        naive = (T0 + timedelta(minutes=1)).replace(tzinfo=None)
-        _w, skipped, _d = pow_.decide(rows, {1: naive}, force_update=False,
-                                      skip_products=False)
-        assert skipped == [1]
-
-
-# ─── G4: what Postgres would refuse is refused before the latch ─────────────
+# ─── What Postgres would refuse ──────────────────────────────────────────────
 
 
 class TestWhatPostgresWouldRefuse:
@@ -200,26 +91,15 @@ class TestWhatPostgresWouldRefuse:
         assert "NUL" in pow_.product_refusal(p._replace(name="x\x00"))
 
     def test_an_expense(self):
-        from core.landing_rows import expense_rows
+        from core.landing_rows import expense_row
 
-        (e,) = expense_rows([_payload(1, expenses=[9])])
-        # Text, as KeyCRM may serve it: both stores take a numeric string.
+        e = expense_row(1, {"id": 9, "expense_type_id": 1, "amount": "10.00",
+                            "status": "paid"})
+        # Text, as KeyCRM may serve it: asyncpg takes a numeric string.
         assert e.amount == "10.00" and pow_.expense_refusal(e) is None
         assert "not a number" in pow_.expense_refusal(e._replace(amount="ten"))
         assert "NULL" in pow_.expense_refusal(e._replace(amount=None))
         assert "NUMERIC" in pow_.expense_refusal(e._replace(amount=Decimal("1e12")))
-
-    @pytest.mark.asyncio
-    async def test_a_batch_refused_whole_never_reaches_postgres(self, met):
-        """Refused before the latch, so a first batch Postgres would refuse
-        whole leaves no marker behind (chain 4's reason). Mutation: drop the
-        NUL rule — the batch reaches the pool."""
-        met.setenv("KS_WRITE_ORDERS", "postgres")
-        with patch("core.pg.get_pool", new=AsyncMock(side_effect=AssertionError("reached"))):
-            result, expenses = await pow_.upsert_orders_with_expenses(
-                [_payload(1, comment="a\x00b")])
-        assert result.failed == 1 and result.count == 0 and expenses == 0
-        assert not chain_latch.marker_path(pow_.CHAIN).exists()
 
 
 # ─── G8: the selections follow the writes ────────────────────────────────────
@@ -667,14 +547,10 @@ class TestTheCanaryReadsWhatHealthNowPublishes:
         assert "orders_sync_failing" in canary.unjudged_keys(payload)
 
 
-class TestTheDefaultShipsWhatMainShipped:
-    """With the flag at its default every order shipment out of DuckDB runs
-    `pg_landing._write_order_rows`, which chain 3 split out of `write_orders`.
-    The data was identical, the statements were not: the savepoint around the
-    derivation mark was opened whether or not derivation is owned (the
-    chain-3 review). Since step 14's S14-15 derivation is always owned — the
-    `owns()` the writer asked went with KS_PG_DERIVE — so the mark and its
-    savepoint are always there, once."""
+class TestTheOrderStatementsMarkOnce:
+    """`pg_landing._write_order_rows`, which the two backfills run: the
+    derivation is owed a rebuild once for the batch, in a savepoint that can
+    cost the transaction nothing."""
 
     @pytest.mark.asyncio
     async def test_the_mark_runs_in_one_savepoint_of_its_own(self, monkeypatch):

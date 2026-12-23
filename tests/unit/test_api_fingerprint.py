@@ -370,7 +370,7 @@ def test_the_insights_are_live_because_they_answer_all_time_figures():
 def test_every_margin_route_is_live_while_margin_costs_at_todays_price():
     """Every /api/margin route the table asks joins the window's lines by SKU
     to the per-SKU cost read out of `{offer_stocks}` (`_SKU_COST`, since #346)
-    — today's `purchased_price`, which chain 1's hourly stock step upserts —
+    — today's `purchased_price`, which every hourly stock write upserts —
     so a price change between two runs moves an August margin. Read from the
     repository, so a margin route added to the table is held too. Mutation:
     mark one absolute, or add a seventh margin route as absolute."""
@@ -380,8 +380,8 @@ def test_every_margin_route_is_live_while_margin_costs_at_todays_price():
     assert "FROM {offer_stocks}" in cost and "purchased_price" in cost, cost
     text = (REPO / "core" / "repositories" / "margin.py").read_text()
     assert "LEFT JOIN {_SKU_COST} os ON l.sku = os.sku" in text
-    upsert = (REPO / "core" / "pg_inventory_write.py").read_text()
-    assert '"bronze.offer_stocks"' in upsert and '"purchased_price"' in upsert
+    upsert = json.loads((REPO / "rust" / "contract" / "stocks.json").read_text())["upsert_sql"]
+    assert "purchased_price = EXCLUDED.purchased_price" in upsert, upsert
     margin = [r for r in fp.routes(date(2026, 8, 1), date(2026, 8, 31))
               if r["url"].startswith("/api/margin/")]
     assert sorted(r["name"] for r in margin) == sorted(MARGIN_ROUTES)

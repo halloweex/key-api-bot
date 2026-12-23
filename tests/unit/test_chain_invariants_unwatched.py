@@ -96,17 +96,17 @@ class TestEveryBlindPartIsItsOwnFinding:
         `(pg_catalogue_write)`, beside the watermarks' blindness in the same
         run. Mutation: drop `part=t.table` in `_catalogue_issues` — two
         findings under one key, the run Postgres refuses whole."""
-        from core import pg_catalogue_write
+        from core.write_chains import CATALOGUE
 
         facts = inv.Facts(
-            watched=(pg_catalogue_write.CHAIN,), now=NOW,
+            watched=(CATALOGUE.CHAIN,), now=NOW,
             watermarks_unread=inv.Unwatched("timeout"),
             catalogue=inv.Catalogue(tables=tuple(
                 inv.CatalogueTable(table, rows=10)
-                for table in pg_catalogue_write.CHAIN_TABLES)))
+                for table in CATALOGUE.CHAIN_TABLES)))
         keys = _keys(inv.check_chain_invariants(facts))
         assert keys == [(inv.UNWATCHED, table)
-                        for table in pg_catalogue_write.CHAIN_TABLES] + [
+                        for table in CATALOGUE.CHAIN_TABLES] + [
             (inv.UNWATCHED, inv.WATERMARKS_PART)]
         assert len(set(keys)) == len(keys), keys
 
