@@ -455,6 +455,19 @@ class BuyerSyncState:
     # under chain 4 (`pg_buyers_write.upsert_buyers`). The count only; the ids
     # are in the log.
     last_skipped_bad: int = 0
+    # The batch that ended the last attempt without a write: one the Rust
+    # worker has not answered, which is no failure, or the number of one it
+    # refused. For whoever started the sync by hand; not published.
+    waits_for: Optional[k2_executor.BatchWaits] = None
+    refused_batch: Optional[int] = None
+
+    def attempted(self) -> None:
+        self.last_attempt_at = datetime.now(DEFAULT_TZ)
+        self.waits_for = self.refused_batch = None
+
+    def last_attempt_ok(self) -> bool:
+        return self.last_ok_at is not None and (
+            self.last_attempt_at is None or self.last_ok_at >= self.last_attempt_at)
 
     def succeeded(self, *, selected: int, written: int, unreadable: int = 0,
                   skipped_bad: int = 0) -> None:
@@ -468,6 +481,8 @@ class BuyerSyncState:
 
     def failed(self, exc: BaseException) -> None:
         self.last_error_class = type(exc).__name__
+        if isinstance(exc, k2_executor.BatchRefused):
+            self.refused_batch = exc.entry
         if not isinstance(exc, KeyCRMError) and not _is_data_error(exc):
             self.consecutive_failures += 1
 
@@ -865,7 +880,7 @@ class SyncService:
         from core.landing_rows import birthday_is_unreadable
 
         state = self.buyer_sync_state
-        state.last_attempt_at = datetime.now(DEFAULT_TZ)
+        state.attempted()
         # Until step 14's S14-11 a KS_WRITE_BUYERS nobody could read stopped
         # the step here, before KeyCRM was asked (`pg_buyers_write.mode()`
         # None). The flag is read by nothing now: the buyers go to Postgres.
@@ -975,6 +990,7 @@ class SyncService:
             # Neither a failure nor a success: the watermark held, no retry
             # window, asked again next tick.
             logger.warning("Buyer step skipped, buyers watermark not moved: %s", e)
+            state.waits_for = e
             return 0
         except Exception as e:  # noqa: BLE001 — recorded and published, never lost
             # A write that failed. Before chain 4's preparation this escaped
