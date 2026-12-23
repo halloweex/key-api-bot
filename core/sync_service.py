@@ -29,7 +29,7 @@ from core.events import (
     emit_sync_failed,
 )
 from core.meilisearch_client import get_meili_client, init_meilisearch
-from core import k2_executor, read_fallback
+from core import k2_executor, read_fallback, warehouse_stocks
 from bot.config import DEFAULT_TIMEZONE
 
 logger = get_logger(__name__)
@@ -1093,9 +1093,13 @@ class SyncService:
         logger.info("Syncing offer stocks...")
         try:
             client = await get_async_client()
-            stocks = await client.fetch_all_stocks()
+            stocks = await client.fetch_all_stocks(dict(warehouse_stocks.DETAILS))
 
-            return await self.store.upsert_stocks(stocks)
+            # The total as it was always handed over, then the breakdown by
+            # warehouse, which never holds the step (`core/warehouse_stocks.py`).
+            count = await self.store.upsert_stocks(warehouse_stocks.without_details(stocks))
+            await warehouse_stocks.land_quietly(stocks)
+            return count
         except KeyCRMConnectionError as e:
             logger.warning(f"Stock sync connection error (will retry): {e}")
             self._inventory_keycrm_error = e

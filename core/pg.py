@@ -178,7 +178,14 @@ VERSION_TABLE = "alembic_version"
 # worker's grants on them. No image before it names any of them, so an
 # image-only rollback below it needs only `alembic downgrade
 # 0048_goods_movements` with the 0049 migrate image, which drops them.
-REQUIRED_REVISION = "0049_k3_shadow"
+#
+# 0050 is the stock by warehouse (the owner, 2026-12-23: the offline store's
+# stock read as the warehouse's): `bronze.offer_warehouse_stocks` and its daily
+# history, written by the stock step (`core/warehouse_stocks.py`). The shape of
+# 0045: an image-only rollback below it needs `alembic downgrade
+# 0049_k3_shadow` with the 0050 migrate image first; the downgrade moves the
+# stamp and keeps the tables, which an older image never names.
+REQUIRED_REVISION = "0050_warehouse_stocks"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

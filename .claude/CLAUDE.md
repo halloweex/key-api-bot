@@ -164,6 +164,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/products/performance` | Top by revenue, category breakdown |
 | `/api/stock-margin` | The margin of every offer in stock now — price, cost, margin, the last 90 days (retail revenue; units out through every channel), days of supply, what to check — and the tiles: the last section of /margin. **The admin role only** (`require_admin` at its include, not the `margin` tab, which can be ticked for a non-admin). Gift certificates and testers or ₴1 giveaways are reported apart; a price of 0 is flagged as missing data (`core/stock_margin.py`) |
 | `/api/stocks/restock` | «Дозаказ», the section /inventory opens on (tab `inventory`): every good's days of cover on the pace over its days in stock, how many to order, the money a month. `lead_time` (1..120, default 14 days). The profit (`gpMonth`, `noCost`) is the admin role's only and null for anybody else, whose list is ranked by revenue. Each item carries `stop`, the «больше не закупаем» mark that stops it (`{id, brand, since}`), null while it is bought; a stopped good has no order. The marks are read in the list's batch, so marks that cannot be read refuse it — see "Restock: what to order" (`core/restock.py`). `/api/stocks/alerts` stays, unread by the page |
+| `/api/stocks/warehouses` | The main warehouse and the offline store apart (tab `inventory`): units available and goods in stock for all, warehouse and store; `onlineOut`, what the website is out of while the store has it; `toStore`, what to bring to the store and how many; `asOf` and `stale` (over 3 h). Units only, no money — see "The warehouse and the store apart" (`core/warehouse_stocks.py`) |
 | `/api/assortment/matrix` | The assortment matrices for «Дозаказ» (tab `inventory`): which goods are in the profit core and which in the traffic matrix, by rule, over the last six full Kyiv months, member by member with the figures its roles give (null for the rest) — see "The assortment matrices" (`core/assortment_matrix.py`). `retailGpMonth` is the admin role's only and null for anybody else; a failed read is the 503 naming `inventory` |
 | `/api/assortment/stops` | The goods no longer bought (tab `inventory`): every standing mark — a product, with its name from `bronze.products`, or a whole brand — oldest first, with `stoppedByMe`, never who. POST (`inventory` edit) marks one: `{"productId"}` or `{"brand"}`, `note` optional; a good marked already answers the mark that stands, `created: false`. See "The goods no longer bought" (`core/purchase_stops.py`) |
 | `/api/assortment/stops/{id}` | Bring a good back (DELETE, `inventory` edit): its mark stops standing and stays in the history; 404 when no standing mark has this id |
@@ -325,6 +326,7 @@ meta ──── the store's own bookkeeping
 - `bronze.bank_transactions` - The bank statement KeyCRM holds, every operation both ways, signed `amount`, the payment's purpose in `description` (names people: admins only on any page); revision 0046
 - `bronze.finance_payments` - KeyCRM's payment journal, the entries no order carries (`kind`: `global` general expenses and incomes, `source`, `balance_adjustment`, `transfer`), each with its `expense_type_id`, read nightly by the robot from the web cabinet (descriptions name people: admins only on any page); revision 0047
 - `bronze.goods_movements` / `bronze.goods_movement_lines` - KeyCRM's stock movements other than sales (`event`: `edit`, `receipt`, `transfer`, `stocktaking` and the rest of «Рух товарів»), with each one's positions (`quantity` signed; `price` the document's own; `purchased_price` the offer's when read, not the movement day's), read nightly by the robot; never deleted, a movement KeyCRM stops listing keeps its row; revision 0048
+- `bronze.offer_warehouse_stocks` / `app.offer_warehouse_history` - The stock per offer and warehouse, replaced whole by every stock sync, and the Kyiv day's first reading of it, kept because KeyCRM keeps no history (revision 0050). `bronze.offer_stocks` holds the sum
 - `silver.orders` - One row per order with `sales_type` materialised and the Kyiv `order_date`; what every tab reads
 - `gold.daily_revenue` - Pre-aggregated daily revenue; `source_id IS NULL` is the roll-up, because distinct buyer counts do not add up across sources
 - `app.order_versions` - The only record that an order ever changed; append-only, fed from what a write actually changed
@@ -1170,6 +1172,35 @@ by `core/purchase_stops.py` alone.
 - Held by `tests/unit/test_purchase_stops.py` (the revision, the body, the
   routes and the one writer) and `tests/integration/test_purchase_stops_pg.py`
   (the indexes, two presses at once, the history, the first rows).
+
+### The warehouse and the store apart (/inventory, «Дозаказ»)
+
+The offline store opened with a warehouse of its own in KeyCRM (id 2,
+`OFFLINE_WAREHOUSE_ID`), and `offers/stocks` answers the **sum** over the
+warehouses unless asked for `filter[details]=true`. So a good that stood only
+in the store read as in stock for the website, which ships from the main
+warehouse (the owner, 2026-12-23).
+
+- **One request, two writes.** The hourly stock step asks with the breakdown,
+  hands `upsert_stocks` the answer without the `warehouse` key, exactly what it
+  got before (the Rust worker included), then writes the breakdown
+  (`core/warehouse_stocks.py`, revision 0050). The total, `app.stock_movements`
+  and their history did not change and stay the sum.
+- **A failed breakdown never holds the step.** It is stamped on
+  `bronze.offer_warehouse_stocks` in `meta.mirror_state`; `/api/health`
+  publishes the table once it has a stamp, and the canary pages it on a failure
+  or past 3 h. An answer that names no warehouse is a failure, not an empty shop.
+- **«Нет для сайта, есть в магазине»**: nothing available in the warehouse,
+  something in the store, and `retail` sales in the last 30 complete days.
+- **«Перевезти в магазин»**: the store has under 7 days at its own 30-day pace
+  (`offline` sales) and the warehouse has some; up to 14 days, never more than
+  the warehouse holds (the owner's fourteen).
+- Testers, certificates and ₴1 gifts are in the totals and in neither list. A
+  good marked «больше не закупаем» stays in both: moving is not buying.
+- **What to order from a supplier is still decided on the sum**, as is
+  everything on «Обзор».
+- The history begins on the day 0050 was deployed; nothing before it can be
+  told apart.
 
 ### What the stock cost: the admin's only (/inventory, «Обзор»)
 
@@ -5634,4 +5665,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-16 (the checkout watch's fifth job, `checkout_begin_watch`: adds to cart with nobody reaching a checkout, after the cart drawer's button stopped working on 2026-12-12); 2026-12-11 (the checkout watch's fourth job, `checkout_script_watch`: Chekly's script loaded exactly once by the cart page); 2026-12-10 (the checkout watch: three jobs that tell `KS_CHECKOUT_ALERT_RECIPIENTS` when buying on the site breaks, `core/checkout_watch.py`); 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-23 (revision 0050, the warehouse and the store apart, `/api/stocks/warehouses`); 2026-12-16 (the checkout watch's fifth job, `checkout_begin_watch`: adds to cart with nobody reaching a checkout, after the cart drawer's button stopped working on 2026-12-12); 2026-12-11 (the checkout watch's fourth job, `checkout_script_watch`: Chekly's script loaded exactly once by the cart page); 2026-12-10 (the checkout watch: three jobs that tell `KS_CHECKOUT_ALERT_RECIPIENTS` when buying on the site breaks, `core/checkout_watch.py`); 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

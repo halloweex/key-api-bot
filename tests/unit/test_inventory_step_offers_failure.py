@@ -33,6 +33,8 @@ def _service(monkeypatch, client):
         record_inventory_snapshot=AsyncMock(),
     )
     monkeypatch.setattr(sync_mod, "get_async_client", AsyncMock(return_value=client))
+    # The breakdown by warehouse is `tests/unit/test_warehouse_stocks.py`'s.
+    monkeypatch.setattr(sync_mod.warehouse_stocks, "land_quietly", AsyncMock())
     monkeypatch.setattr(sync_mod.events, "emit", AsyncMock())
     return SyncService(store=store), store  # type: ignore[arg-type]
 

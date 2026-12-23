@@ -2193,5 +2193,17 @@
   "tgBot.colPresses": "Натискань",
   "tgBot.colPeople": "Людей",
   "tgBot.colVisitEnded": "Кінець візиту",
-  "tgBot.colLeftAfter": "Пішли після"
+  "tgBot.colLeftAfter": "Пішли після",
+  "warehouses.title": "Де лежить товар",
+  "warehouses.where.all": "Усі",
+  "warehouses.where.warehouse": "Склад",
+  "warehouses.where.store": "Магазин",
+  "warehouses.units": "Доступно, шт.",
+  "warehouses.goods": "Товарів у наявності",
+  "warehouses.onlineOut": "Немає для сайту, є в магазині",
+  "warehouses.toStore": "Перевезти в магазин",
+  "warehouses.soldOnline": "Онлайн, {{days}} дн.",
+  "warehouses.move": "Перевезти",
+  "warehouses.none": "Таких товарів немає.",
+  "warehouses.stale": "Залишки на {{at}}, новіших поки немає."
 }
