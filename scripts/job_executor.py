@@ -18,7 +18,16 @@ Usage, inside the web container (it has the DSN):
 switch's value and since when, its lease key and who holds the lease now.
 `set` refuses a job the scheduler does not register and any executor but
 `python` or `rust`; `python` is the way back, and the row is kept so that
-`updated_at` says when it was taken.
+`updated_at` says when it was taken. Setting what the row already says leaves
+it alone, that time with it.
+
+`set pg_warehouse_derive rust` also grants the worker's login its writes on
+the tables the derivation writes, in the switch's own transaction
+(`core/rust_derive_live.py`): until a person switches the job, the worker may
+not write them. Run again it grants again and changes nothing else, which is
+how a later change of the grants reaches a job already switched. It is refused
+where the two processes would not be held apart: `KS_JOB_LEASES` or
+`KS_HEAVY_LOCK_IN_POSTGRES` off, or no such login.
 
 К2's landings are listed beside the jobs, `k2:<landing>`, and have no way
 back here: the Rust worker is their one writer since К2 step 5c, so `set
@@ -109,7 +118,7 @@ async def run(argv: List[str]) -> int:
     args = _parser().parse_args(argv)
     from core.scheduler import registered_job_ids
 
-    from core import k2_executor, k2_journal
+    from core import k2_executor, k2_journal, rust_derive_live
 
     # К2's writers switch per landing, by the same rows (core.k2_executor).
     k2 = [k2_executor.switch_name(landing) for landing in k2_journal.LANDINGS]
@@ -142,12 +151,27 @@ async def run(argv: List[str]) -> int:
                   f"{args.executor!r}, its chain's owner rows in place. The worker "
                   f"writes the {landing} batches from the next one.")
             return 0
-        before = await job_lease.set_executor(conn, args.job_id, args.executor)
+        derivation = (args.job_id == rust_derive_live.JOB
+                      and args.executor == job_lease.RUST)
+        refused = await rust_derive_live.refusal(conn) if derivation else None
+        if refused is not None:
+            print(f"refused: {refused}", file=sys.stderr)
+            return 2
+        async with conn.transaction():
+            if derivation:
+                await rust_derive_live.grant(conn)
+            before = await job_lease.set_executor(conn, args.job_id, args.executor)
+        granted = (" The worker's login may write the derivation's tables from now on."
+                   if derivation else "")
+        if before == args.executor:
+            print(f"{job_lease.switch_key(args.job_id)}: {before!r} already, and since "
+                  f"when is left as it was.{granted}")
+            return 0
         print(f"{job_lease.switch_key(args.job_id)}: {before!r} -> "
               f"{args.executor!r}. {args.job_id} is executed by "
               f"{job_lease.executor_of(args.executor)} from its next tick; a run "
               f"in flight finishes first, holding the lease "
-              f"{job_lease.lease_key(args.job_id)}.")
+              f"{job_lease.lease_key(args.job_id)}.{granted}")
         return 0
     finally:
         await conn.close()

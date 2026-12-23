@@ -12,13 +12,17 @@ Each guard names the mutation it catches.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+import yaml
 
 from tests.helpers.access_api_startup import BOOT_SYNC, SCHEDULER, run_startup
 from tests.integration.pg_sms_seed import needs_postgres
@@ -36,6 +40,91 @@ class TestTheStartup:
         sync's `except` raise, or skip the rest of the start after it."""
         started = run_startup(monkeypatch, tmp_path, boot_sync_fails_with=failure)
         assert started == [BOOT_SYNC, SCHEDULER]
+
+
+@pytest.mark.parametrize("held", [0, 5], ids=["no-history", "history-held"])
+class TestTheBootSyncAndTheHeavyLock:
+    """The boot writes orders before the scheduler runs, so what holds the
+    heavy-job lock then is another process: the Rust worker, deriving Silver
+    and Gold from those orders (К3 step 4). No database here: the lock is the
+    scheduler's own, and the sync a stand-in that notes whether it was held.
+    Beside a run of the worker's: tests/integration/test_rust_k3_live.py."""
+
+    @pytest.fixture
+    def boot(self, monkeypatch, held):
+        from core import sync_service as mod
+        from tests.helpers.ci_bot_sched_heavy_lock import fresh_scheduler
+
+        lock = fresh_scheduler(monkeypatch)._heavy_job_lock
+        synced = []
+
+        def sync(name):
+            async def stand_in(**given):
+                synced.append((name, given, lock.locked()))
+            return stand_in
+
+        store = SimpleNamespace(orders_held=AsyncMock(return_value=held),
+                                refresh_sku_inventory_status=AsyncMock(return_value=0))
+        service = SimpleNamespace(full_sync=sync("full"), incremental_sync=sync("incremental"))
+        monkeypatch.setattr(mod, "get_store", AsyncMock(return_value=store))
+        monkeypatch.setattr(mod, "get_sync_service", AsyncMock(return_value=service))
+        monkeypatch.setattr(mod, "init_meilisearch", AsyncMock(return_value=False))
+        return SimpleNamespace(run=mod.init_and_sync, lock=lock, synced=synced, store=store,
+                               service=service, module=mod)
+
+    @pytest.mark.asyncio
+    async def test_no_order_is_written_until_the_lock_is_the_boots(self, boot, held):
+        """Mutation: sync without the lock, or let it go before the sync ends."""
+        from tests.helpers.ci_bot_sched_heavy_lock import parked_behind
+
+        await boot.lock.acquire()
+        booting = asyncio.ensure_future(boot.run(full_sync_days=730))
+        await parked_behind(boot.lock, booting)
+        assert boot.synced == [] and not booting.done()
+        boot.lock.release()
+        await asyncio.wait_for(booting, 5)
+        assert boot.synced == [("incremental", {}, True) if held
+                               else ("full", {"days_back": 730}, True)]
+        assert not boot.lock.locked()
+
+    @pytest.mark.asyncio
+    async def test_a_lock_nobody_lets_go_does_not_keep_the_site_down(
+            self, boot, held, monkeypatch, caplog):
+        """The scheduler's tick waits for the lock without a limit; a boot that
+        did would be a dead site behind a worker that hangs. Mutation: wait
+        for it as the tick does, end the start there, or leave the wait to
+        take the lock later with nobody to release it."""
+        monkeypatch.setattr(boot.module, "BOOT_LOCK_WAIT_S", 0.05)
+        await boot.lock.acquire()
+        await asyncio.wait_for(boot.run(), 5)
+        assert boot.synced == []
+        boot.store.refresh_sku_inventory_status.assert_awaited_once()   # the rest went on
+        [said] = [r.getMessage() for r in caplog.records if "Boot sync skipped" in r.getMessage()]
+        assert ("restart web" in said) is (held == 0), said
+        boot.lock.release()
+        await asyncio.sleep(0.05)
+        assert not boot.lock.locked()
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_fails_gives_the_lock_back(self, boot, held):
+        """Mutation: release only after a sync that succeeded, which would
+        leave every heavy job of the scheduler's waiting for good."""
+        failing = AsyncMock(side_effect=OSError("KeyCRM is down"))
+        boot.service.full_sync = boot.service.incremental_sync = failing
+        with pytest.raises(OSError):
+            await boot.run()
+        assert not boot.lock.locked()
+
+
+def test_the_boots_wait_for_the_lock_ends_before_the_health_check_counts():
+    """Nothing is served until the boot returns, and a failed check counts
+    from the end of the start period."""
+    from core.sync_service import BOOT_LOCK_WAIT_S
+
+    compose = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text())
+    start_period = compose["services"]["web"]["healthcheck"]["start_period"]
+    assert 0 < BOOT_LOCK_WAIT_S <= int(start_period.removesuffix("s")) / 2
 
 
 KYIV = ZoneInfo("Europe/Kyiv")

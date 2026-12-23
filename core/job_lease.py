@@ -104,11 +104,15 @@ READ_SWITCH_SQL = f"SELECT value FROM {SWITCH_TABLE} WHERE key = $1"
 
 # The only statement that writes a switch; `scripts/job_executor.py` runs it,
 # and nothing in the scheduler does. A row is never deleted: `python` is the
-# way back, and `updated_at` then says when it was taken.
+# way back, and `updated_at` then says when it was taken. It says when the job
+# changed hands and nothing else, so a value set again leaves the row alone:
+# the derivation's watch counts the worker's runs from it
+# (`core/rust_derive_live.py`) and the night its verdicts
+# (`core/rust_k3_shadow.py`), and a later time would hide both what came before.
 WRITE_SWITCH_SQL = (
-    f"INSERT INTO {SWITCH_TABLE} (key, value, updated_at) VALUES ($1, $2, now()) "
+    f"INSERT INTO {SWITCH_TABLE} AS switch (key, value, updated_at) VALUES ($1, $2, now()) "
     "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
-    "updated_at = EXCLUDED.updated_at"
+    "updated_at = EXCLUDED.updated_at WHERE switch.value IS DISTINCT FROM EXCLUDED.value"
 )
 READ_SWITCH_FOR_UPDATE_SQL = f"SELECT value FROM {SWITCH_TABLE} WHERE key = $1 FOR UPDATE"
 READ_ALL_SWITCHES_SQL = (

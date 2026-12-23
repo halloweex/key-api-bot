@@ -356,10 +356,18 @@ class TestTheRowValuesSql:
                "oldest_age_s": None, "rebuilt_at": None, "compared": 0, "held": 0,
                "overdue": 0, **{f"n_{c}": 0 for c, _ in twins._SILVER_ROW_COLUMNS}}
         first = datetime(2026, 9, 17, 7, 21, tzinfo=timezone.utc)
-        for rebuilt in (None, first):
-            conn = MagicMock(fetchrow=AsyncMock(return_value=row))
-            with patch.object(pg_silver, "FIRST_REBUILT_AT", rebuilt):
+        # This process's own first rebuild, or the first another process made
+        # (the Rust worker, К3 step 4), asked for only when there is no own.
+        for own, elsewhere in ((None, None), (first, None), (None, first)):
+            rebuilt = own or elsewhere
+            conn = MagicMock(fetchrow=AsyncMock(return_value=row),
+                             fetchval=AsyncMock(return_value=elsewhere))
+            with patch.object(pg_silver, "FIRST_REBUILT_AT", own):
                 facts = asyncio.run(twins._read_row_values(conn, 20, 80))
+            assert conn.fetchval.await_count == (0 if own else 1)
+            if not own:
+                assert conn.fetchval.await_args.args[1:] == (
+                    LAYER, pg_silver.RULE_LOADED_AT + twins.WORKER_DEPLOY_GAP)
             sql, *args = conn.fetchrow.await_args.args
             assert "error IS NULL" in sql and "layer = $4" in sql
             assert "FROM meta.mirror_state" in sql and "table_name = $5" in sql

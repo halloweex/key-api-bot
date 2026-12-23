@@ -55,6 +55,13 @@ their write transaction and read `bronze.orders` only once they hold it. Two
 parses therefore never interleave anywhere, and the second always reads what
 the first committed.
 
+A full parse also holds the key for its session, across its three
+transactions (`_whole_parse`). `PG_LAYER_LOCK` spans them inside this process
+only, and since К3 step 4 the derivation's own parse may run in the Rust
+worker (`executor:pg_warehouse_derive`): its capture, queued for the key,
+would be granted it between a reclassify's commit and the reclassify's own
+capture, and log what the reclassify moved as `change`.
+
 Every wait for a lock inside Postgres is bounded by `lock_timeout`, rendered
 in milliseconds. A parse waits on the advisory key while it holds
 `PG_LAYER_LOCK` and, as the derivation's last step, the scheduler's
@@ -185,9 +192,10 @@ a year (the design's §3.3), a reclassify included — under 10 MB a year.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
 from core.pg_derivation import DERIVED_MAX_AGE_S
 from core.utm_classify import RULE_VERSION, utm_columns
@@ -482,6 +490,24 @@ async def _lock(conn) -> None:
     await conn.execute("SELECT pg_advisory_xact_lock($1)", ADVISORY_LOCK_KEY)
 
 
+@contextlib.asynccontextmanager
+async def _whole_parse(conn) -> AsyncIterator[None]:
+    """The parse's key for the session, held across a full parse's three
+    transactions: WHAT SERIALISES THEM. Waited for as `_lock` waits. A
+    session's advisory locks are re-entrant, so `_lock` is granted at once
+    inside it."""
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{lock_timeout_setting(PG_LOCK_WAIT_S)}'")
+        await conn.execute("SELECT pg_advisory_lock($1)", ADVISORY_LOCK_KEY)
+    try:
+        yield
+    finally:
+        # A session that ended has let it go already, and the pool's reset
+        # unlocks whatever a failure here would leave.
+        with contextlib.suppress(Exception):
+            await conn.execute("SELECT pg_advisory_unlock($1)", ADVISORY_LOCK_KEY)
+
+
 async def _append_verdicts(conn, kind: str) -> int:
     """The verdict log's content diff, inside `run_own_transaction`'s
     transaction: the parse's key, the rows, the self-check. Returns how many
@@ -650,13 +676,13 @@ async def _parse_full_locked(pool, *, force: bool) -> Dict[str, Any]:
         pool = pool or await get_pool()
         await require_revision()
 
-        async with pool.acquire() as conn:
+        async with pool.acquire() as conn, _whole_parse(conn):
             # D12: what the table holds is in the log before anything
             # replaces it — the verdicts a reclassify overwrites are the ones
             # the log exists for. An incremental capture, so a change the
             # last parse moved and no capture has kept yet is `change`, and
-            # the seed against an empty log is `first`. Under PG_LAYER_LOCK,
-            # so no in-process parse lands in between.
+            # the seed against an empty log is `first`. Under PG_LAYER_LOCK
+            # and the key, so no parse of any process lands in between.
             pre_logged = await capture_verdicts(conn, full=False)
             async with conn.transaction():
                 await _lock(conn)

@@ -1,17 +1,35 @@
-//! К3 (the plan, revision 4): the `pg_warehouse_derive` job, into the
-//! shadow. One run is what Python's `_derive_pg_layers` does
-//! (`core/scheduler.py`): read the signal, decide ([`due`]), rebuild Silver,
-//! then Gold, validate both from one snapshot, journal the run, and then —
-//! whatever the derivation did — parse the UTM tags of what changed
-//! ([`crate::utm`]) and, the parse committed, append what it moved to the
-//! verdict log (`pg_utm_parse.capture_verdicts`).
+//! К3 (the plan, revision 4): the `pg_warehouse_derive` job. One run is what
+//! Python's `_derive_pg_layers` does (`core/scheduler.py`): read the signal,
+//! decide ([`due`]), rebuild Silver, then Gold, validate both from one
+//! snapshot, journal the run, and then — whatever the derivation did — parse
+//! the UTM tags of what changed ([`crate::utm`]) and, the parse committed,
+//! append what it moved to the verdict log (`pg_utm_parse.capture_verdicts`).
 //!
-//! Step 3 runs it in production: the long-running worker runs one every
+//! TWO TARGETS
+//!
+//! [`Target::Shadow`] (step 3): the long-running worker runs one every
 //! [`PERIOD`] while `KS_WORKER_SHADOW` lists [`NAME`], under the lease
 //! `derive:shadow` (К0), and `core/rust_k3_shadow.py` judges the shadow
-//! against the live tables at night. The shadow's UTM table and verdict log
-//! start as copies of the live ones ([`Seed`]), taken before the first
-//! parse, so its incremental parse starts where the live one stands.
+//! against the live tables at night. It writes the `_rust` tables beside the
+//! live ones, stamps `rust_shadow.*` state rows, journals into its own table
+//! and parses under its own advisory key. It reads the live signal and never
+//! settles it: it is owed when the live `requested` has moved past what its
+//! own last good run saw. Its UTM table and verdict log start as copies of
+//! the live ones ([`Seed`]), taken before the first parse, so its
+//! incremental parse starts where the live one stands.
+//!
+//! [`Target::Live`] (step 4): the job itself, over its own tables, signal,
+//! journal and state rows, while the switch `executor:pg_warehouse_derive`
+//! says `rust` (К0) and Python's tick stands aside. `main.rs` asks the
+//! switch, takes the job's lease and, once a run is due, web's heavy-job
+//! lock on the lease's session ([`Contract::heavy_lock_key`]), tried and
+//! never waited for: web holds it while it waits for this very worker to
+//! write a К2 batch, so a worker that waited for it in turn would be waiting
+//! for itself. A run refused it is asked for again [`RETRY_HELD`] later.
+//! The run settles the signal, heals the dropped marks a validated rebuild
+//! covered and clears the journal's own failures, as Python's does. The
+//! `warehouse_pg:*` pages stay web's: `core/rust_derive_live.py` raises them
+//! from the journal's rows.
 //!
 //! Postgres runs the SQL, and every statement sent is Python's own text:
 //! `contract/derive.json`, recorded from Python's steps by
@@ -19,19 +37,11 @@
 //! moves here is the order of the steps, their transactions, the decision,
 //! the validation's verdict and document, the journal row and the parse.
 //!
-//! Only the shadow runs here ([`Target::Shadow`]): the contract's `shadow`
-//! statements write the `_rust` tables beside the live ones, stamp
-//! `rust_shadow.*` state rows, journal into their own table and parse under
-//! their own advisory key. The shadow reads the live signal and never
-//! settles it: it is owed when the live `requested` has moved past what its
-//! own last good run saw. The live run — the signal settled, dropped marks
-//! healed, the `warehouse_pg:*` alerts, under the job's К0 lease — comes
-//! with the switch.
-//!
 //! What differs from Python on purpose: an error's text is this process's,
 //! not a Python exception's class and message, and the run's clocks are its
-//! own. `tests/integration/test_rust_k3_derive.py` compares everything else
-//! with Python's run on one Postgres, tolerance zero.
+//! own. `tests/integration/test_rust_k3_derive.py` (the shadow) and
+//! `test_rust_k3_live.py` (the live run) compare everything else with
+//! Python's run on one Postgres, tolerance zero.
 
 use std::str::FromStr;
 use std::sync::LazyLock;
@@ -42,24 +52,54 @@ use ks_core::pg::{PgError, within};
 use ks_core::watermark;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
+use sqlx::postgres::types::PgInterval;
 use sqlx::{PgConnection, PgPool, Row};
 
 use crate::{catalogue_versions, k2_live, utm};
 
-/// The job's name where `KS_WORKER_SHADOW` lists it, and its lease's
+/// The shadow's name where `KS_WORKER_SHADOW` lists it, and its lease's
 /// (`derive:shadow`).
 pub const NAME: &str = "derive";
+/// The job as the scheduler registers it: its switch's row
+/// (`executor:pg_warehouse_derive`) and the live run's lease.
+pub const JOB_ID: &str = "pg_warehouse_derive";
 /// The scheduler's `IntervalTrigger(minutes=1)` for `pg_warehouse_derive`:
-/// how often the worker asks whether the shadow is owed.
+/// how often the worker asks whether a run is owed, the live job's and the
+/// shadow's.
 pub const PERIOD: Duration = Duration::from_secs(60);
+/// Why a live run that was due did not start: web holds its heavy-job lock.
+pub const HEAVY_LOCK_HELD: &str = "heavy_lock_held";
+/// When a run refused the heavy-job lock is asked for again. Not at the next
+/// minute: web's order sync takes the lock every minute too, so a worker
+/// started in the same second of the minute would be refused every time.
+pub const RETRY_HELD: Duration = Duration::from_secs(5);
 
 /// The file, as built into this binary.
 pub const DERIVE_JSON: &str = include_str!("../../../contract/derive.json");
 
-/// Which tables a run writes. Only the shadow, until the switch.
+/// Which tables a run writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
+    /// The `_rust` tables beside the live ones, judged at night.
     Shadow,
+    /// The job's own, while its switch says `rust`.
+    Live,
+}
+
+/// How a target knows what it last built, and how it settles the debt.
+#[derive(Debug)]
+pub enum Settling {
+    /// The live signal's `built` is the live job's, so the shadow reads its
+    /// own last good run instead and writes the signal nothing.
+    Shadow { built: String },
+    /// `pg_derivation.complete`, and `heal_dropped_marks` after a run that
+    /// passed its validation.
+    Live {
+        complete: String,
+        heal: String,
+        heal_state_row: String,
+        heal_margin: PgInterval,
+    },
 }
 
 /// A rebuild's statements: Silver's or Gold's.
@@ -77,10 +117,11 @@ pub struct Rebuild {
 /// One target's statements, as `derive.json` names them.
 #[derive(Debug)]
 pub struct Statements {
+    /// "live" or "shadow", for the log.
+    pub word: &'static str,
     pub read_owed: String,
     pub last_attempt: String,
-    /// What the shadow last built: the live signal's `built` is Python's.
-    pub shadow_built: String,
+    pub settling: Settling,
     pub watermark_ok: String,
     pub silver: Rebuild,
     pub gold: Rebuild,
@@ -114,6 +155,8 @@ pub struct Statements {
 /// in `analytics_captures.run_own_transaction`'s transaction.
 #[derive(Debug)]
 pub struct Capture {
+    /// The parse's table, for the self-check's refusal.
+    pub utm_table: String,
     pub lock_timeout: String,
     pub advisory: String,
     pub advisory_key: i64,
@@ -156,7 +199,11 @@ pub struct Contract {
     pub first_tick: String,
     pub high_water: String,
     pub known_sales_types: Vec<String>,
+    /// `core.heavy_lock.HEAVY_LOCK_KEY`: web's heavy-job lock, which a live
+    /// run holds for its length.
+    pub heavy_lock_key: i64,
     pub shadow: Statements,
+    pub live: Statements,
     pub seed: Seed,
 }
 
@@ -164,9 +211,16 @@ impl Contract {
     /// The contract in `text`, or what in it is not as this module reads it.
     pub fn read(text: &str) -> Result<Contract, String> {
         let json: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let shadow = json
-            .pointer("/targets/shadow")
-            .ok_or("targets.shadow is missing")?;
+        let target = |name: &str| {
+            json.pointer(&format!("/targets/{name}"))
+                .ok_or(format!("targets.{name} is missing"))
+        };
+        let utm_table = text_at(&json, "/targets/live/utm/state_row")?;
+        let utm_shadow = json
+            .get("shadow_tables")
+            .and_then(|tables| tables.get(&utm_table))
+            .and_then(Value::as_str)
+            .ok_or("the parse's table has no shadow")?;
         Ok(Contract {
             layer: text_at(&json, "/layer")?,
             heartbeat: TimeDelta::seconds(int_at(&json, "/heartbeat_s")?),
@@ -186,7 +240,9 @@ impl Contract {
                         .ok_or("a sales type is not text")
                 })
                 .collect::<Result<_, _>>()?,
-            shadow: Statements::read(shadow)?,
+            heavy_lock_key: int_at(&json, "/heavy_lock_key")?,
+            shadow: Statements::read(Target::Shadow, target("shadow")?, utm_shadow)?,
+            live: Statements::read(Target::Live, target("live")?, &utm_table)?,
             seed: Seed::read(json.get("seed").ok_or("seed is missing")?)?,
         })
     }
@@ -207,8 +263,29 @@ impl Seed {
     }
 }
 
+impl Settling {
+    fn read(target: Target, signal: &Value) -> Result<Settling, String> {
+        let text = |pointer: &str| text_at(signal, pointer);
+        Ok(match target {
+            Target::Shadow => Settling::Shadow {
+                built: text("/built")?,
+            },
+            Target::Live => Settling::Live {
+                complete: text("/complete")?,
+                heal: text("/heal")?,
+                heal_state_row: text("/heal_state_row")?,
+                heal_margin: PgInterval {
+                    months: 0,
+                    days: 0,
+                    microseconds: int_at(signal, "/heal_margin_s")? * 1_000_000,
+                },
+            },
+        })
+    }
+}
+
 impl Capture {
-    fn read(capture: &Value) -> Result<Capture, String> {
+    fn read(capture: &Value, utm_table: &str) -> Result<Capture, String> {
         let text = |pointer: &str| text_at(capture, pointer);
         let verdict_columns: Vec<String> = capture
             .get("verdict_columns")
@@ -230,6 +307,7 @@ impl Capture {
             ));
         }
         Ok(Capture {
+            utm_table: utm_table.to_owned(),
             lock_timeout: text("/lock_timeout")?,
             advisory: text("/advisory")?,
             advisory_key: int_at(capture, "/advisory_key")?,
@@ -249,7 +327,7 @@ impl Capture {
 }
 
 impl Statements {
-    fn read(target: &Value) -> Result<Statements, String> {
+    fn read(which: Target, target: &Value, utm_table: &str) -> Result<Statements, String> {
         let text = |pointer: &str| text_at(target, pointer);
         let rebuild = |step: &str| -> Result<Rebuild, String> {
             Ok(Rebuild {
@@ -265,9 +343,10 @@ impl Statements {
             })
         };
         Ok(Statements {
+            word: which.word(),
             read_owed: text("/signal/read_owed")?,
             last_attempt: text("/signal/last_attempt")?,
-            shadow_built: text("/signal/built")?,
+            settling: Settling::read(which, target.get("signal").ok_or("signal is missing")?)?,
             watermark_ok: text("/watermark_ok")?,
             silver: rebuild("silver")?,
             gold: rebuild("gold")?,
@@ -293,7 +372,10 @@ impl Statements {
             utm_count: text("/utm/count")?,
             utm_watermark_ok: text("/utm/watermark_ok")?,
             utm_state_row: text("/utm/state_row")?,
-            capture: Capture::read(target.get("capture").ok_or("capture is missing")?)?,
+            capture: Capture::read(
+                target.get("capture").ok_or("capture is missing")?,
+                utm_table,
+            )?,
         })
     }
 }
@@ -331,6 +413,14 @@ impl Target {
     pub fn statements(self) -> &'static Statements {
         match self {
             Target::Shadow => &CONTRACT.shadow,
+            Target::Live => &CONTRACT.live,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Target::Shadow => "shadow",
+            Target::Live => "live",
         }
     }
 }
@@ -395,6 +485,11 @@ pub struct Settings {
     /// timeout bounds Python's.
     pub timeout: Duration,
     pub floor: TimeDelta,
+    /// When this process last started a run of the target, if it did:
+    /// Python's `_pg_derive_started` (DN-05a). The floor counts from the
+    /// later of it and the journal's last attempt, or a run whose journal
+    /// row could not be written would be followed by another every minute.
+    pub last_started: Option<DateTime<Utc>>,
 }
 
 /// A step's failure: the stage it is journalled under and what went wrong.
@@ -410,23 +505,21 @@ fn failed(stage: &'static str) -> impl Fn(PgError) -> Failed {
     }
 }
 
-/// One run of the job against `target`, its answer in Python's keys:
+/// One run of the job into the shadow, its answer in Python's keys:
 /// `{"skipped": true, "reason": …}`, or the derivation's result with the
-/// parse's under `order_utm`, and the shadow's own two beside it: the
-/// capture's under `order_channel_verdicts`, and the seed's under `seed`
-/// when this run took one. `first_tick` is the process's first run; `seed`
-/// copies the live UTM table and verdict log again before the parse, which
-/// a shadow never seeded does anyway.
-pub async fn run(
+/// parse's under `order_utm`, the capture's under `order_channel_verdicts`
+/// and the seed's under `seed` when this run took one. `first_tick` is the
+/// process's first run; `seed` copies the live UTM table and verdict log
+/// again before the parse, which a shadow never seeded does anyway.
+pub async fn run_shadow(
     pool: &PgPool,
-    target: Target,
     settings: &Settings,
     force: bool,
     first_tick: bool,
     seed: bool,
 ) -> Value {
-    let statements = target.statements();
-    let trigger = match decide(pool, statements, settings, force, first_tick).await {
+    let statements = Target::Shadow.statements();
+    let trigger = match decide(pool, Target::Shadow, settings, force, first_tick).await {
         Ok(trigger) => trigger,
         Err(skip) => return skip,
     };
@@ -457,27 +550,51 @@ pub async fn run(
             return Value::Object(result);
         }
     }
-    let parsed = parse_utm(pool, statements, settings).await;
+    parse_and_capture(pool, statements, settings, &mut result).await;
+    Value::Object(result)
+}
+
+/// The live run, for a caller that [`decide`]d it is due and holds the job's
+/// lease and web's heavy-job lock: Silver and Gold rebuilt, validated and
+/// journalled, the signal settled, then the parse and its capture, whatever
+/// the derivation did. The answer in Python's keys, the capture's beside
+/// them as the shadow has it.
+pub async fn run_live(pool: &PgPool, settings: &Settings, trigger: &str) -> Value {
+    let statements = Target::Live.statements();
+    let mut result = derive(pool, statements, settings, trigger).await;
+    parse_and_capture(pool, statements, settings, &mut result).await;
+    Value::Object(result)
+}
+
+/// The run's last step, in a try of its own as Python's is: nothing is
+/// computed from the UTM table, so a derivation that failed does not stop it.
+async fn parse_and_capture(
+    pool: &PgPool,
+    s: &'static Statements,
+    settings: &Settings,
+    result: &mut Map<String, Value>,
+) {
+    let parsed = parse_utm(pool, s, settings).await;
     let committed = parsed.get("status").is_none();
     result.insert("order_utm".to_owned(), parsed);
     if committed {
         result.insert(
             "order_channel_verdicts".to_owned(),
-            capture_verdicts(pool, &statements.capture, settings).await,
+            capture_verdicts(pool, s, settings).await,
         );
     }
-    Value::Object(result)
 }
 
 /// The signal read and the decision: the trigger to journal the run under,
 /// or Python's skip record.
-async fn decide(
+pub async fn decide(
     pool: &PgPool,
-    s: &'static Statements,
+    target: Target,
     settings: &Settings,
     force: bool,
     first_tick: bool,
 ) -> Result<String, Value> {
+    let s = target.statements();
     let unreadable =
         |why: String| json!({"skipped": true, "reason": format!("signal unreadable: {why}")});
     match k2_live::revision_differs(pool).await {
@@ -486,24 +603,25 @@ async fn decide(
         Err(error) => return Err(unreadable(error.to_string())),
     }
     let read = async {
-        let requested = read_requested(pool, s, settings.timeout).await?;
-        let row = within(
-            settings.timeout,
-            sqlx::query(static_text(&s.shadow_built))
-                .bind(CONTRACT.layer.as_str())
-                .fetch_optional(pool),
-        )
-        .await?;
-        let (built, built_at) = match row {
-            Some(row) => (
-                row.try_get::<Option<i64>, _>(0)
-                    .map_err(PgError::Sql)?
-                    .unwrap_or(0),
-                row.try_get::<Option<DateTime<Utc>>, _>(1)
-                    .map_err(PgError::Sql)?,
-            ),
-            None => (0, None),
-        };
+        let mut owed = read_owed(pool, s, settings.timeout).await?;
+        if let Settling::Shadow { built } = &s.settling {
+            let row = within(
+                settings.timeout,
+                sqlx::query(static_text(built))
+                    .bind(CONTRACT.layer.as_str())
+                    .fetch_optional(pool),
+            )
+            .await?;
+            (owed.built, owed.built_at) = match row {
+                Some(row) => (
+                    row.try_get::<Option<i64>, _>(0)
+                        .map_err(PgError::Sql)?
+                        .unwrap_or(0),
+                    row.try_get(1).map_err(PgError::Sql)?,
+                ),
+                None => (0, None),
+            };
+        }
         let last_attempt: Option<DateTime<Utc>> = within(
             settings.timeout,
             sqlx::query_scalar(static_text(&s.last_attempt))
@@ -511,15 +629,14 @@ async fn decide(
                 .fetch_one(pool),
         )
         .await?;
-        Ok::<_, PgError>((requested, built, built_at, last_attempt))
+        Ok::<_, PgError>((owed, last_attempt))
     };
-    let (requested, built, built_at, last_attempt) =
-        read.await.map_err(|e| unreadable(e.to_string()))?;
+    let (owed, last_attempt) = read.await.map_err(|e| unreadable(e.to_string()))?;
     let (run, why) = due(
-        requested,
-        built,
-        built_at,
-        last_attempt,
+        owed.requested,
+        owed.built,
+        owed.built_at,
+        last_attempt.max(settings.last_started),
         Utc::now(),
         settings.floor,
         first_tick,
@@ -532,11 +649,18 @@ async fn decide(
     }
 }
 
-async fn read_requested(
+/// The live signal's row, as `pg_derivation.read_owed` reads it.
+struct Owed {
+    requested: i64,
+    built: i64,
+    built_at: Option<DateTime<Utc>>,
+}
+
+async fn read_owed(
     pool: &PgPool,
     s: &'static Statements,
     timeout: Duration,
-) -> Result<i64, PgError> {
+) -> Result<Owed, PgError> {
     let row = within(
         timeout,
         sqlx::query(static_text(&s.read_owed))
@@ -550,7 +674,11 @@ async fn read_requested(
             CONTRACT.layer
         ))
     })?;
-    row.try_get::<i64, _>(0).map_err(PgError::Sql)
+    Ok(Owed {
+        requested: row.try_get(0).map_err(PgError::Sql)?,
+        built: row.try_get(1).map_err(PgError::Sql)?,
+        built_at: row.try_get(2).map_err(PgError::Sql)?,
+    })
 }
 
 /// The statements are the contract's, which is `'static`; sqlx takes only
@@ -559,9 +687,9 @@ fn static_text(text: &'static str) -> &'static str {
     text
 }
 
-/// `_derive_and_journal_pg_layers` for the shadow: the rebuilds, the
-/// validation and the journal row, or the stage that failed, its failure
-/// row and a journal row that says so.
+/// `_derive_and_journal_pg_layers`: the rebuilds, the validation, the
+/// signal settled (the live run's alone) and the journal row, or the stage
+/// that failed, its failure row and a journal row that says so.
 async fn derive(
     pool: &PgPool,
     s: &'static Statements,
@@ -572,11 +700,10 @@ async fn derive(
     let mut counts = Counts::default();
     let mut seen: Option<i64> = None;
     let outcome = async {
-        seen = Some(
-            read_requested(pool, s, settings.timeout)
-                .await
-                .map_err(failed("signal"))?,
-        );
+        let owed = read_owed(pool, s, settings.timeout)
+            .await
+            .map_err(failed("signal"))?;
+        seen = Some(owed.requested);
         let silver = rebuild(pool, &s.silver, &s.watermark_ok, settings.timeout)
             .await
             .map_err(failed("silver.orders"))?;
@@ -590,6 +717,9 @@ async fn derive(
             .await
             .map_err(failed("validation"))?;
         let passed = validation["passed"].as_bool() == Some(true);
+        settle(pool, s, settings.timeout, owed.requested, started, passed)
+            .await
+            .map_err(failed("validation"))?;
         let run_id = journal(
             pool,
             s,
@@ -620,7 +750,10 @@ async fn derive(
             result.insert("run_id".into(), json!(run_id));
         }
         Err(Failed { stage, error }) => {
-            tracing::error!("Postgres derivation (shadow) failed at {stage}: {error}");
+            tracing::error!(
+                "Postgres derivation ({}) failed at {stage}: {error}",
+                s.word
+            );
             let state_row = match stage {
                 "silver.orders" => Some(&s.silver.state_row),
                 "gold.daily_revenue" => Some(&s.gold.state_row),
@@ -657,6 +790,58 @@ async fn derive(
     result
 }
 
+/// `pg_derivation.complete` and, after a run that passed its validation,
+/// `heal_dropped_marks`; nothing for the shadow. A debt that could not be
+/// settled is the run's failure, as in Python; a heal that failed is not:
+/// the next validated run clears the count.
+async fn settle(
+    pool: &PgPool,
+    s: &'static Statements,
+    timeout: Duration,
+    seen: i64,
+    started: DateTime<Utc>,
+    passed: bool,
+) -> Result<(), PgError> {
+    let Settling::Live {
+        complete,
+        heal,
+        heal_state_row,
+        heal_margin,
+    } = &s.settling
+    else {
+        return Ok(());
+    };
+    within(
+        timeout,
+        sqlx::query(static_text(complete))
+            .bind(seen)
+            .bind(CONTRACT.layer.as_str())
+            .execute(pool),
+    )
+    .await?;
+    if !passed {
+        return Ok(());
+    }
+    let healed = within(
+        timeout,
+        sqlx::query(static_text(heal))
+            .bind(heal_state_row.as_str())
+            .bind(started)
+            .bind(*heal_margin)
+            .execute(pool),
+    )
+    .await;
+    match healed {
+        Ok(done) if done.rows_affected() > 0 => tracing::info!(
+            "dropped derivation marks healed by the rebuild started at {}",
+            isoformat(started)
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!("dropped derivation marks not healed: {error}"),
+    }
+    Ok(())
+}
+
 /// `pg_derivation.clear_tail_failures`: never fails the run, which has
 /// already succeeded; a count left standing is cleared by the next one.
 async fn clear_tail_failures(pool: &PgPool, s: &'static Statements, timeout: Duration) {
@@ -668,7 +853,7 @@ async fn clear_tail_failures(pool: &PgPool, s: &'static Statements, timeout: Dur
     )
     .await;
     if let Err(error) = cleared {
-        tracing::warn!("derivation tail failures not cleared (shadow): {error}");
+        tracing::warn!("derivation tail failures not cleared ({}): {error}", s.word);
     }
 }
 
@@ -953,7 +1138,10 @@ async fn parse_utm(pool: &PgPool, s: &'static Statements, settings: &Settings) -
         }),
         Err(error) => {
             let error = error.to_string();
-            tracing::error!("Order UTM parse (shadow) failed after the derivation: {error}");
+            tracing::error!(
+                "Order UTM parse ({}) failed after the derivation: {error}",
+                s.word
+            );
             watermark::mark_failed(pool, settings.timeout, &s.utm_state_row, &error).await;
             json!({"status": "error", "error": error})
         }
@@ -1121,7 +1309,8 @@ impl From<PgError> for Refused {
 /// parse: with `KS_ANALYTICS_CAPTURES` off, nothing (`run_own_transaction`'s
 /// `False`); else the rows appended, or the failure stamped on the
 /// capture's state row and answered. Never raises.
-async fn capture_verdicts(pool: &PgPool, c: &'static Capture, settings: &Settings) -> Value {
+async fn capture_verdicts(pool: &PgPool, s: &'static Statements, settings: &Settings) -> Value {
+    let c = &s.capture;
     if !catalogue_versions::captures_on() {
         return json!({"skipped": "captures are off"});
     }
@@ -1132,7 +1321,7 @@ async fn capture_verdicts(pool: &PgPool, c: &'static Capture, settings: &Setting
                 Refused::SelfCheck(text) => format!("{}CaptureRefused: {text}", c.self_check_mark),
                 Refused::Pg(error) => error.to_string(),
             };
-            tracing::error!("capture failed: {} (shadow): {reason}", c.state_row);
+            tracing::error!("capture failed: {} ({}): {reason}", c.state_row, s.word);
             watermark::mark_failed(pool, settings.timeout, &c.state_row, &reason).await;
             json!({"status": "error", "error": reason})
         }
@@ -1200,9 +1389,10 @@ async fn capture_once(
     if differing != 0 || mishashed != 0 {
         // Dropped without a commit: nothing appended.
         return Err(Refused::SelfCheck(format!(
-            "{differing} order(s) whose latest captured verdict is not the shadow UTM \
-             table's after the capture (e.g. {:?}), {mishashed} whose latest row_hash is not \
-             its columns' (e.g. {:?}); nothing appended",
+            "{differing} order(s) whose latest captured verdict is not {}'s after the \
+             capture (e.g. {:?}), {mishashed} whose latest row_hash is not its columns' \
+             (e.g. {:?}); nothing appended",
+            c.utm_table,
             ids("differing_ids")?,
             ids("mishashed_ids")?,
         )));
@@ -1256,12 +1446,10 @@ mod tests {
     #[test]
     fn the_contract_reads() {
         assert_eq!(CONTRACT.layer, "warehouse");
-        assert!(
-            CONTRACT
-                .shadow
-                .shadow_built
-                .contains("derivation_runs_rust")
-        );
+        assert!(matches!(&CONTRACT.shadow.settling,
+            Settling::Shadow { built } if built.contains("derivation_runs_rust")));
+        assert!(matches!(&CONTRACT.live.settling,
+            Settling::Live { heal_margin, .. } if heal_margin.microseconds == 30_000_000));
         assert_eq!(CONTRACT.heartbeat, TimeDelta::minutes(60));
     }
 

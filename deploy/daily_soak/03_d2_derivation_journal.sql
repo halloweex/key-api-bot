@@ -16,6 +16,8 @@
 -- - no run at all: the derivation is not running — `pg_warehouse_derive` not
 --   registered, or web down. (Until step 14's S14-15 a fallback to piggyback
 --   on a bad KS_PG_DERIVE showed up exactly like this.)
+-- While `executor:pg_warehouse_derive` says rust the runs are the Rust worker's
+-- (core/rust_derive_live.py): its log, docker logs ks-rust-worker, not web's.
 --
 -- `first_tick` runs are counted and shown, not judged: one per web start is
 -- expected, and only the host knows how many starts there were.
@@ -68,7 +70,7 @@ SELECT 'D2 derivation journal'::text AS "check",
            ELSE 'PASS'
        END AS verdict,
        CASE
-           WHEN agg.runs = 0 THEN 'no derivation run in 24 h: is pg_warehouse_derive registered and web up?'
+           WHEN agg.runs = 0 THEN 'no derivation run in 24 h: is pg_warehouse_derive registered and web up (ks-rust-worker, if its switch says rust)?'
            ELSE format('%s runs (%s), %s errors, %s not passed, avg %s s, max %s s%s',
                        agg.runs, COALESCE(by_trigger.triggers, ''), agg.errors,
                        agg.not_passed, COALESCE(agg.avg_s::text, '?'),
