@@ -10,8 +10,8 @@ nothing now. The paragraphs below are the history of the port.
 
 The five customer-analytics queries are the natural ClickHouse candidate and
 the only one in this dashboard: they are order-level, read-only, and
-`silver.orders` is already shipped there hourly by `core/ch_silver.py`. Nothing
-new has to be replicated for them to run.
+`silver.orders` is already shipped there hourly (by the Rust worker's `ch_sync`
+since 2026-12-02). Nothing new has to be replicated for them to run.
 
 WHY IT FELL BACK, UNTIL S14-07
 

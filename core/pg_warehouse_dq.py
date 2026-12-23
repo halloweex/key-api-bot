@@ -195,8 +195,8 @@ from core.duckdb_constants import SYNCED_SOURCE_IDS
 
 logger = logging.getLogger(__name__)
 
-# How long to wait for PG_LAYER_LOCK — a derivation or a ClickHouse ship holds
-# it — and how long this may then hold it, pool acquire included.
+# How long to wait for PG_LAYER_LOCK — a derivation or a UTM parse holds it —
+# and how long this may then hold it, pool acquire included.
 #
 # The row-values recompute (step 8b) shares this budget rather than taking a
 # snapshot of its own, because it fits with room to spare. Measured for DN-13
@@ -1189,7 +1189,7 @@ async def read_facts(*, today: Optional[date] = None, pool=None) -> Facts:
     except (asyncio.TimeoutError, TimeoutError):
         return Facts.blind(
             f"PG_LAYER_LOCK was not free within {LOCK_WAIT_S} s — a derivation "
-            "or a ClickHouse ship held it")
+            "or a UTM parse held it")
     except Exception as e:  # noqa: BLE001 — never raises; CancelledError still propagates
         return Facts.blind(f"PG_LAYER_LOCK could not be taken: {type(e).__name__}: {e}")
     try:

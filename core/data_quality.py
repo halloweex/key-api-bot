@@ -1151,7 +1151,14 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     # `mirror_stood_down`, `order_owner_row_without_marker` and
     # `owner_row_without_marker` had their lines here until step 14's S14-12
     # deleted the comparisons that filed them.
-    ("ch_", "Wait for the hourly ch_sync; stuck — check KS_CH_URL and the grant"),
+    # The copy is the Rust worker's: it replaces Silver and Gold whole every
+    # hour, so a re-check after the next ship says whether a fault stands.
+    ("ch_",
+     "docker logs ks-rust-worker: its hourly ch_sync replaces the copy whole; then "
+     "POST /api/jobs/rust_shadow_check/trigger"),
+    ("ch_silver_unreachable",
+     "ClickHouse did not answer web: docker ps, docker logs ks-clickhouse; then KS_CH_URL "
+     "and the grant of web's login"),
     ("ch_history_", "Lost in PG and CH at once is unrepairable — a human decides"),
     ("order_versions_", "Do not repair: the archive is the only chronicle. Check the writer is alive"),
     ("gold_", "POST /api/warehouse/refresh rebuilds Silver and Gold in Postgres"),
@@ -1318,8 +1325,11 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     # OD-08 (a). The generic `gold_` line would send the reader to a rebuild,
     # which re-aggregates nothing in a second engine.
     ("gold_values_unwatched",
-     "Set KS_CH_URL, or clear the ch_* finding beside it; then "
-     "POST /api/jobs/dq_mirror_landing/trigger to re-check Gold"),
+     "docker logs ks-rust-worker; docker exec ks-rust-worker /usr/local/bin/ks-worker "
+     "ch-sync; then POST /api/jobs/rust_shadow_check/trigger"),
+    ("rust_live_",
+     "docker logs ks-rust-worker; job_executor.py show must say rust for ch_sync, "
+     "whose one executor is the worker"),
     # The Rust pilot's watch (`core/rust_api_watch.py`): WARN in the digest,
     # never a page (the owner's decision of 2026-11-25). Nobody lost an
     # answer: nginx hands the pilot's routes to web while it is down.
@@ -1442,19 +1452,9 @@ HUMAN_CHECK_NAMES: Dict[str, str] = {
     "ch_silver_roundtrip": "ClickHouse copy differs",
     "ch_reconcile_pending": "ClickHouse copy lagging",
     "gold_values_unwatched": "Gold not re-checked by a second engine",
-    "rust_shadow_silver_differs": "Rust shadow's Silver ≠ Postgres",
-    "rust_shadow_gold_differs": "Rust shadow's Gold differs",
-    "rust_shadow_history_differs": "Rust shadow's archive differs",
-    "rust_shadow_live_differs": "live ClickHouse copy ≠ Rust shadow",
-    "rust_shadow_stale": "Rust shadow not shipping",
-    "rust_shadow_failing": "Rust shadow ships failing",
-    "rust_shadow_unwatched": "Rust shadow not compared tonight",
-    "rust_live_silver_differs": "Rust's live ClickHouse Silver ≠ Postgres",
-    "rust_live_gold_differs": "Rust's live ClickHouse Gold differs",
-    "rust_live_history_differs": "Rust's live ClickHouse archive differs",
-    "rust_live_stale": "Rust not shipping the live ClickHouse copy",
-    "rust_live_failing": "Rust's live ClickHouse ships failing",
-    "rust_live_unwatched": "Rust's live ClickHouse copy not compared tonight",
+    "ch_silver_unreachable": "ClickHouse does not answer",
+    "rust_live_stale": "ClickHouse copy not being shipped",
+    "rust_live_failing": "ships of the ClickHouse copy failing",
     "freshness_orders": "orders not arriving",
     "chain_managers_empty": "no managers in Postgres",
     "chain_manager_open_interval": "a manager without exactly one classification in force",
@@ -1527,10 +1527,9 @@ def machine_attempts_note(now: Optional[datetime] = None) -> Optional[str]:
     hourly ids-diffs had usually already re-shipped rows by the time the
     07:30 comparison spoke.
 
-    Reads the ClickHouse archive's heal ledger as this process knows it —
-    its own heals at once, another process's (the Rust worker's, once it ships
-    the archive) from the daily comparison's read of `ch_history.HEAL_ROW`
-    on. Returns None
+    Reads the ClickHouse archive's heal ledger as this process knows it: the
+    Rust worker ships the archive and stamps `ch_history.HEAL_ROW`, and the
+    daily comparison reads that row. Returns None
     when it has not run, which is the common case and must not produce an
     empty line. The buyers' ledger (`core.pg_buyers`, the buyers ids-diff)
     was the other until step 14's S14-13 deleted the diff with the module.
@@ -1585,6 +1584,7 @@ def format_alert_message(
         "mirror_landing": "Mirror check",
         "reconciliation_pg": "Postgres vs KeyCRM",
         "reconciliation_ch": "ClickHouse vs KeyCRM",
+        "rust_shadow": "ClickHouse copy",
     }
     title = titles.get(layer, layer)
 
@@ -1697,6 +1697,10 @@ WATCHED_LAYERS: Tuple[str, ...] = (
     # 05:30 snapshot. Its own layer for reconciliation_pg's reason — an arm
     # that stops running must not hide behind a fresh sibling.
     "reconciliation_ch",
+    # The night's verdict on ClickHouse's copy (`core/ch_rust_shadow.py`), the
+    # one independent check of Gold. It was part of `mirror_landing` until К1's
+    # last step, and a judge that stops must not hide behind that job either.
+    "rust_shadow",
 )
 
 
@@ -1858,8 +1862,8 @@ DIGEST_MAX_AGE_HOURS = {
     # that an arm which stopped cannot hide behind a fresh sibling.
     "reconciliation_ch": 30,
     "reconciliation_pg": 30,
-    # The Rust shadow's nightly verdict (core/ch_rust_shadow.py), in the
-    # digest only while KS_WORKER_SHADOW lists ch_sync: a night plus grace.
+    # The night's verdict on ClickHouse's copy (core/ch_rust_shadow.py),
+    # settled between 01:05 and 04:55: a night plus grace, the canary's limit.
     "rust_shadow": 30,
     # The Rust trend's daily comparison (core/rust_trend_shadow.py), an
     # evening's run read at 09:00: a missed day is past this by the next one.

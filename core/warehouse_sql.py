@@ -6,9 +6,11 @@ derive `silver.orders` (`core.pg_silver`) and what the row-values check
 recomputes it with (`core.pg_warehouse_dq`). DuckDB ran `silver_select_sql`
 and a second pass, an UPDATE (`silver_pass2_sql`), to derive `silver_orders`
 until step 14's S14-15; Postgres ran the same two passes until the review's
-A23 (2026-11) folded the UPDATE into the INSERT and deleted it. `GOLD_MEASURES` is rendered verbatim by Postgres
-(`core.pg_gold`) and by ClickHouse (`core.ch_silver.derive_gold_sql`); DuckDB
-rendered it into `core.duckdb_store.GOLD_REVENUE_SELECT_SQL` until S14-15.
+A23 (2026-11) folded the UPDATE into the INSERT and deleted it.
+`GOLD_MEASURES` is rendered verbatim by Postgres (`core.pg_gold`) and by
+ClickHouse, whose derivation is the Rust worker's
+(`rust/crates/ks-worker/src/ch_sync.rs`, held to this text by
+`tests/unit/test_rust_k1_contract.py`); DuckDB rendered it into `core.duckdb_store.GOLD_REVENUE_SELECT_SQL` until S14-15.
 
 They lived in `core/duckdb_store.py` until step 14's S14-01, so every
 Postgres derivation tick imported the DuckDB store lazily — and with it the

@@ -1202,7 +1202,7 @@ class AnalyticsDialect:
 # today=TODAY_IN_KYIV`.
 
 CLICKHOUSE_ANALYTICS = AnalyticsDialect(
-    # `core/ch_silver.py` ships Silver under the same name Postgres uses.
+    # The Rust worker ships Silver under the same name Postgres uses.
     name="clickhouse", silver_orders="silver.orders",
     today=f"toDate(toTimeZone(now(), '{DISPLAY_TIMEZONE}'))",
 )

@@ -107,6 +107,10 @@ CATCHUP_CHECKS = {
     "dq_reconciliation": (None, 26 * 3600, 300),
     "dq_integrity_check": ("integrity", 8 * 3600, 120),
     "dq_mirror_landing": ("mirror_landing", 26 * 3600, 180),
+    # ClickHouse's copy, judged at night: the check that decides whether
+    # anything re-aggregated Gold (OD-08 (a)). By day it settles only a copy
+    # it finds comparable; the canary's 30 h speaks for the rest.
+    "rust_shadow_check": ("rust_shadow", 26 * 3600, 240),
 }
 
 # Layers a job above writes besides its own, whose age decides its catch-up
@@ -177,24 +181,13 @@ def discrepancy_conditions(layer: str, discrepancies) -> List[str]:
 
 
 # How long a derivation waits for `PG_LAYER_LOCK` (L2-11). The derivation runs
-# under `_heavy_job_lock`, and the lock's other holders — the hourly ClickHouse
-# ship and the daily ClickHouse read-back — hold it across HTTP round trips of
-# up to `ch_common.TIMEOUT_S` each. Unbounded, a slow ClickHouse held the heavy
-# lock with it, and the minute sync, which waits for the heavy lock, stopped
-# taking orders. Past this the tick gives up, the signal stays owed, and the
-# next tick asks again.
+# under `_heavy_job_lock`, so a holder that waits on something outside this
+# process holds the heavy lock with it, and the minute sync, which waits for
+# the heavy lock, stops taking orders. The hourly ClickHouse ship and the
+# daily read-back were such holders, across HTTP round trips of up to
+# `ch_common.TIMEOUT_S` each, until К1's last step deleted both. Past this the
+# tick gives up, the signal stays owed, and the next tick asks again.
 DERIVE_LOCK_WAIT_S = 60
-
-# How the daily ClickHouse comparison waits for `ch_sync`'s lease (K0, for
-# K1). Its ship writes `ch_sync`'s tables — Silver's staging and EXCHANGE,
-# Gold's derivation — which `PG_LAYER_LOCK` keeps apart from the hourly ship
-# inside this process only; `ch_sync` running in another process (the Rust
-# worker) is kept apart by the lease, held for the ship and the comparison
-# whoever the switch names. A few tries over two minutes, never a blocking
-# wait: a ship takes seconds, so a lease still held after them is a run that
-# is stuck, and the comparison says so instead of queueing behind it.
-CH_SYNC_LEASE_ATTEMPTS = 5
-CH_SYNC_LEASE_RETRY_S = 30
 
 
 async def _acquire_within(lock: asyncio.Lock, timeout: float) -> bool:
@@ -824,46 +817,30 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
-        # Job: ClickHouse sync (hourly) — steps 5–6 of «Одна бронза»
-        #
-        # Silver ships whole (staging + EXCHANGE), Gold is then DERIVED inside
-        # ClickHouse from that silver — the same GOLD_MEASURES text, third
-        # engine — and the archive appends above its own MAX(id). Stands down
-        # silently while KS_CH_URL is unset, so registering it is safe on a
-        # host with no ClickHouse at all. Freshness rides meta.mirror_state
-        # ('clickhouse.silver_orders' / 'gold_daily_revenue' /
-        # 'order_versions'); fidelity and the engine-vs-engine Gold verdict
-        # are checked daily inside dq_mirror_landing.
-        self._add_job(
-            job_id="ch_sync",
-            name="ClickHouse: silver → gold + history",
-            description="Ship silver, derive gold in ClickHouse, append the archive (steps 5–6)",
-            func=self._run_ch_sync,
-            trigger=IntervalTrigger(hours=1),
-            max_instances=1,
-            coalesce=True,
-        )
+        # `ch_sync` — Silver into ClickHouse, Gold derived there, the archive
+        # appended — is the Rust worker's (К1), and no job of this scheduler:
+        # its Python body went once Rust had run it alone. The switch row
+        # `executor:ch_sync` stays, because the worker reads it.
 
-        # Job: the Rust worker's ClickHouse copy of ch_sync, judged at night
-        # (the Rust plan, К1). While executor:ch_sync says python it judges
-        # the worker's shadow, and stands down unless KS_WORKER_SHADOW lists
-        # ch_sync; while it says rust it judges the live copy the worker
-        # ships, which the morning check never reads (it ships its own). So
-        # it is safe to register on a host with no worker. Four attempts,
-        # 01:20 to 04:20 Kyiv while orders stand; the first that compares the
-        # whole copy, or finds a difference, journals layer `rust_shadow`,
-        # the last journals what it has. WARN only, read in the 09:00 digest
-        # (core/ch_rust_shadow.py).
-        from core.ch_rust_shadow import ATTEMPT_HOURS as RUST_SHADOW_HOURS
+        # Job: ClickHouse's copy judged at night (the Rust plan, К1). It
+        # compares the copy the worker ships with Postgres' Silver and Gold,
+        # and is the one ClickHouse verdict (OD-08 (a)): a copy that differs
+        # pages at once, and so does a night whose last attempt still could
+        # not compare the two Golds. Every ten minutes from 01:05 to 04:55
+        # Kyiv; the first attempt that settles the night journals layer
+        # `rust_shadow`, and the rest stand down (core/ch_rust_shadow.py).
+        from core import ch_rust_shadow
         self._add_job(
             job_id="rust_shadow_check",
-            name="Rust ch_sync copy: judged",
-            description="Compare the Rust worker's ClickHouse copy with Postgres: the live copy "
-                        "while it runs ch_sync, else its shadow, also against Python's copy",
+            name="ClickHouse copy: judged",
+            description="Compare the ClickHouse copy the Rust worker ships with Postgres' "
+                        "Silver and Gold, once a night",
             func=self._run_rust_shadow_check,
-            trigger=CronTrigger(hour=RUST_SHADOW_HOURS, minute=20),
+            trigger=CronTrigger(hour=ch_rust_shadow.ATTEMPT_HOURS,
+                                minute=ch_rust_shadow.ATTEMPT_MINUTES),
             max_instances=1,
             coalesce=True,
+            cadence_s=ch_rust_shadow.VERDICT_CADENCE_S,
         )
 
         # Job: the Rust trend in shadow (the Rust plan, revision 3, step 4).
@@ -1286,6 +1263,7 @@ class BackgroundScheduler:
         coalesce: bool = True,
         misfire_grace_time: int = DEFAULT_MISFIRE_GRACE_SECONDS,
         first_run_delay_s: Optional[int] = None,
+        cadence_s: Optional[float] = None,
     ) -> None:
         """Add a job to the scheduler.
 
@@ -1301,6 +1279,11 @@ class BackgroundScheduler:
         five times on a deploy-heavy afternoon, which is right for a cheap
         idempotent copy and wrong for anything that costs. Passed explicitly by
         the jobs that have earned it.
+
+        `cadence_s` is the job's rhythm for the alert Gate where the trigger
+        does not tell it: a job that tries many slots a night and settles at
+        one raises once a night, not once a slot. Without it the longest gap
+        between the trigger's firings is the rhythm.
         """
         extra = {}
         if first_run_delay_s is not None:
@@ -1315,7 +1298,8 @@ class BackgroundScheduler:
         # manual trigger (`job.modify(next_run_time=now)`) carry the same
         # cadence as the scheduled runs. Every job here is a coroutine
         # function, and a test pins that — a sync one would need its own path.
-        cadence_s = self._trigger_cadence_s(trigger)
+        if cadence_s is None:
+            cadence_s = self._trigger_cadence_s(trigger)
 
         @functools.wraps(func)
         async def _at_cadence(*args, **kwargs):
@@ -1409,24 +1393,6 @@ class BackgroundScheduler:
         claim = await self._claim(job_id)
         if isinstance(claim, job_lease.NotRunHere):
             job_lease.log_not_run(claim)
-            raise job_lease.RunsElsewhere(claim)
-        return claim
-
-    async def claim_job_lease(self, job_id: str) -> job_lease.Lease:
-        """`job_id`'s lease alone, whoever the switch names: for Python code
-        that writes what the job writes without being the job — the daily
-        ClickHouse comparison's ship beside `ch_sync` — so that it never runs
-        beside the job in another process.
-
-        A try, never a wait. Raises `job_lease.RunsElsewhere` (`lease_held`,
-        naming the holder) when another process holds it; with no leases, or
-        none reachable, an unguarded lease, as a scheduled run gets. Logs
-        nothing: what the caller does next is its own line.
-        """
-        leases = self._leases
-        claim = (job_lease.unguarded(job_id) if leases is None
-                 else await leases.claim_lease(job_id))
-        if isinstance(claim, job_lease.NotRunHere):
             raise job_lease.RunsElsewhere(claim)
         return claim
 
@@ -1545,41 +1511,55 @@ class BackgroundScheduler:
             logger.info("Operational replication: %s", result)
             return result
 
-    async def _run_ch_sync(self) -> Dict[str, Any]:
-        """Silver into ClickHouse, Gold derived there, the archive appended.
-
-        Never raises: each half returns its own error rather than propagating,
-        `_run_replicate_operational`'s contract — an optional store's fault
-        must not enter the failure history the scheduler shares with the sync.
-        """
-        from core.ch_history import ship_history
-        from core.ch_silver import ch_silver_sync
-
-        with correlation_context():
-            result = await ch_silver_sync()
-            result["history"] = await ship_history()
-            if "skipped" not in result:
-                logger.info("ClickHouse sync: %s", result)
-            return result
-
     async def _run_rust_shadow_check(self) -> Dict[str, Any]:
-        """The Rust worker's ClickHouse copy of ch_sync against Postgres: the
-        live copy while it runs ch_sync, else its shadow (and Python's copy).
+        """ClickHouse's copy against Postgres, and the one verdict on it paged
+        (`core/ch_rust_shadow.py`).
 
-        Never raises, `_run_ch_sync`'s contract: the check is optional, and
-        its faults are the run's result, not the scheduler's failure history.
+        The comparison never raises: what stopped it is the attempt's reason,
+        and the night's last attempt pages that. An attempt that settled
+        nothing says nothing; one that did is paged and resolved the way the
+        07:30 job's findings are, through the same Gate. No heavy lock: it
+        reads, and holds nothing.
         """
-        from core.ch_rust_shadow import run_nightly
+        from core import ch_rust_shadow
+        from core.alerting import ALERT_REQUESTED
+        from core.ch_silver import gold_unverified_conditions
+        from core.data_quality import (
+            Severity,
+            alert_fingerprint,
+            evidence_for_agent,
+            format_alert_message,
+            machine_attempts_note,
+            overall_severity,
+        )
 
         with correlation_context():
-            return await run_nightly()
+            attempt = await ch_rust_shadow.run_nightly(requested=ALERT_REQUESTED.get())
+            if not attempt.spoke:
+                return attempt.result
+            layer, issues = ch_rust_shadow.LAYER, attempt.issues
+            sev = overall_severity(issues, [])
+            # Paged on a failed run too: `gold_values_unwatched` is what such a
+            # run has to say. Resolution is gated below, as everywhere.
+            if sev == Severity.CRITICAL:
+                await self._send_dq_alert_throttled(
+                    layer,
+                    format_alert_message(layer, sev, issues, [],
+                                         machine_note=machine_attempts_note()),
+                    alert_fingerprint(layer, sev, issues, []),
+                    conditions=[i.check_name for i in issues
+                                if i.severity == Severity.CRITICAL],
+                    evidence=evidence_for_agent(layer, issues, run_id=attempt.run_id),
+                )
+            await self._resolve_dq_layer(layer, issues, attempt.error,
+                                         unverified=gold_unverified_conditions(issues))
+            return attempt.result
 
     async def _run_rust_trend_shadow_check(self) -> Dict[str, Any]:
         """The page's trend requests asked of web and of the Rust pilot, compared.
 
-        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
-        optional, and its faults are the run's result, not the scheduler's
-        failure history.
+        Never raises: the shadow is optional, and its faults are the run's
+        result, not the scheduler's failure history.
         """
         from core.rust_trend_shadow import run_daily
 
@@ -1598,9 +1578,9 @@ class BackgroundScheduler:
     async def _run_rust_k3_shadow_check(self) -> Dict[str, Any]:
         """К3's shadow derivation against the live tables, once comparable.
 
-        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
-        optional, and its faults are the run's result, not the scheduler's
-        failure history. No heavy lock: it reads, and holds nothing.
+        Never raises: the shadow is optional, and its faults are the run's
+        result, not the scheduler's failure history. No heavy lock: it reads,
+        and holds nothing.
         """
         from core.rust_k3_shadow import run_nightly
 
@@ -1610,10 +1590,10 @@ class BackgroundScheduler:
     async def _run_ga4_capture(self) -> Dict[str, Any]:
         """The GA4 funnel of each closed period, kept before GA4 drops it.
 
-        Never raises, as `_run_ch_sync` does not: a GA4 or Postgres fault is
-        the capture's stamp and its result's `error`, not the failure history
-        the scheduler shares with the sync. No heavy lock: it reads GA4 and
-        writes only `app.ga4_funnel`.
+        Never raises: a GA4 or Postgres fault is the capture's stamp and its
+        result's `error`, not the failure history the scheduler shares with
+        the sync. No heavy lock: it reads GA4 and writes only
+        `app.ga4_funnel`.
         """
         from core.ga4_capture import run_capture
 
@@ -2101,7 +2081,7 @@ class BackgroundScheduler:
             # lock's `async with`, which releases it (L2-11).
             logger.warning(
                 "Postgres derivation skipped: PG_LAYER_LOCK was not free within "
-                "%ss (the ClickHouse ship or read-back holds it); the rebuild "
+                "%ss (a UTM parse or the integrity twins hold it); the rebuild "
                 "stays owed", DERIVE_LOCK_WAIT_S)
             return {"skipped": True, "reason": "layer_lock_busy", "trigger": trigger}
 
@@ -2565,75 +2545,14 @@ class BackgroundScheduler:
             logger.info("DQ Layer-1 integrity scan complete", extra=result)
             return result
 
-    async def _under_ch_sync_lease(self, reconcile) -> List[Any]:
-        """`reconcile()` — `ch_silver.reconcile_clickhouse` — holding
-        `ch_sync`'s lease, so that its ship never interleaves with a `ch_sync`
-        run in another process: two EXCHANGEs crossing can swap an empty
-        staging table into place under a fresh watermark (`core/pg_silver.py`,
-        `PG_LAYER_LOCK`, which sees this process only).
-
-        And `pg_warehouse_derive`'s, for the same reason: it reads Postgres'
-        Silver, ships it, and only then reads Postgres' Gold, so a derivation
-        committing in between, in the Rust worker, would set ClickHouse's
-        Gold of one Silver against Postgres' of the next — a CRITICAL about
-        two engines that agree.
-
-        Taken whoever the switch names (`claim_job_lease`), and tried
-        `CH_SYNC_LEASE_ATTEMPTS` times `CH_SYNC_LEASE_RETRY_S` apart. A lease
-        still held after the last try ships and compares nothing and files
-        `gold_values_unwatched` naming the holder, which holds the comparison's
-        conditions as they were. With nothing switched, both jobs run in this
-        process, whose session holds the leases re-entrantly, so the first try
-        always succeeds and the run is the one it was before the leases.
-        """
-        leases: List[job_lease.Lease] = []
-        try:
-            for job_id in ("ch_sync", "pg_warehouse_derive"):
-                lease = await self._lease_in_a_few_tries(job_id)
-                if isinstance(lease, job_lease.NotRunHere):
-                    return [self._gold_not_compared(lease)]
-                leases.append(lease)
-            return await reconcile()
-        finally:
-            for lease in reversed(leases):
-                await lease.release()
-
-    async def _lease_in_a_few_tries(
-            self, job_id: str) -> "job_lease.Lease | job_lease.NotRunHere":
-        """`job_id`'s lease, or the last refusal."""
-        held: Optional[job_lease.NotRunHere] = None
-        for attempt in range(1, CH_SYNC_LEASE_ATTEMPTS + 1):
-            try:
-                return await self.claim_job_lease(job_id)
-            except job_lease.RunsElsewhere as exc:
-                held = exc.decision
-                logger.info(
-                    "ClickHouse comparison: %s's lease is held by pid %s "
-                    "(%s), try %d of %d", job_id, held.detail.get("holder_pid"),
-                    held.detail.get("holder_application"), attempt,
-                    CH_SYNC_LEASE_ATTEMPTS)
-                if attempt < CH_SYNC_LEASE_ATTEMPTS:
-                    await asyncio.sleep(CH_SYNC_LEASE_RETRY_S)
-        assert held is not None   # every try but a successful one set it
-        return held
-
-    @staticmethod
-    def _gold_not_compared(held: job_lease.NotRunHere) -> Any:
-        from core.ch_silver import gold_values_unwatched
-
-        return gold_values_unwatched(
-            f"{held.job_id} held its lease through {CH_SYNC_LEASE_ATTEMPTS} tries "
-            f"over {(CH_SYNC_LEASE_ATTEMPTS - 1) * CH_SYNC_LEASE_RETRY_S} s "
-            f"(pid {held.detail.get('holder_pid')}, "
-            f"{held.detail.get('holder_application') or 'no application_name'}), "
-            f"so nothing was shipped or compared")
-
     async def _run_dq_mirror_landing(self) -> Dict[str, Any]:
         """The `mirror_landing` layer: the Postgres-alone completeness and
-        liveness checks and ClickHouse against Postgres
-        (`core/mirror_reconciliation.py`'s docstring). Until step 14's S14-12
-        it was Reconciliation A, Postgres against DuckDB, and the closing
-        criterion of step 05.
+        liveness checks, and ClickHouse's copy of the archive
+        (`core/mirror_reconciliation.py`'s docstring). ClickHouse's Silver and
+        Gold are the night's to judge (`_run_rust_shadow_check`), since К1's
+        last step deleted the copy this job shipped to compare. Until step
+        14's S14-12 it was Reconciliation A, Postgres against DuckDB, and the
+        closing criterion of step 05.
 
         Its own layer with its own age rather than riding along with the
         integrity scan — one layer covering two jobs would make a stale check
@@ -2683,9 +2602,7 @@ class BackgroundScheduler:
             # irreplaceable tables, the bot's state and the order archive —
             # and the alert gate below then withheld the page for any CRITICAL
             # already found above it. One flaky round-trip silenced fourteen
-            # verdicts. The ClickHouse comment below already states the rule
-            # for one store ("an optional store being down must not silence
-            # the comparisons of the mandatory ones"); this applies it to all.
+            # verdicts.
             #
             # What deliberately does NOT change: the run is still ONE verdict
             # with ONE age. If any check raised, `error_message` is set — naming
@@ -2714,13 +2631,8 @@ class BackgroundScheduler:
                 issues += found
                 return True
 
-            # Whether ClickHouse re-aggregated Gold this run (OD-08). The
-            # comparison files `gold_values_unwatched` itself for every cause
-            # it can return from; a raise, or a job that never reached it,
-            # leaves it nothing to return, so those two are filed below.
-            gold_compared = False
-            # And whether the archive's buckets were counted: a run that did
-            # not count them cannot clear `ch_history_buckets` either.
+            # Whether the archive copy's buckets were counted: a run that did
+            # not count them cannot clear `ch_history_buckets`.
             history_compared = False
 
             try:
@@ -2760,43 +2672,17 @@ class BackgroundScheduler:
                 # `reconcile_customer_profile` rebuilt the витрина and checked
                 # it here until the owner's decision O6 (2026-11-11) stopped
                 # both; its `customer_profile_mismatch` is never reused.
-                # And the third engine — steps 5–6. Silver round-trips, then
-                # the two engines' independent Gold aggregations are set
-                # against each other («сверка навсегда»), then the archive's
-                # buckets. An unreachable ClickHouse is a WARN finding rather
-                # than an exception — one store being down must not silence
-                # the comparisons of the others. And never silent: without
-                # KS_CH_URL, or on any run that did not compare, the Gold half
-                # files `gold_values_unwatched`, CRITICAL: it is the only
-                # independent check of Gold (OD-08 (a)). The archive half
-                # still stands down without KS_CH_URL.
+                # And ClickHouse's copy of the archive, read-only: the Rust
+                # worker appends it hourly. An unreachable ClickHouse is a WARN
+                # finding rather than an exception, and without KS_CH_URL it
+                # stands down.
                 from core.ch_history import reconcile_ch_history
-                from core.ch_silver import reconcile_clickhouse
-                # Under `ch_sync`'s lease, whoever the switch names: its ship
-                # writes `ch_sync`'s tables (`_under_ch_sync_lease`).
-                gold_compared = await check(
-                    "reconcile_clickhouse",
-                    lambda: self._under_ch_sync_lease(reconcile_clickhouse))
                 history_compared = await check(
                     "reconcile_ch_history", lambda: reconcile_ch_history())
             except Exception as e:
                 # Only the imports between the checks can land here now.
                 raised.append(f"setup: {type(e).__name__}: {e}")
                 logger.exception("Mirror reconciliation raised outside a check")
-            if not gold_compared:
-                try:
-                    from core.ch_silver import gold_values_unwatched
-
-                    cause = next(
-                        (r for r in raised if r.startswith("reconcile_clickhouse:")),
-                        None)
-                    issues.append(gold_values_unwatched(
-                        f"the comparison raised — {cause}" if cause else
-                        "the job never reached the comparison — "
-                        + (" | ".join(raised) or "no cause recorded")))
-                except Exception:  # noqa: BLE001 — the run still persists
-                    logger.exception("Mirror reconciliation: could not file "
-                                     "gold_values_unwatched")
             if raised:
                 error_message = f"{len(raised)} check(s) raised — " + " | ".join(raised)
 
@@ -2842,15 +2728,13 @@ class BackgroundScheduler:
             # (`warehouse_cutover`, `AlertGate.mark_delivered`). The marks
             # already on `data/alert-gate-*.json` entries stay: the Gate keeps
             # every entry's keys when it rewrites the file.
-            # A run in which ClickHouse did not compare cannot announce what
-            # only that comparison re-examines as resolved (OD-08) — the Gold
-            # half's or the archive's.
+            # A run that did not count the archive's buckets cannot announce
+            # what only that count re-examines as resolved.
             try:
                 from core.ch_history import history_unverified_conditions
-                from core.ch_silver import gold_unverified_conditions
 
-                unverified = gold_unverified_conditions(issues) + \
-                    history_unverified_conditions(issues, compared=history_compared)
+                unverified = history_unverified_conditions(
+                    issues, compared=history_compared)
             except Exception:  # noqa: BLE001 — then nothing is announced
                 logger.exception("Mirror reconciliation: unverified set unknown")
                 unverified = None
@@ -3894,13 +3778,6 @@ class BackgroundScheduler:
             # `reconciliation`, which chain 3 stood down, left the list in
             # step 14's S14-12.
             layers = list(WATCHED_LAYERS)
-            # The nightly verdict on the Rust worker's ClickHouse copy, only
-            # where nights are judged — a shadow listed, or the worker running
-            # ch_sync: a layer with no run reads "no successful run" every
-            # morning.
-            from core import ch_rust_shadow
-            if await ch_rust_shadow.journals_nightly():
-                layers.append(ch_rust_shadow.LAYER)
             # The Rust trend's daily comparison, while there is a pilot to ask.
             from core import rust_trend_shadow
             if rust_trend_shadow.configured():

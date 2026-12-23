@@ -24,8 +24,9 @@ stood down under `KS_BOT_STORE=postgres`, which web and the bot have run
 since 2026-08-27. `compare_table`, whose last caller it had been since
 S14-12, went with it.
 
-The job adds the ClickHouse comparisons (`core.ch_silver`,
-`core.ch_history`). Report only: nothing here repairs anything. (It added
+The job adds ClickHouse's copy of the archive (`core.ch_history`); its Silver
+and Gold are judged at night (`core.ch_rust_shadow`), and were judged here
+until К1's last step. Report only: nothing here repairs anything. (It added
 `reconcile_customer_profile` too, until the owner's decision O6 of
 2026-11-11 stopped rebuilding and checking `app.customer_profile`.)
 
@@ -170,7 +171,8 @@ async def fetch_watermarks(pool) -> Dict[str, Dict[str, Any]]:
 # the roll-up, and that is the only check that sees the rows of sources 3 and
 # 5 at all. Until step 14's S14-12 DuckDB's Gold was also set against this
 # table through the channel mapping (`reconcile_gold`); ClickHouse's own
-# derivation is the independent check of the values now (`core.ch_silver`).
+# derivation is the independent check of the values now
+# (`core.ch_rust_shadow`, nightly).
 
 GOLD_PG_TABLE = "gold.daily_revenue"
 _GOLD_ROLLUP_MEASURES: Tuple[str, ...] = (

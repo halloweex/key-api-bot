@@ -7,13 +7,14 @@ in, `gold.daily_revenue` out, no KeyCRM and no DuckDB anywhere in the path.
 ONE SET OF MEASURES, TWO SHAPES
 
 The eight aggregates come from `GOLD_MEASURES` in `core/warehouse_sql.py`,
-verbatim — the same dict ClickHouse renders (`core.ch_silver.derive_gold_sql`),
+verbatim — the same text ClickHouse computes, in the Rust worker's derivation,
 and DuckDB rendered into `GOLD_REVENUE_SELECT_SQL` until step 14's S14-15
 deleted it. `tests/unit/test_pg_gold.py`
 (`test_every_shared_measure_appears_verbatim_in_the_rendering`) holds each
-expression in the Postgres rendering, and `tests/unit/test_warehouse_sql.py`
-both renderings to their bytes. That is charter rule 1, and #101 is the
-standing proof of how fast a second copy diverges.
+expression in the Postgres rendering, `tests/unit/test_warehouse_sql.py` that
+rendering to its bytes, and `tests/unit/test_rust_k1_contract.py` ClickHouse's.
+That is charter rule 1, and #101 is the standing proof of how fast a second
+copy diverges.
 
 The *shape* is where the two part company, and deliberately. DuckDB splits
 channels into columns; this carries `source_id` as a dimension, because a
@@ -53,7 +54,7 @@ WHAT IT DOES NOT DO
 
 It does not reconcile. Gold is checked by others: its two grains against each
 other (`pg_gold_internal_check`, daily) and against ClickHouse's own
-derivation from a round-tripped Silver (`core.ch_silver`), and the
+derivation from its copy of Silver (`core.ch_rust_shadow`, nightly), and the
 derivation's validation checks it against the Silver it was built from. A
 rebuild that also reconciled would be marking its own homework. (DuckDB
 computed a Gold of its own, and `reconcile_gold` compared the two, until step

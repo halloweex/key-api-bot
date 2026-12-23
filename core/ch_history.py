@@ -1,25 +1,24 @@
-"""history.order_versions — step 6 of «Одна бронза»: the archive, inherited.
+"""history.order_versions, ClickHouse's copy of the archive, as Python judges it.
 
 Not a layer of the trunk and not a second bronze: `app.order_versions` in
 Postgres remains the archive of record (it is where the RETURNING writes, in
-the transaction that writes the order), and ClickHouse *inherits* it — an
-hourly **ids-diff**, `pg_backfill`'s no-cursor rule: nothing stored to be
-wrong, an interrupted run resumes by recomputing, the first run inherits
-everything, and a row lost below the copy's own high-water mark heals within
-the hour instead of being reported CRITICAL forever. A heal is loud — a
-WARNING in the log and an INFO finding in the daily check — because a repair
-the comparison never sees would otherwise be measuring the already-repaired.
+the transaction that writes the order), and ClickHouse *inherits* it. The Rust
+worker appends to it hourly (`rust/crates/ks-worker/src/ch_sync.rs`, since
+2026-12-02): an **ids-diff**, everything Postgres holds and the copy lacks, so
+a row lost below the copy's own high-water mark heals within the hour. Python's
+own ship went with К1's last step; what stays here is the daily check of the
+copy, read-only (`reconcile_ch_history`, 07:30, layer `mirror_landing`).
+
+A heal is loud: the worker stamps `HEAL_ROW` in `meta.mirror_state`, and the
+check files an INFO finding from it, because a repair the comparison never
+sees would otherwise be measuring the already-repaired.
 
 Append-only is a property of the engine here — plain MergeTree receives only
-INSERTs from one statement in this module — and of the source: revision 0010
-pins by test that nothing UPDATEs or DELETEs the Postgres side.
+the worker's INSERTs — and of the source: revision 0010 pins by test that
+nothing UPDATEs or DELETEs the Postgres side.
 
-The database is `history` (`KS_CH_HISTORY_DB` to override). The platform's
-grants cover bronze/silver/gold only, so the deploy checklist carries two
-one-line statements for the platform side: CREATE DATABASE history, and the
-same GRANT the other three databases already have. Until then every ship
-fails loudly into `meta.mirror_state` — a missing grant is a failed row, not
-a silent stand-down.
+The database is `history` (`KS_CH_HISTORY_DB` to override, read by the worker
+too).
 
 The comparison is bucketed counts, `dq_mirror_landing`'s cheapest shape:
 both sides are append-only, so below ClickHouse's own MAX(id) the sets must
@@ -31,76 +30,25 @@ it sees, and the heal leaves its own trace.
 """
 from __future__ import annotations
 
-import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from core.ch_common import (
-    URL_ENV,
-    configured,
-    ensure_database,
-    execute as _execute,
-    mark_failed as _mark_failed,
-    mark_ok as _mark_ok,
-    render_tsv as _render_generic,
-)
+from core.ch_common import configured, execute as _execute
 from core.data_quality import IntegrityIssue, Severity
 
-logger = logging.getLogger(__name__)
-
-# The last below-watermark heal this process knows of, read by
-# reconcile_ch_history and the alerts' machine note — the buyers mirror's rule
-# applied to its own sibling: a repair the daily check never gets to see must
-# leave a trace in the findings, not only in a log line. Written here when
-# this process heals, and refreshed from HEAL_ROW by the daily comparison, so
-# a heal made by another process is seen too.
+# The last below-watermark heal, read by reconcile_ch_history and the alerts'
+# machine note: a repair the daily check never gets to see must leave a trace
+# in the findings, not only in the worker's log. Taken from HEAL_ROW by the
+# daily comparison, and kept here for the note, which reads no database.
 last_heal: Dict[str, Any] = {}
 
 DB_ENV = "KS_CH_HISTORY_DB"
 STATE_ROW = "clickhouse.order_versions"
 # The heal's durable trace, in meta.mirror_state: `last_ok_at` is when,
 # `last_rows` how many versions were re-shipped below the copy's watermark.
-# Whoever ships the archive stamps it — this process, or the Rust worker once
-# `executor:ch_sync` names Rust (the Rust plan, К0 and К1), whose memory the
-# daily check cannot read. A process restart no longer loses the trace either.
+# The Rust worker, which ships the archive, stamps it.
 HEAL_ROW = STATE_ROW + ".heal"
-
-COLUMNS: Tuple[str, ...] = (
-    "id", "order_id", "captured_at", "kind",
-    "source_id", "status_id", "status_group_id", "grand_total",
-    "ordered_at", "buyer_id", "manager_id", "manager_comment",
-    "promocode", "updated_at",
-)
-
-_TYPES: Dict[str, str] = {
-    "id": "int", "order_id": "int", "captured_at": "ts6", "kind": "str",
-    "source_id": "int", "status_id": "int", "status_group_id": "int",
-    "grand_total": "decimal", "ordered_at": "ts6", "buyer_id": "int",
-    "manager_id": "int", "manager_comment": "str", "promocode": "str",
-    "updated_at": "ts6",
-}
-
-_DDL = """
-CREATE TABLE IF NOT EXISTS {name} (
-    id              Int64,
-    order_id        Int32,
-    captured_at     DateTime64(6, 'UTC'),
-    kind            LowCardinality(String),
-    source_id       Nullable(Int32),
-    status_id       Nullable(Int32),
-    status_group_id Nullable(Int32),
-    grand_total     Nullable(Decimal(12, 2)),
-    ordered_at      Nullable(DateTime64(6, 'UTC')),
-    buyer_id        Nullable(Int32),
-    manager_id      Nullable(Int32),
-    manager_comment Nullable(String),
-    promocode       Nullable(String),
-    updated_at      Nullable(DateTime64(6, 'UTC'))
-)
-ENGINE = MergeTree
-ORDER BY (order_id, captured_at, id)
-"""
 
 
 def table() -> str:
@@ -108,102 +56,17 @@ def table() -> str:
     return f"{db}.order_versions"
 
 
-def render_tsv(rows: Sequence[Tuple[Any, ...]]) -> bytes:
-    return _render_generic(rows, COLUMNS, _TYPES)
-
-
-async def _ch_max_id(*, ensure: bool = False) -> int:
-    """The copy's own high-water mark. `ensure` creates the schema first —
-    the shipper's business; the reconciliation only reads, and a missing
-    table there is an honest WARN, not something a check should build."""
-    if ensure:
-        await ensure_database(table().split(".")[0], execute=_execute)
-        await _execute(_DDL.format(name=table()))
+async def _ch_max_id() -> int:
+    """The copy's own high-water mark. A missing table is an honest WARN,
+    not something a check should build."""
     text = await _execute(f"SELECT coalesce(max(id), 0) FROM {table()}")
     return int(text.strip() or 0)
 
 
-async def ship_history(*, chunk: int = 50_000) -> Dict[str, Any]:
-    """Append every version Postgres holds that the copy lacks.
-
-    An ids-diff, not a high-water mark — the review's finding: BIGSERIAL ids
-    can commit out of order, and a `> MAX(id)` shipper skips forever a version
-    whose id committed after a larger one had already shipped; the bucket
-    check would then file its absence CRITICAL to the end of time with no
-    repair path. The diff ships exactly the missing set, is idempotent,
-    resumes by recomputing, inherits everything on the first run, and heals a
-    below-watermark loss within the hour — the buyers mirror's pattern, for
-    the buyers mirror's reason. Two id scans an hour is its whole price.
-
-    Never raises. The chunked read keeps the first inheritance (46,699 rows
-    today, all of history forever) from ever being one giant statement.
-    """
-    from core.pg import get_pool
-
-    if not configured():
-        return {"skipped": f"{URL_ENV} is not set"}
-    try:
-        # The ceiling BEFORE shipping is what tells a heal from an append:
-        # anything we ship at or below it is a row the copy had lost.
-        ceiling = await _ch_max_id(ensure=True)
-        # A full id scan of a forever-growing table, hourly: ~47k ids today,
-        # ~100 new a day — an int column stays trivial for decades, and the
-        # day it is not, this comment is where the pagination goes.
-        ch_text = await _execute(f"SELECT id FROM {table()} FORMAT TabSeparated")
-        ch_ids = {int(line) for line in ch_text.split("\n") if line}
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            pg_ids = {r[0] for r in await conn.fetch("SELECT id FROM app.order_versions")}
-        missing = sorted(pg_ids - ch_ids)
-
-        shipped = 0
-        for start in range(0, len(missing), chunk):
-            ids = missing[start:start + chunk]
-            async with pool.acquire() as conn:
-                records = await conn.fetch(
-                    f"SELECT {', '.join(COLUMNS)} FROM app.order_versions "
-                    f"WHERE id = ANY($1::bigint[]) ORDER BY id",
-                    ids,
-                )
-            rows = [tuple(r) for r in records]
-            await _execute(
-                f"INSERT INTO {table()} ({', '.join(COLUMNS)}) "
-                f"FORMAT TabSeparated",
-                body=render_tsv(rows),
-            )
-            shipped += len(rows)
-        await _mark_ok(STATE_ROW, shipped)
-        healed = sum(1 for i in missing if i <= ceiling)
-        if healed:
-            logger.warning(
-                "ch_history: ids-diff healed %d version(s) below the "
-                "watermark — rows the copy had lost", healed,
-            )
-            last_heal.update(at=datetime.now(timezone.utc), shipped=healed)
-            await _stamp_heal(healed)
-        elif shipped:
-            logger.info("ch_history: appended %d version(s)", shipped)
-        return {"appended": shipped}
-    except Exception as e:
-        detail = f"{type(e).__name__}: {e}"
-        logger.error("ch_history: ship failed: %s", detail)
-        await _mark_failed(STATE_ROW, detail)
-        return {"error": detail}
-
-
-async def _stamp_heal(healed: int) -> None:
-    """The heal's durable trace. Never raises: the ship succeeded, and a trace
-    that could not be written costs the trace, not the archive's state row."""
-    try:
-        await _mark_ok(HEAL_ROW, healed)
-    except Exception as e:  # noqa: BLE001 — logged, the ship already stands
-        logger.warning("ch_history: could not record the heal in %s: %s", HEAL_ROW, e)
-
-
 def _refresh_heal(row) -> None:
-    """Take the durable trace into `last_heal` when it is newer than what this
-    process knows — a heal another process made reaches the finding below and
-    the alerts' machine note (`data_quality.machine_attempts_note`)."""
+    """Take the worker's trace into `last_heal` when it is newer than what this
+    process knows: it reaches the finding below and the alerts' machine note
+    (`data_quality.machine_attempts_note`)."""
     if row is None or row["last_ok_at"] is None:
         return
     at = row["last_ok_at"]
@@ -216,8 +79,8 @@ def _refresh_heal(row) -> None:
 # first run that could not read the copy announced it resolved instead:
 # without KS_CH_URL this returns [], and on an outage `ch_history_unreachable`
 # (WARN), neither of which is a CRITICAL, so `resolve_group` saw nothing
-# still firing. `ch_silver.GOLD_WATCH_CONDITIONS` is the same hold, one call
-# up in the same job.
+# still firing. `ch_silver.GOLD_WATCH_CONDITIONS` is the same hold for the
+# night's comparison of Gold.
 # `ch_history_stalled` (L2-02) is judged from the copy's MAX(id) too, so the
 # same run that could not read the copy cannot announce it resolved.
 HISTORY_WATCH_CONDITIONS: Tuple[str, ...] = ("ch_history_buckets", "ch_history_stalled")
@@ -265,7 +128,8 @@ def _stall(now: datetime, ceiling: int, unshipped, state) -> Optional[IntegrityI
         return None
     description = ("the archive copy has stopped receiving: " + "; ".join(reasons)
                    + ". The comparison below its MAX(id) cannot see what never "
-                   "arrived; ch_sync ships it, and its error is in meta.mirror_state")
+                   "arrived; ks-rust-worker ships it hourly, and its error is in "
+                   "meta.mirror_state")
     if age > STALL_CRITICAL_S:
         return IntegrityIssue(
             check_name="ch_history_stalled", table_name=table(),

@@ -135,6 +135,9 @@ DQ_MAX_AGE_S = {
     # ALREADY past 30h at restart, i.e. after a genuine day-long outage, and
     # one page on the way out of that is the canary doing its job.
     "mirror_landing": 30 * 3600,  # 24h cycle + 6h grace
+    # The night's verdict on ClickHouse's copy (core/ch_rust_shadow.py), settled
+    # between 01:05 and 04:55 Kyiv: two of them are 27 h 50 min apart at most.
+    "rust_shadow": 30 * 3600,
 }
 
 # How stale the Postgres copy of a landing table may get before we say so.

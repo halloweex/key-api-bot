@@ -36,11 +36,11 @@ TWO SHAPES
 WHAT SERIALISES THEM
 
 `PG_LAYER_LOCK` is per process, and every parse in production runs under it,
-waited for at most `LOCK_WAIT_S`: doors behind HTTP handlers wait on it, and
-the ClickHouse shippers hold it across network I/O. `parse_full` takes it
-itself. `parse_incremental` does not — `parse_incremental_locked` takes it and
-then calls it, and that wrapper is what every caller uses: the derivation's
-last step and the two doors that only add. The derivation's step runs *after*
+waited for at most `LOCK_WAIT_S`: doors behind HTTP handlers wait on it.
+`parse_full` takes it itself. `parse_incremental` does not —
+`parse_incremental_locked` takes it and then calls it, and that wrapper is
+what every caller uses: the derivation's last step and the two doors that only
+add. The derivation's step runs *after*
 `_derive_and_journal_pg_layers` has released the lock, not inside it.
 `asyncio.Lock` is not reentrant, so neither lock-taking shape may be called
 by code already holding it: moved inside the derivation's
@@ -243,7 +243,7 @@ ADVISORY_LOCK_KEY = 118142646187117
 
 # How long either parse waits for `PG_LAYER_LOCK`, in this process. A normal
 # wait is one Silver tick (~3 s), so this fires only on a genuine hang, and an
-# admin request is not parked indefinitely behind a stuck shipper.
+# admin request is not parked indefinitely behind it.
 LOCK_WAIT_S = 120
 
 # How long a wait inside Postgres may last (`lock_timeout`): the advisory lock
@@ -736,8 +736,7 @@ async def parse_incremental_locked(pool=None) -> Dict[str, Any]:
     For the callers that do not hold the lock already: the derivation's last
     step, which runs after the derivations have let it go, and the two doors
     that only add. A bounded wait for `parse_full`'s reason — two of those
-    callers are HTTP handlers, and the ClickHouse shippers hold the same lock
-    across network I/O — and a wait that runs out is written into the
+    callers are HTTP handlers — and a wait that runs out is written into the
     watermark the way `parse_full` writes its own: the parse did not run.
     """
     from core.pg_landing import _record_failure
