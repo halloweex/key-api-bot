@@ -42,14 +42,16 @@ class TestTheLeaseKey:
 
     def test_a_name_with_a_colon_is_left_to_the_rust_side(self):
         """The contract reserves names with a `:` for the Rust worker's own
-        leases (`ch_sync:shadow` for a shadow run), so no job may carry one,
-        and the shadow's key is not a job's."""
+        leases (`derive:shadow` for the derivation's shadow; `ch_sync:shadow`
+        until К1's went), so no job may carry one, and a shadow's key is not a
+        job's."""
         from core.scheduler import registered_job_ids
 
         jobs = asyncio.run(registered_job_ids())
         assert not [j for j in jobs if ":" in j]
-        assert job_lease.lease_key("ch_sync:shadow") not in {
-            job_lease.lease_key(j) for j in jobs}
+        assert not {job_lease.lease_key("derive:shadow"),
+                    job_lease.lease_key("ch_sync:shadow")} & {
+                        job_lease.lease_key(j) for j in jobs}
 
 
 class TestTheSwitch:
