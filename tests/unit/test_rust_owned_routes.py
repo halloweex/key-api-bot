@@ -7,7 +7,7 @@ app refused and in the same words (`tests/helpers/trend_golden.py`, recorded
 before the app's copy went), and it lets through everything the page sends
 (`tests/frontend_contract.py`).
 
-A validator or a period rule changed in `core/` fails the second. The Rust
+A validator or a period rule changed in `core/` fails the third. The Rust
 service has its own copy of each (`rust/crates/ks-api/src/validate.rs`,
 `params.rs`, `period.rs`), so move that one too, and say in the harness what
 the request answers now.
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import date
 from itertools import product
+from types import SimpleNamespace
 from typing import Dict, Iterable, List
 from urllib.parse import parse_qsl
 
@@ -23,7 +24,7 @@ import pytest
 
 from tests import frontend_contract as page
 from tests.helpers import trend_golden
-from tests.routes_helper import iter_endpoints
+from tests.routes_helper import iter_endpoints, query_param_names
 
 
 @pytest.fixture
@@ -124,7 +125,9 @@ def test_the_trend_lets_through_what_the_app_answered(ask):
 
 
 def test_the_trend_lets_through_everything_the_page_sends(ask):
-    from tests.rust_owned_routes import PASSED
+    """Its names as well: FastAPI, and the service after it, drop a parameter
+    they do not know without a word."""
+    from tests.rust_owned_routes import PASSED, ROUTES
 
     ranges = [{"period": period} for period in page.periods()]
     ranges.append({"period": "custom", "start_date": "2026-11-01", "end_date": "2026-11-30"})
@@ -135,4 +138,6 @@ def test_the_trend_lets_through_everything_the_page_sends(ask):
                          compare_type=compare_type, **when, **narrowed)
         for when, sales_type, compare_type, narrowed in product(
             ranges, page.sales_types(), page.compare_types(), filters)}
+    [trend] = iter_endpoints(SimpleNamespace(routes=ROUTES))
+    assert {name for query in queries for name, _ in parse_qsl(query)} <= query_param_names(trend)
     assert {q: r.text for q in sorted(queries) if (r := ask(q)).status_code != PASSED} == {}

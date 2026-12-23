@@ -90,6 +90,16 @@ class TestOnlyTheTrendIsSwitched:
         switched = re.findall(r"^location = (\S+) \{", _directives(ROUTES), re.MULTILINE)
         assert DECLARED and set(switched) >= {route.path for route in DECLARED}
 
+    def test_and_goes_to_the_service_on_a_laptop_too(self):
+        """Vite gives a request to the first entry that matches it, so theirs
+        stand ahead of `/api`, which is the app's."""
+        from tests.rust_owned_routes import ROUTES as DECLARED
+
+        vite = (REPO / "web" / "frontend" / "vite.config.ts").read_text()
+        entries = re.findall(r"^\s+'(/\S*)': \{\s+target: '(\S+)'", vite, re.MULTILINE)
+        service = [(route.path, "http://localhost:8090") for route in DECLARED]
+        assert entries[:len(service) + 1] == [*service, ("/api", "http://localhost:8080")]
+
     def test_the_always_included_part_routes_nothing(self):
         """server.conf is included whatever routes.conf says, so a location
         with a path in it would be a route switched by default. It declares
