@@ -1,5 +1,9 @@
 """A Gold the Rust pilot is compared on, built the way production builds it.
 
+FROZEN: `tests/integration/golden/rust_trend.json.xz` holds what the app
+answered on these very orders, and it cannot be recorded again. One order more
+would move its answers.
+
 Shared by the pilot's harness (`tests/integration/test_rust_pilot_trend.py`)
 and its benchmark (`rust/bench/bench.sh`, which runs this module). Orders land
 in `bronze.orders`; `core.pg_silver.rebuild_silver` and then
