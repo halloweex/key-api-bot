@@ -4,11 +4,9 @@ the Rust pilot on production's own data, and compared byte for byte.
 
 Rust answers the route since the owner's yes of 2026-12-02
 (`nginx/rust/routes.conf`), given after seven evenings of this comparison
-with nothing found, and hands Python what it does not answer — a request
-whose answer it cannot vouch for (`rust/crates/ks-api/src/handover.rs`) and,
-until the owner's next yes, the header's filters. So this keeps comparing
-until the Python route is deleted: on production's data, a Python change
-the drift sensor missed, and the filters before they are switched.
+with nothing found, and its header filters since the yes of 2026-12-06. It
+answers for its own failures too: nothing goes from it to Python any more.
+This keeps comparing on production's data until the Python route is deleted.
 
 WHAT IS ASKED
 
@@ -20,10 +18,9 @@ or each source the page offers. That is `PERIODS`, `RANGES`, `SALES_TYPES`,
 the page's own code through `tests/frontend_contract.py` by
 tests/unit/test_rust_trend_shadow.py.
 
-Then the header's filters — a category, a brand, a promocode — which nginx
-hands back to Python until routes.conf sets `$rust_trend_filters`
-(nginx/rust/). Rust is asked them with the header nginx would then send,
-`X-Pilot-Filters: serve`, and answers them itself. Their values are what the
+Then the header's filters — a category, a brand, a promocode. Rust is asked
+them with the header nginx sends, `X-Pilot-Filters: serve`, which only an
+image from before its last change reads. Their values are what the
 header offers that evening, read from web as the page reads them
 (`filter_values`: `/api/categories` and each root's children, `/api/brands`,
 `/api/promocodes`): `PER_FILTER` of each a day, rotating through the lists,
@@ -46,12 +43,10 @@ answer at that moment, and Rust's is held to it. When they disagree, an
 order or a rebuild landed in between, and the request is asked again, up to
 `ATTEMPTS` times.
 
-A 501 from Rust is a hand-over: nginx asks Python, and the person reads
-Python's answer. Every request here is asked of Rust as it will be answered
-once the filters are switched, so every hand-over is a finding, by the
-reason its `branch` names — the pilot's own (a revision, the pool, a
-statement its role stopped; `core/rust_api_watch.py` judges their share of
-the live traffic) and a filter it did not answer.
+A 501 from Rust is a request it does not answer, by the reason its `branch`
+names: a finding, and nothing the image of today gives for this route. A read
+that failed there is a 503, which differs from Python's answer and is a
+finding of the other kind.
 
 WHO ASKS, AND AS WHOM
 
@@ -97,10 +92,13 @@ from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
 # core/data_quality.py imports this module for its names, so its own types
-# are imported where a finding is made, as core/rust_api_watch.py does.
-from core.rust_api_watch import URL_ENV
+# are imported where a finding is made.
 
 logger = logging.getLogger(__name__)
+
+# Where the pilot is. docker-compose.yml sets the same name for the bot, whose
+# canary asks the service whether it is up (bot/canary.py's TREND_URL_ENV).
+URL_ENV = "KS_RUST_API_URL"
 
 LAYER = "rust_trend_shadow"
 ROUTE = "/api/revenue/trend"
@@ -171,7 +169,7 @@ AGREED, DIFFERENT, HANDED, UNSETTLED = "agreed", "differs", "handed", "unsettled
 # ─── What is asked ──────────────────────────────────────────────────────────
 
 def configured() -> bool:
-    """`KS_RUST_API_URL` says where the pilot is, as the watch reads it."""
+    """`KS_RUST_API_URL` says where the pilot is."""
     return bool(os.environ.get(URL_ENV, "").strip())
 
 

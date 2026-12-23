@@ -122,10 +122,9 @@ def integrity_job(monkeypatch):
     from tests.journal_fake import install_journal
 
     # No archive to record the alerts in (it stands down without a DSN), no
-    # agent task spooled into the tree, no Rust pilot to ask.
+    # agent task spooled into the tree.
     monkeypatch.delenv("KS_PG_DSN", raising=False)
     monkeypatch.delenv("KS_ALERT_AGENT", raising=False)
-    monkeypatch.delenv("KS_RUST_API_URL", raising=False)
     install_journal(monkeypatch)
     today = datetime.now().astimezone().date()
     first = today - timedelta(days=60)

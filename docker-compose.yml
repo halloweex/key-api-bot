@@ -314,6 +314,11 @@ services:
       # Names this process's slice of shared state (both containers mount
       # ./data): the alert gate's decision file is alert-gate-{role}.json.
       - KS_ROLE=bot
+      # Where the canary asks whether the revenue chart's service is up
+      # (bot/canary.py, `trend_service_down`), on the `default` network both are
+      # on. Nobody answers in that service's place, so its death is a page.
+      # Unset, the canary does not ask.
+      - KS_RUST_API_URL=http://ks-rust-api:8090
     depends_on:
       # The bot checks `REQUIRED_REVISION` in `initialise()` and refuses to
       # start against an older schema — correct, and until this was added it
@@ -387,11 +392,9 @@ services:
       # runs unchanged. The password is the platform's `ks_app` CH user.
       - KS_CH_URL=${KS_CH_URL:-}
       - KS_CH_PASSWORD=${KS_CH_PASSWORD:-}
-      # The Rust pilot's watch (core/rust_api_watch.py): the integrity job asks
-      # its /readyz and /stats here, on the `default` network both are on, and
-      # files a WARN for the 09:00 digest, never a page. The pilot runs in the
-      # `rust` profile, started by the deploy's Rust step; until it is, the
-      # morning's digest says it did not answer.
+      # The evening's comparison of the Rust revenue trend with the Python one
+      # (core/rust_trend_shadow.py) asks the service here, on the `default`
+      # network both are on.
       - KS_RUST_API_URL=http://ks-rust-api:8090
       # Step 1 of «Одна бронза»: which engine serves the Gold-only reads of
       # /api/summary and /api/revenue/trend. `duckdb` (default) or `postgres`;
@@ -527,11 +530,12 @@ services:
       retries: 3
       start_period: 10s
 
-  # ── The Rust pilot (rust/README.md): up, and answering no one ────────────
+  # ── The Rust service (rust/README.md): the revenue trend ─────────────────
   #
-  # NOTHING ROUTES TO IT until nginx/rust/routes.conf names a location, and
-  # that file is empty: merged as it stands, this changes no answer anybody
-  # gets. Switching a route and taking it back are one line there each.
+  # nginx sends it the routes nginx/rust/routes.conf names, today
+  # `GET /api/revenue/trend` alone, and nobody stands behind it: while it is
+  # down the chart is a 503, and the bot's canary pages (bot/canary.py,
+  # `trend_service_down`).
   #
   # Profile `rust`, so a plain `docker compose pull` / `up -d` — the deploy's
   # Python step, a reboot, a human — neither pulls its image nor starts it,
@@ -542,15 +546,15 @@ services:
   #
   # It reads Postgres as `ks_rust_api` (deploy/rust/ks_rust_api.sql): SELECT
   # on the nine tables it reads and nothing else, and a statement or a lock
-  # wait past the role's limits handed to Python. So "the pilot writes
-  # nothing" is held by the grants and not only by the code. The role is
-  # created by hand on the owner's yes; until then, or with no
-  # KS_RUST_API_PASSWORD in .env, it cannot sign in, `/readyz` says so, the
-  # container stays unhealthy and the deploy's Rust step stops there — the
-  # empty default rather than `:?`, which would fail every compose command,
-  # Python's deploy among them. No `ports:` (rule 12): nginx
-  # reaches it over `default`, the network web is on. Not on `ks-data` —
-  # nothing outside this project has a reason to.
+  # wait past the role's limits stopped, which the page gets as a 503 and asks
+  # again. So "the service writes nothing" is held by the grants and not only
+  # by the code. The role is created by hand; without it, or with no
+  # KS_RUST_API_PASSWORD in .env, the service cannot sign in, `/readyz` says
+  # so, the container stays unhealthy and the deploy's Rust step stops there —
+  # the empty default rather than `:?`, which would fail every compose
+  # command, Python's deploy among them. No `ports:` (rule 12): nginx and the
+  # bot's canary reach it over `default`, the network they are on. Not on
+  # `ks-data` — nothing outside this project has a reason to.
   #
   # The signing key and the hardcoded admins come from the same .env as web:
   # the key is `config.web.secret_key or config.bot.token`, spelled as
@@ -586,8 +590,10 @@ services:
     cpus: 0.5
     healthcheck:
       # Readiness, not liveness (rule 13): `/readyz` reads the schema revision
-      # as ks_rust_api. An image older than the schema refuses every session,
-      # and this is where that shows — before a route is switched to it.
+      # as ks_rust_api, and says no when Postgres does not answer or the schema
+      # is behind this image. Ahead of it is served: the minutes between a
+      # deploy's migration and this container's new image
+      # (rust/crates/ks-api/src/schema.rs).
       test: ["CMD", "/usr/local/bin/ks-api", "healthcheck"]
       interval: 30s
       timeout: 5s

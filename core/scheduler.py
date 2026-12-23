@@ -2439,13 +2439,6 @@ class BackgroundScheduler:
                 capture_facts = analytics_captures.Facts(
                     unwatched=f"{type(e).__name__}: {e}")
             capture_issues = analytics_captures.judge(capture_facts)
-            # The Rust pilot's watch (core/rust_api_watch.py): WARN at most, a
-            # line in the 09:00 digest and never a page (the owner's decision
-            # of 2026-11-25). It asks nothing where KS_RUST_API_URL is unset,
-            # and never raises: a pilot that does not answer is its finding.
-            from core import rust_api_watch
-
-            rust_issues = rust_api_watch.judge(await rust_api_watch.read_facts())
             # The batches handed to the Rust worker (core/k2_watch.py): one
             # that waits, one refused, a journal nobody trimmed. WARN, the
             # digest's: the hand-over raises its own alert, and this finds what
@@ -2453,8 +2446,7 @@ class BackgroundScheduler:
             from core import k2_watch
 
             k2_issues = k2_watch.judge(await k2_watch.read_facts())
-            issues = (issues + pg_issues + chain_issues + capture_issues + rust_issues
-                      + k2_issues)
+            issues = issues + pg_issues + chain_issues + capture_issues + k2_issues
 
             # A run in which the twins and the chain invariants could look at
             # nothing is journalled failed (O10 (a), 2026-11-11), the way the
@@ -2497,10 +2489,8 @@ class BackgroundScheduler:
             # would enter its bullets and its Gate bucket, and a capture
             # stamping between two runs would deliver a standing CRITICAL
             # again as a new incident.
-            # The Rust pilot's watch and the worker's are digested, never
-            # paged, for the same reason.
+            # The worker's watch is digested, never paged, for the same reason.
             paged = [i for i in issues if not analytics_captures.is_capture_finding(i)
-                     and not rust_api_watch.is_watch_finding(i)
                      and not k2_watch.is_watch_finding(i)]
             if sev == Severity.CRITICAL and (
                     not error_message or pg_critical or chain_critical):

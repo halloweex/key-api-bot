@@ -1,14 +1,14 @@
-# The Rust pilot (rust/README.md): `GET /api/revenue/trend` and the access
-# layer in front of every route. The other ports wait on a branch of their
-# own; the trend goes to production first (plan, revision 3).
+# The Rust half (rust/README.md): `GET /api/revenue/trend` with the access
+# layer in front of every route, which production answers from Rust alone,
+# and the core's worker.
 #
 # `cargo` is the workspace's own gate: rustfmt, clippy with warnings as
 # errors, and the tests — the CPython fixtures among them. `harness` builds
 # the images Dockerfile.rust describes, starts the harness build beside a
 # throwaway Postgres set up as ci.yml sets one up, and sends the same
-# requests to the Python app and to the pilot — the trend's matrix, the
-# header's filters among it as nginx will ask them once they are switched,
-# and the access matrix: any difference, or a skip, fails the job. Then a short
+# requests to the Python app and to the service — the trend's matrix, the
+# header's filters among it, and the access matrix, each store unreadable in
+# turn: any difference, or a skip, fails the job. Then a short
 # benchmark on the runner, printed and not judged. `drift` is the trend's
 # drift sensor, and needs no Rust: Python's answers to the same matrix
 # against the ones the pilot was proven against
@@ -28,7 +28,7 @@
 # read, and it does not run on main — pull requests and by hand only. It runs
 # on every pull request on purpose: the harness's job is to notice the day a
 # Python change moves the endpoint, and a paths filter would list the modules
-# somebody remembered. Deleting the pilot deletes this file with it.
+# somebody remembered.
 name: Rust pilot
 
 on:

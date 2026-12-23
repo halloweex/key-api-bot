@@ -1,13 +1,13 @@
--- ks_rust_api: the Rust pilot's own login (rust/README.md; the Rust plan,
+-- ks_rust_api: the Rust service's own login (rust/README.md; the Rust plan,
 -- revision 3, step 2).
 --
--- NOT CREATED ON PRODUCTION until the owner says yes to it. Nothing runs this
--- file on its own: no migration, no initdb script, no deploy step. CI runs it
--- on its throwaway Postgres (.github/workflows/rust-pilot.yml), so the pilot's
--- harness reads as this role and a grant it lacks fails there.
+-- Nothing runs this file on its own: no migration, no initdb script, no
+-- deploy step. CI runs it on its throwaway Postgres
+-- (.github/workflows/rust-pilot.yml), so the service's harness reads as this
+-- role and a grant it lacks fails there.
 --
--- On the owner's yes, by hand, as the superuser, after the migrations — the
--- tables must exist to be granted — with the password .env holds as
+-- By hand, as the superuser, after the migrations — the tables must exist to
+-- be granted — with the password .env holds as
 -- KS_RUST_API_PASSWORD and never typed here. It travels as an environment
 -- variable named on the command line, so it is in no argv and no output
 -- (the runbook in PR #383 generates it on the host):
@@ -27,21 +27,26 @@
 --   (a view, read with its owner's rights) and the category tree; the three
 --   tables the session check reads, and the schema stamp every read asks
 --   first. `ks_readonly` reads every table in four
---   schemas, the customers' phone numbers among them; a pilot nobody has
---   reviewed for exposure has no reason to. A table the pilot starts reading
+--   schemas, the customers' phone numbers among them; a service nobody has
+--   reviewed for exposure has no reason to. A table it starts reading
 --   is a line here, or its harness fails on a missing grant;
 --   tests/unit/test_rust_api_role.py holds this list to the tables its
---   statements name.
+--   statements name. A migration that drops and recreates one of them loses
+--   its grant, and web, which reads as another role, does not notice: until
+--   this file is run again, every request that needs the table is a 503
+--   counted `grants` in the service's `/stats` (the stored forecast's costs
+--   the chart its forecast and no more).
 -- * Limits on every session of the role, whatever the client sets. A
 --   statement past `statement_timeout`, or a lock not had within
---   `lock_timeout` (behind a migration's DDL, say), is stopped, and the pilot
---   hands that request to the Python app (`handover::stopped_by_own_limit`):
---   its own pool waits 2.5 s for a connection (`KS_PILOT_POOL_WAIT`), so one
---   slow minute of Postgres costs the pilot its answers and nobody theirs.
---   The trend's Gold statements take milliseconds. A header filter's Silver
---   statement scans the order lines of its window, and one that ran past
---   three seconds would be handed over too, never answered wrong; the
---   shadow (core/rust_trend_shadow.py) would name it, branch `timeout`.
+--   `lock_timeout` (behind a migration's DDL, say), is stopped, and that
+--   request is a 503 the page asks again after (`outage::of_the_role`),
+--   counted `timeout` in `/stats`. Its own pool waits 2.5 s for a connection
+--   (`KS_PILOT_POOL_WAIT`), so one slow minute of Postgres is short refusals
+--   here and not a pile of requests holding connections others need. The
+--   trend's Gold statements take milliseconds. A header filter's Silver
+--   statement scans the order lines of its window; one that ran past three
+--   seconds is refused too, never answered wrong, and the bot's canary tells
+--   (bot/canary.py, `trend_requests_refused`).
 -- * Read-only by default, no temp tables, five connections: the pool holds
 --   three (`KS_PG_POOL_MAX` in docker-compose.yml), and two spare cover a
 --   reconnect while an old connection is still closing.

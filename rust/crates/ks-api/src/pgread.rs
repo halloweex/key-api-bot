@@ -1,79 +1,69 @@
 //! One read the way a Python tab reader makes it (`core/pg_*_read.fetch`):
-//! the schema revision first — `core.pg.require_revision`, asked before every
-//! read — then the statement with its parameters in order, inside asyncpg's
-//! `command_timeout`.
-//!
-//! Everything before the statement hands the request to the Python app
-//! rather than answer it: no connection within the pool's wait, a revision
-//! check Postgres did not answer, the schema at another revision. Python's
-//! own reader may well answer then — its pool is its own, and in a migration
-//! window its image is the schema's — so a 503 or a 401 from here would be
-//! the pilot's failure, not the data's. A statement that fails is the data's:
-//! the 503 Python answers under `KS_READ_FALLBACK=off`.
+//! the schema's revision first, asked before every read as
+//! `core.pg.require_revision` asks it — and judged by `crate::schema`, which
+//! serves a database ahead of this build where Python refuses any other
+//! revision — then the statement with its parameters in order, inside
+//! asyncpg's `command_timeout`.
 
 use std::future::Future;
 use std::time::Duration;
 
 use sqlx::pool::PoolConnection;
-use sqlx::postgres::{PgConnection, PgRow};
+use sqlx::postgres::PgConnection;
 use sqlx::{PgPool, Postgres};
 
-use crate::handover::{self, Reason};
-use crate::trend::ReadError;
+use crate::outage::{ReadError, Reason};
+use crate::schema::{Schema, Standing};
 
-/// `require_revision()` on `conn`: the schema at `revision`, or a hand-over.
-pub async fn require_revision(conn: &mut PgConnection, revision: &str) -> Result<(), ReadError> {
-    let found: Option<String> =
-        sqlx::query_scalar("SELECT version_num FROM meta.alembic_version LIMIT 1")
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(|e| ReadError::HandOver(handover::of(&e, Reason::Database), e.to_string()))?;
-    if found.as_deref() == Some(revision) {
-        Ok(())
-    } else {
-        Err(ReadError::HandOver(
-            Reason::Revision,
-            format!("schema is at {found:?}, this build requires {revision:?}"),
-        ))
+/// `statement` within `timeout`. A failure is `otherwise`, unless it is the
+/// pool's wait, a limit on time or a missing grant (`ReadError::of`).
+pub async fn within<T>(
+    timeout: Duration,
+    otherwise: Reason,
+    statement: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, ReadError> {
+    match tokio::time::timeout(timeout, statement).await {
+        Ok(answer) => answer.map_err(|e| ReadError::of(&e, otherwise)),
+        Err(_) => Err(ReadError::new(
+            Reason::Timeout,
+            format!("no answer within {timeout:?}"),
+        )),
     }
 }
 
-/// A connection for one read, the revision checked on it within `timeout`.
-pub async fn connection(
+/// A connection, and nothing asked of the schema: how the bot's store reads.
+pub async fn acquire(
     pool: &PgPool,
-    revision: &str,
     timeout: Duration,
 ) -> Result<PoolConnection<Postgres>, ReadError> {
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|e| ReadError::HandOver(handover::of(&e, Reason::Database), e.to_string()))?;
-    tokio::time::timeout(timeout, require_revision(&mut conn, revision))
-        .await
-        .map_err(|_| {
-            ReadError::HandOver(
-                Reason::Database,
-                format!("the revision check had no answer within {timeout:?}"),
-            )
-        })??;
-    Ok(conn)
+    within(timeout, Reason::Database, pool.acquire()).await
 }
 
-/// The statement, within `timeout`: a failure here is the data's — unless
-/// this service's own role stopped it (`handover::stopped_by_own_limit`),
-/// which Python's would not have.
-pub async fn fetch(
-    statement: impl Future<Output = Result<Vec<PgRow>, sqlx::Error>>,
+/// The revision the database is at, when this build serves it.
+pub async fn standing(
+    conn: &mut PgConnection,
+    schema: &Schema,
     timeout: Duration,
-) -> Result<Vec<PgRow>, ReadError> {
-    tokio::time::timeout(timeout, statement)
-        .await
-        .map_err(|_| ReadError::Failed(format!("no answer within {timeout:?}")))?
-        .map_err(|e| {
-            if handover::stopped_by_own_limit(&e) {
-                ReadError::HandOver(Reason::Timeout, e.to_string())
-            } else {
-                ReadError::Failed(e.to_string())
-            }
-        })
+) -> Result<Standing, ReadError> {
+    let found: Option<String> = within(
+        timeout,
+        Reason::Database,
+        sqlx::query_scalar("SELECT version_num FROM meta.alembic_version LIMIT 1")
+            .fetch_optional(conn),
+    )
+    .await?;
+    schema
+        .judge(found.as_deref())
+        .map_err(|why| ReadError::new(Reason::Revision, why))
+}
+
+/// A connection for one read, the revision judged on it.
+pub async fn connection(
+    pool: &PgPool,
+    schema: &Schema,
+    timeout: Duration,
+) -> Result<PoolConnection<Postgres>, ReadError> {
+    let mut conn = acquire(pool, timeout).await?;
+    standing(&mut conn, schema, timeout).await?;
+    Ok(conn)
 }

@@ -21,6 +21,7 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ks_api::access::contract::Contract;
@@ -29,6 +30,7 @@ use ks_api::access::routing::Router;
 use ks_api::access::signer::SessionKey;
 use ks_api::access::store::PgAccess;
 use ks_api::gold::PgGold;
+use ks_api::schema::Schema;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -39,9 +41,10 @@ struct Config {
     pool_min: u32,
     pool_max: u32,
     timeout: Duration,
-    /// How long a request waits for a pooled connection before it is handed
-    /// to Python (`KS_PILOT_POOL_WAIT`, 2.5 s): the review's 2–3 s, not
-    /// asyncpg's 30 s.
+    /// How long a request waits for a pooled connection before it is refused
+    /// with a 503 (`KS_PILOT_POOL_WAIT`, 2.5 s). The page gives a request ten
+    /// seconds and asks again after a 503, so asyncpg's 30 s would end as the
+    /// page's own timeout instead.
     pool_wait: Duration,
     secret: Vec<u8>,
     admins: BTreeSet<i64>,
@@ -167,19 +170,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
              A harness build — never where a person reads the answer."
         );
     }
-    let revision = contract.required_revision.clone();
+    let schema = Arc::new(Schema::new(&contract.required_revision)?);
     let access = Access {
         key: SessionKey::derive(&config.secret, contract.session.salt.as_bytes()),
-        store: PgAccess::new(
-            pool.clone(),
-            config.timeout,
-            contract.required_revision.clone(),
-        ),
+        store: PgAccess::new(pool.clone(), config.timeout, schema.clone()),
         admins: config.admins,
         contract,
     };
     let app = ks_api::router(ks_api::AppState::new(
-        PgGold::new(pool, config.timeout, revision),
+        PgGold::new(pool, config.timeout, schema),
         access,
         router,
         config.listen,

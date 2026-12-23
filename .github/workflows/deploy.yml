@@ -404,8 +404,8 @@ jobs:
             docker compose --profile rust pull rust-api
             docker compose --profile rust up -d --no-deps rust-api
             # Healthy, not merely started: the healthcheck reads the schema
-            # revision as ks_rust_api, so an image older than the schema fails
-            # here rather than after a route reaches it.
+            # revision as ks_rust_api, so an image that cannot read Postgres, or
+            # one built for a later schema than the database has, fails here.
             if ! timeout 120 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" ks-rust-api 2>/dev/null)" = healthy ]; do sleep 3; done'; then
               echo "::error::ks-rust-api is not healthy"
               docker logs --tail=50 ks-rust-api 2>&1 || true

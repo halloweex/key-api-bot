@@ -125,3 +125,30 @@ fn load_payload(payload: &[u8]) -> Result<PyValue, LoadError> {
 pub fn zlib_decompress(data: &[u8]) -> Option<Vec<u8>> {
     miniz_oxide::inflate::decompress_to_vec_zlib(data).ok()
 }
+
+/// `URLSafeTimedSerializer.dumps` without its compression: the cookie a test
+/// is signed in with.
+#[cfg(test)]
+pub(crate) fn dumps(json: &str, key: &SessionKey, at: i64) -> String {
+    fn b64(bytes: &[u8]) -> String {
+        const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let bits = chunk.iter().fold(0u32, |n, &b| n << 8 | u32::from(b));
+            let bits = bits << (8 * (3 - chunk.len()));
+            for i in 0..=chunk.len() {
+                out.push(char::from(ABC[(bits >> (18 - 6 * i) & 63) as usize]));
+            }
+        }
+        out
+    }
+    let stamp: Vec<u8> = at
+        .to_be_bytes()
+        .into_iter()
+        .skip_while(|&b| b == 0)
+        .collect();
+    let value = format!("{}.{}", b64(json.as_bytes()), b64(&stamp));
+    let mut mac = Hmac::<Sha1>::new_from_slice(&key.0).expect("HMAC takes any key length");
+    mac.update(value.as_bytes());
+    format!("{value}.{}", b64(&mac.finalize().into_bytes()))
+}
