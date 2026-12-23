@@ -16,8 +16,8 @@ on the filter:
   stays the money that came in.
 
 The chart once switched on `bool(category_id or brand or promocode)`, so
-applying a promocode changed the measure as a side effect, by ₴1.5M lifetime,
-with nothing in the response saying so. Two 500s fell out of the same switch.
+applying a promocode changed the measure as a side effect, with nothing in the
+response saying so. Two 500s fell out of the same switch.
 The cards did the opposite until 2026-11-27 and summed a promocode's lines.
 
 Every test here seeds Bronze and lets Postgres derive Silver and Gold the way
