@@ -1,12 +1,12 @@
 -- ks_rust_worker in ClickHouse: the core's worker's own login there (the Rust
 -- plan, revision 4, К1; docker-compose.yml's `rust-worker`).
 --
--- Production has it since К1's switch (2026-12-02), made on the owner's yes and
--- not by this project alone: ks-clickhouse is the platform's container, and
--- its users are the server's configuration (the databases bronze, silver, gold
--- and history inside it are ours). CI and rust/harness/k1-ch-sync.sh run this
--- file on their throwaway ClickHouse, so the worker ships as this user there,
--- and a grant it lacks fails there.
+-- Production has it, with these grants since К1's switch (2026-12-02): on the
+-- owner's yes, and not by this project alone. ks-clickhouse is the platform's
+-- container, and its users are the server's configuration (the databases
+-- bronze, silver, gold and history inside it are ours). CI and
+-- rust/harness/k1-ch-sync.sh run this file on their throwaway ClickHouse, so
+-- the worker ships as this user there, and a grant it lacks fails there.
 --
 -- The password is .env's KS_RUST_WORKER_CH_PASSWORD, written here only as its
 -- SHA-256, by a login that may manage users:
