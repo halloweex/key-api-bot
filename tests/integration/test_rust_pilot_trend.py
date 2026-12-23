@@ -177,8 +177,6 @@ def seeded():
             json.dump(_REPORT, out, indent=2, ensure_ascii=False, default=str)
 
 
-
-
 @pytest_asyncio.fixture
 async def rust(seeded):
     async with service() as asked:

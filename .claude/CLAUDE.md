@@ -822,7 +822,7 @@ a directory" (5), no real gpg (2) and one TIMESTAMPTZ case. Any change that
 lowers the passing count is a regression until explained; a batch of the
 rewrite explains its own drop, since it replaces brittle tests with fewer
 behavioural ones. Deleting web's copy of the revenue trend (December 2026)
-took 150 tests, and the service's skips are 61 since: what they held is in
+took 149 tests, and the service's skips are 61 since: what they held is in
 `rust/README.md`, "What holds the answer". (It was 9 400 passed after batch 5
 and #416; 9 406 passed
 and 60 skipped that morning, after batch 3, and 9 404 once batch 4 deleted two tests that read the frontend's
