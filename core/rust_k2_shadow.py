@@ -32,11 +32,12 @@ the worker's own lease, `k2:shadow`, and reads both sides in one snapshot. An
 attempt that cannot take the leases, or whose worker does not catch up,
 compares nothing and waits for the next one.
 
-A path that writes a К2 table outside those jobs is neither held nor
-journalled, and a run of one during the shadow shows as the rows it wrote:
-the admin's sync of every buyer (`web/routes/api/admin._sync_all_buyers`) and
-the UTM comment restore (`pg_orders_write.restore_manager_comments`). The
-remedy is a new seed.
+A path that writes a К2 table outside those jobs is not held, and a run of
+one shows as the rows it wrote: the UTM comment restore
+(`pg_orders_write.restore_manager_comments`), which is not journalled either,
+and the admin's sync of every buyer (`web/routes/api/admin._sync_all_buyers`),
+which is since step 5c, when it runs while a night compares. The remedy is a
+new seed.
 
 THE SEED
 

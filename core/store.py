@@ -320,8 +320,9 @@ class AnalyticsStore(
     # (`web/routes/api/admin.py`, `_sync_all_buyers`), each under the
     # heavy-job lock. It was DuckDB's transaction size — 6 500 buyers
     # committed in 22 s under the production 4 GB limit and 8 000 ran out of
-    # memory — and stays the portion the route takes the lock for; chain 4's
-    # own writer splits each portion again (`pg_buyers_write.WRITE_PORTION`).
+    # memory — and stays the portion the route takes the lock for; whoever
+    # writes it, the Rust worker or chain 4's writer, splits it again, 500 a
+    # transaction (`pg_buyers_write.WRITE_PORTION`).
     BUYER_WRITE_PORTION = 1000
 
     async def upsert_buyers(self, buyers: List["Buyer"], *,
