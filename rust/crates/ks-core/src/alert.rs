@@ -8,10 +8,9 @@
 //! reads.
 //!
 //! The one finding `ch_sync` makes is a heal: the archive's ids-diff
-//! re-shipping versions below the copy's own high-water mark. Python keeps
-//! that in process memory (`core.ch_history.last_heal`) for the daily check
-//! to file as `ch_history_selfhealed`; a Rust process's memory is not the
-//! daily check's, so the finding leaves through here.
+//! re-shipping versions below the copy's own high-water mark. Python's daily
+//! check files it as `ch_history_selfhealed` from the row the heal stamps
+//! (`core.ch_history.HEAL_ROW`); here it is a line in this process's log.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

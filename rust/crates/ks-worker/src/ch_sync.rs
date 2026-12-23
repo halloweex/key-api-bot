@@ -1,6 +1,13 @@
-//! `ch_sync`, the hourly ClickHouse copy — `core/ch_silver.py`'s
-//! `ch_silver_sync` and `core/ch_history.py`'s `ship_history`, in
-//! `Scheduler._run_ch_sync`'s order, statement for statement.
+//! `ch_sync`, the hourly ClickHouse copy: Postgres' Silver shipped whole,
+//! Gold derived from it there, the archive of order versions appended.
+//!
+//! The worker is its one executor: Python's body, which this was ported from
+//! statement for statement, went with К1's last step. What it sent is kept as
+//! `contract/ch_sync.json`, its texts, and
+//! `tests/integration/golden/k1_ch_sync.json`, its statements and answers on a
+//! fixture; this is held to both. Python still reads the copy: at night, Silver
+//! and Gold against Postgres (`core/ch_rust_shadow.py`), and the archive every
+//! morning (`core.ch_history.reconcile_ch_history`).
 //!
 //! 1. Silver is read from Postgres in one REPEATABLE READ snapshot and
 //!    shipped whole into a staging table, swapped in by one
@@ -15,17 +22,10 @@
 //!    against the row of the step that failed, Silver's until Silver is
 //!    stamped, Gold's after.
 //!
-//! **Live and shadow.** [`Target::Live`] writes the tables and state rows
-//! Python writes. [`Target::Shadow`] writes its own: the same names with
-//! `_rust` (`silver.orders_rust`, its `_rust_staging`, …) in the same
-//! ClickHouse databases, and state rows prefixed `rust_shadow.`, which no
-//! reader of `meta.mirror_state` asks for — every reader asks by name.
-//!
-//! The one thing Python does here that this does not is take
-//! `PG_LAYER_LOCK`, an asyncio lock no other process can share. Its two
-//! jobs are done otherwise: the snapshot keeps the Silver that is shipped
-//! whole whatever the derivation commits meanwhile, and the lease
-//! ([`ks_core::lease`]) keeps two writers off one staging table.
+//! Nothing here takes web's `PG_LAYER_LOCK`, an asyncio lock no other process
+//! can share: the snapshot keeps the Silver that is shipped whole whatever a
+//! derivation commits meanwhile, and the lease ([`ks_core::lease`]) keeps two
+//! writers off one staging table.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -45,14 +45,10 @@ use sqlx::{AssertSqlSafe, PgPool, Row};
 pub const JOB_ID: &str = "ch_sync";
 /// The archive's database: `core.ch_history.DB_ENV`.
 pub const HISTORY_DB_ENV: &str = "KS_CH_HISTORY_DB";
-/// Versions per archive INSERT: `ship_history`'s default `chunk`.
+/// Versions per archive INSERT.
 pub const HISTORY_CHUNK: usize = 50_000;
 /// The snapshot Silver is read in.
 pub const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
-/// What the shadow appends to every table name.
-pub const SHADOW_SUFFIX: &str = "_rust";
-/// What the shadow puts before every `meta.mirror_state` row it writes.
-pub const SHADOW_STATE_PREFIX: &str = "rust_shadow.";
 
 const fn column(name: &'static str, kind: Kind) -> Column {
     Column { name, kind }
@@ -77,7 +73,7 @@ pub const SILVER_COLUMNS: [Column; 15] = [
     column("promocode", Kind::Str),
 ];
 
-/// `core.ch_history.COLUMNS` with `_TYPES`.
+/// The archive's columns, `app.order_versions`' own.
 pub const HISTORY_COLUMNS: [Column; 14] = [
     column("id", Kind::Int64),
     column("order_id", Kind::Int32),
@@ -95,7 +91,7 @@ pub const HISTORY_COLUMNS: [Column; 14] = [
     column("updated_at", Kind::Ts6),
 ];
 
-/// `core.ch_silver._SILVER_DDL`.
+/// The Silver copy's table, and its staging's.
 pub const SILVER_DDL: &str = "
 CREATE TABLE IF NOT EXISTS {name} (
     id                     Int32,
@@ -118,7 +114,7 @@ ENGINE = MergeTree
 ORDER BY (order_date, sales_type, id)
 ";
 
-/// `core.ch_gold._TABLE_DDL`.
+/// Gold's table, and its staging's.
 pub const GOLD_DDL: &str = "
 CREATE TABLE IF NOT EXISTS {name} (
     date                Date,
@@ -137,7 +133,7 @@ ENGINE = MergeTree
 ORDER BY (date, sales_type)
 ";
 
-/// `core.ch_history._DDL`.
+/// The archive's table.
 pub const HISTORY_DDL: &str = "
 CREATE TABLE IF NOT EXISTS {name} (
     id              Int64,
@@ -164,16 +160,7 @@ pub fn ddl(template: &str, name: &str) -> String {
     template.replace("{name}", name)
 }
 
-/// Which tables a run writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// Python's tables and state rows: only when the switch names Rust.
-    Live,
-    /// The shadow's own.
-    Shadow,
-}
-
-/// Every name a run writes to.
+/// Every name a run writes to: those the copy's readers ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Names {
     pub silver: String,
@@ -190,23 +177,35 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn new(target: Target, history_db: &str) -> Names {
-        let (suffix, prefix) = match target {
-            Target::Live => ("", ""),
-            Target::Shadow => (SHADOW_SUFFIX, SHADOW_STATE_PREFIX),
-        };
+    pub fn new(history_db: &str) -> Names {
         Names {
-            silver: format!("silver.orders{suffix}"),
-            silver_staging: format!("silver.orders{suffix}_staging"),
-            gold: format!("gold.daily_revenue{suffix}"),
-            gold_staging: format!("gold.daily_revenue{suffix}_staging"),
+            silver: "silver.orders".to_owned(),
+            silver_staging: "silver.orders_staging".to_owned(),
+            gold: "gold.daily_revenue".to_owned(),
+            gold_staging: "gold.daily_revenue_staging".to_owned(),
             history_db: history_db.to_owned(),
-            history: format!("{history_db}.order_versions{suffix}"),
-            silver_state: format!("{prefix}clickhouse.silver_orders"),
-            gold_state: format!("{prefix}clickhouse.gold_daily_revenue"),
-            history_state: format!("{prefix}clickhouse.order_versions"),
-            heal_state: format!("{prefix}clickhouse.order_versions.heal"),
+            history: format!("{history_db}.order_versions"),
+            silver_state: "clickhouse.silver_orders".to_owned(),
+            gold_state: "clickhouse.gold_daily_revenue".to_owned(),
+            history_state: "clickhouse.order_versions".to_owned(),
+            heal_state: "clickhouse.order_versions.heal".to_owned(),
         }
+    }
+}
+
+/// How long after its start the worker first runs the job: one `period` after
+/// the last good ship, `since` seconds ago, and at once when that has passed or
+/// nobody can say when it was. Counted from the start, as it was until
+/// 2026-12-23, deploys closer together than a period, each replacing the
+/// worker, would keep the copy from ever being made. A stamp ahead of the clock
+/// waits one period, never longer.
+pub fn first_run_in(since: Option<f64>, period: Duration) -> Duration {
+    let whole = period.as_secs_f64();
+    match since {
+        Some(since) if since.is_finite() => {
+            Duration::from_secs_f64((whole - since).clamp(0.0, whole))
+        }
+        _ => Duration::ZERO,
     }
 }
 
@@ -215,7 +214,7 @@ pub fn history_db() -> String {
     config::trimmed(HISTORY_DB_ENV).unwrap_or_else(|| "history".to_owned())
 }
 
-/// `core.ch_silver.derive_gold_sql`: the fine grain's INSERT and the roll-up's.
+/// The fine grain's INSERT and the roll-up's.
 pub fn derive_gold_sql(names: &Names) -> (String, String) {
     let items = warehouse::gold_measures()
         .iter()
@@ -324,7 +323,7 @@ fn decode(row: &PgRow, columns: &[Column]) -> Result<Vec<Cell>, sqlx::Error> {
                 Kind::Bool => row
                     .try_get::<Option<bool>, _>(i)?
                     .map_or(Cell::Null, Cell::Bool),
-                // `_fetch_pg_silver` truncates to the second, as the DDL holds.
+                // Truncated to the second, as the DDL holds it.
                 Kind::Ts => row
                     .try_get::<Option<DateTime<Utc>>, _>(i)?
                     .map_or(Cell::Null, |at| {
@@ -355,9 +354,8 @@ pub struct ChSync<'a> {
 }
 
 impl ChSync<'_> {
-    /// `_run_ch_sync`: Silver and Gold, then the archive. Never fails: each
-    /// half answers its own error, as in Python, in Python's keys —
-    /// `silver_rows`, `gold_rows` or `error`, and `history`.
+    /// Silver and Gold, then the archive. Never fails: each half answers its
+    /// own error — `silver_rows`, `gold_rows` or `error`, and `history`.
     pub async fn run(&self) -> Value {
         let mut result = self.silver_and_gold().await;
         result.insert("history".into(), self.history().await);
@@ -406,7 +404,7 @@ impl ChSync<'_> {
         Ok((rows.len(), gold_rows))
     }
 
-    /// `_fetch_pg_silver`, in one snapshot.
+    /// Postgres' Silver, in one snapshot.
     async fn fetch_silver(&self) -> Result<Vec<Vec<Cell>>, SyncError> {
         let select = format!(
             "SELECT {} FROM silver.orders",
@@ -425,7 +423,7 @@ impl ChSync<'_> {
             .collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// `_ship_silver_rows`.
+    /// Silver into staging, counted, then swapped in.
     async fn ship_silver(&self, rows: &[Vec<Cell>]) -> Result<(), SyncError> {
         let (silver, staging) = (&self.names.silver, &self.names.silver_staging);
         self.ch.ensure_database("silver").await?;
@@ -464,7 +462,7 @@ impl ChSync<'_> {
         Ok(())
     }
 
-    /// `_derive_gold`: recompute Gold from the Silver just shipped, atomically.
+    /// Recompute Gold from the Silver just shipped, atomically.
     async fn derive_gold(&self) -> Result<i64, SyncError> {
         let (gold, staging) = (&self.names.gold, &self.names.gold_staging);
         self.ch.ensure_database("gold").await?;
@@ -501,7 +499,7 @@ impl ChSync<'_> {
         }
     }
 
-    /// `ship_history`: every version Postgres holds that the copy lacks.
+    /// Every version Postgres holds that the copy lacks.
     async fn ship_history(&self) -> Result<usize, SyncError> {
         let history = &self.names.history;
         self.ch.ensure_database(&self.names.history_db).await?;
@@ -576,8 +574,8 @@ impl ChSync<'_> {
                 count: u64::try_from(healed).unwrap_or(u64::MAX),
                 message,
             });
-            // The heal's durable trace, as `ship_history` stamps it: the daily
-            // check reads the row, since it cannot read this process's memory.
+            // The heal's durable trace: the daily check reads the row, since it
+            // cannot read this process's memory.
             // A trace that cannot be written costs the trace, not the ship.
             let heal = &self.names.heal_state;
             if let Err(error) =
@@ -596,32 +594,45 @@ impl ChSync<'_> {
 mod tests {
     use super::*;
 
+    const HOUR: Duration = Duration::from_secs(3600);
+
     #[test]
-    fn the_shadow_writes_only_its_own_names() {
-        let live = Names::new(Target::Live, "history");
-        let shadow = Names::new(Target::Shadow, "history");
-        assert_eq!(live.silver, "silver.orders");
-        assert_eq!(shadow.silver, "silver.orders_rust");
-        assert_eq!(shadow.silver_staging, "silver.orders_rust_staging");
-        assert_eq!(shadow.gold_staging, "gold.daily_revenue_rust_staging");
-        assert_eq!(shadow.history, "history.order_versions_rust");
-        assert_eq!(
-            shadow.gold_state,
-            "rust_shadow.clickhouse.gold_daily_revenue"
-        );
-        assert_eq!(live.heal_state, "clickhouse.order_versions.heal");
-        assert_eq!(
-            shadow.heal_state,
-            "rust_shadow.clickhouse.order_versions.heal"
-        );
-        for (a, b) in [
-            (&live.silver, &shadow.silver),
-            (&live.gold, &shadow.gold),
-            (&live.history, &shadow.history),
-            (&live.silver_state, &shadow.silver_state),
-        ] {
-            assert_ne!(a, b);
+    fn the_first_run_is_due_a_period_after_the_last_good_ship() {
+        for (since, due) in [(0.0, 3600), (1200.0, 2400), (3599.0, 1)] {
+            assert_eq!(
+                first_run_in(Some(since), HOUR),
+                Duration::from_secs(due),
+                "{since} s ago"
+            );
         }
+    }
+
+    #[test]
+    fn a_ship_overdue_or_unknown_runs_at_once() {
+        for since in [
+            Some(3600.0),
+            Some(86_400.0),
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+        ] {
+            assert_eq!(first_run_in(since, HOUR), Duration::ZERO, "{since:?}");
+        }
+    }
+
+    #[test]
+    fn a_stamp_ahead_of_the_clock_waits_a_period_and_no_longer() {
+        assert_eq!(first_run_in(Some(-30.0), HOUR), HOUR);
+        assert_eq!(first_run_in(Some(-1e12), HOUR), HOUR);
+    }
+
+    #[test]
+    fn only_the_archives_database_is_configurable() {
+        let names = Names::new("elsewhere");
+        assert_eq!(names.history, "elsewhere.order_versions");
+        assert_eq!(names.history_db, "elsewhere");
+        assert_eq!(names.silver, Names::new("history").silver);
     }
 
     #[test]

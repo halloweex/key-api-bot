@@ -64,8 +64,8 @@ ENV KS_PILOT_LISTEN=0.0.0.0:8090
 EXPOSE 8090
 ENTRYPOINT ["/usr/local/bin/ks-api"]
 
-# The core's worker (the Rust plan, revision 4, К1): `ch_sync`, hourly, in the
-# shadow until the switch names Rust. Its own target and its own image, so the
+# The core's worker (the Rust plan, revision 4): the hourly ClickHouse copy,
+# the load from KeyCRM, the derivation. Its own target and its own image, so the
 # pilot's never carries it; docker-compose.yml's `rust-worker` runs it.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS worker
 COPY --from=build-worker /out/ks-worker /usr/local/bin/ks-worker

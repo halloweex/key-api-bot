@@ -6,7 +6,7 @@
 //!   exactly `rust` — byte for byte, no trim, no case — means Rust runs the
 //!   job; any other value, or no row, means Python. Read before every run, by
 //!   both sides. Neither side writes it: a person does
-//!   (`scripts/job_executor.py set ch_sync rust|python`, or SQL). The role
+//!   (`scripts/job_executor.py set <job_id> rust|python`, or SQL). The role
 //!   needs `SELECT` on that table and nothing else for it.
 //! - **The lease**: a session-level `pg_try_advisory_lock($1::bigint)` on a
 //!   connection of its own, held for the whole run, released with
@@ -19,7 +19,7 @@
 //!   eight hex digits of sha256(name in UTF-8). Postgres computes the same:
 //!   `('x' || '6b734a4c' || left(encode(sha256(convert_to($1,'UTF8')),'hex'),8))::bit(64)::bigint`.
 //!   The prefix is the scheduler's jobs; a name with a `:` is Rust's own —
-//!   `ch_sync:shadow`, the shadow's lease — and no scheduler job id carries one.
+//!   `derive:shadow`, the shadow's lease — and no scheduler job id carries one.
 //! - **The holder names itself**: the lease session's `application_name` is
 //!   `ks-rust-worker`, so Python's skip record (`lease_held`, with the holder's
 //!   pid and application) says who has it.

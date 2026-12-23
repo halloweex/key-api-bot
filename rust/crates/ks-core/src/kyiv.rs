@@ -8,9 +8,9 @@
 //! fixed offset: the clock-change days are 23 and 25 hours long.
 //!
 //! The ClickHouse copy computes no date — Postgres has, by the time Silver
-//! is read — but the shadow's comparison is once a Kyiv day, and every later
-//! component (the derivation, the trend) asks this question. The tests hold
-//! it to CPython's `zoneinfo` answers (`contract/ch_sync.json`, `kyiv_dates`).
+//! is read — but every later component (the derivation, the trend) asks this
+//! question. The tests hold it to CPython's `zoneinfo` answers
+//! (`contract/ch_sync.json`, `kyiv_dates`).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Europe::Kyiv;

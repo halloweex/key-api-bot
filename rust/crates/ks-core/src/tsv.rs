@@ -1,6 +1,7 @@
-//! ClickHouse's TabSeparated, both directions — `core/ch_common.py`'s
-//! `render_tsv` and `parse_tsv`, byte for byte, typed per table by the
-//! table's own column list.
+//! ClickHouse's TabSeparated, both directions, typed per table by the table's
+//! own column list. The rendering is Python's byte for byte
+//! (`contract/ch_sync.json`), as it was until К1's last step left the ship to
+//! Rust; the parsing is `core/ch_common.py`'s, which reads the copy still.
 //!
 //! The escaping is ClickHouse's own and is written for data that never needs
 //! it: a format that is correct only for today's values breaks silently.
@@ -91,10 +92,9 @@ impl std::fmt::Display for TsvError {
 
 impl std::error::Error for TsvError {}
 
-/// ClickHouse's escapes in `core/ch_common.py`'s order (`_ESCAPES`), the
-/// backslash first. Python applies them one `str.replace` after another; no
-/// replacement writes a character a later one looks for, so one pass over
-/// the characters writes the same bytes.
+/// ClickHouse's escapes, the backslash first, in the order Python applied them
+/// one `str.replace` after another; no replacement writes a character a later
+/// one looks for, so one pass over the characters writes the same bytes.
 pub const ESCAPES: [(char, &str); 7] = [
     ('\\', "\\\\"),
     ('\t', "\\t"),
@@ -105,7 +105,7 @@ pub const ESCAPES: [(char, &str); 7] = [
     ('\0', "\\0"),
 ];
 
-/// `core.ch_common.escape`, appended to `out`.
+/// `value` escaped, appended to `out`.
 pub fn escape_into(value: &str, out: &mut String) {
     for ch in value.chars() {
         match ESCAPES.iter().find(|(raw, _)| *raw == ch) {
@@ -115,7 +115,7 @@ pub fn escape_into(value: &str, out: &mut String) {
     }
 }
 
-/// `core.ch_common.escape`.
+/// `value` escaped.
 pub fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     escape_into(value, &mut out);
@@ -148,8 +148,8 @@ pub fn unescape(value: &str) -> String {
     out
 }
 
-/// `core.ch_common.render_tsv`: one line per row, each ending in a newline,
-/// `\N` for NULL, bools as `true`/`false`, timestamps in UTC.
+/// One line per row, each ending in a newline, `\N` for NULL, bools as
+/// `true`/`false`, timestamps in UTC.
 pub fn render(rows: &[Vec<Cell>], columns: &[Column]) -> Result<Vec<u8>, TsvError> {
     let mut text = String::new();
     for row in rows {

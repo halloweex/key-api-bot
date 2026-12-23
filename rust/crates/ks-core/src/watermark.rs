@@ -1,5 +1,4 @@
-//! `meta.mirror_state`, the per-table watermark — `core/ch_common.py`'s
-//! `mark_ok` and `mark_failed`, statement for statement.
+//! `meta.mirror_state`, the per-table watermark.
 //!
 //! The separate-transaction variant: the ClickHouse write a stamp reports on
 //! has already happened in another store, so there is no data transaction to
@@ -7,8 +6,8 @@
 //! `last_error`; a failure counts and keeps the last success, so a row whose
 //! two timestamps part says how long its table has been behind.
 //!
-//! The texts are Python's byte for byte; `contract/ch_sync.json` holds them,
-//! and the contract test fails the day either side moves.
+//! The two writes are the texts Python ran until К1's last step, byte for
+//! byte; `contract/ch_sync.json` holds them.
 
 use std::time::Duration;
 
@@ -16,7 +15,7 @@ use sqlx::PgPool;
 
 use crate::pg::{PgError, within};
 
-/// `core.ch_common.mark_ok`'s statement.
+/// A success's statement.
 pub const MARK_OK_SQL: &str = "
             INSERT INTO meta.mirror_state
                    (table_name, last_attempted_at, last_ok_at,
@@ -28,8 +27,8 @@ pub const MARK_OK_SQL: &str = "
                 last_rows = EXCLUDED.last_rows
             ";
 
-/// `core.ch_common.mark_failed`'s statement — `pg_landing.RECORD_FAILURE_SQL`'s
-/// text, at another indentation.
+/// A failure's: `pg_landing.RECORD_FAILURE_SQL`'s text, at another
+/// indentation.
 pub const MARK_FAILED_SQL: &str = "
                 INSERT INTO meta.mirror_state
                        (table_name, last_attempted_at, failures_since_ok, last_error)
@@ -40,8 +39,29 @@ pub const MARK_FAILED_SQL: &str = "
                     last_error = EXCLUDED.last_error
                 ";
 
+/// Seconds since a row's last success, by the clock that stamped it. No row
+/// for a table never written, nor for a stamp that is no time (`infinity`).
+pub const SINCE_OK_SQL: &str = "SELECT extract(epoch FROM now() - last_ok_at)::float8 \
+     FROM meta.mirror_state WHERE table_name = $1 AND isfinite(last_ok_at)";
+
 /// How much of an error is kept: Python's `error[:2000]`, in characters.
 pub const ERROR_CHARS: usize = 2000;
+
+/// How long ago `state_row`'s last success was, in seconds, or None when none
+/// is recorded.
+pub async fn since_ok(
+    pool: &PgPool,
+    timeout: Duration,
+    state_row: &str,
+) -> Result<Option<f64>, PgError> {
+    within(
+        timeout,
+        sqlx::query_scalar(SINCE_OK_SQL)
+            .bind(state_row)
+            .fetch_optional(pool),
+    )
+    .await
+}
 
 /// A success: `rows` shipped to `state_row`'s table.
 pub async fn mark_ok(
