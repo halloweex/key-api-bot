@@ -69,9 +69,9 @@ key-api-bot/
 ├── tests/                        # 399 test modules. pytest.ini sets testpaths, so only
 │                                # this tree is collected — scripts/ is not.
 │
-├── rust/                         # Rust: /api/revenue/trend, which it answers
-│                                # alone (nginx/rust/routes.conf), and the core's
-│                                # worker, each held to Python's (rust/README.md).
+├── rust/                         # Rust: /api/revenue/trend, which web has no copy
+│                                # of (nginx/rust/routes.conf), and the core's
+│                                # worker (rust/README.md).
 ├── nginx/nginx.conf             # Reverse proxy configuration
 ├── .github/workflows/deploy.yml # GitHub Actions auto-deployment
 ├── Dockerfile                   # Bot container
@@ -154,7 +154,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 |----------|-------------|
 | `/api/health` | Health check (status, version, uptime, the blocks the canary judges); `status` is `healthy` and `degraded_by` empty since step 14's S14-17 took DuckDB's block, its ledger and their three causes out |
 | `/api/summary` | Summary statistics |
-| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). Answered by the Rust service `ks-rust-api` since the owner's yes of 2026-12-02 (`nginx/rust/routes.conf`), under the header's filters (a category, a brand, a promocode, source 3) since 2026-12-06, and by nobody else: nginx hands nothing back to web. What the service cannot read is its own 503, and one that does not answer pages (`trend_service_down`; `rust/README.md`, "When it cannot answer") |
+| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). **Not in web**: the Rust service `ks-rust-api` answers it (`nginx/rust/routes.conf`) since the owner's yes of 2026-12-02, under the header's filters (a category, a brand, a promocode, source 3) since 2026-12-06, and web's copy was deleted on the yes of 2026-12-03. Its rules are in `rust/crates/ks-api/src/trend.rs`, its gates and parameters in `tests/rust_owned_routes.py`. What the service cannot read is its own 503, and one that does not answer pages (`trend_service_down`; `rust/README.md`, "When it cannot answer") |
 | `/api/revenue/customer-split` | The trend's sold days split into returning and new customers' money, for the chart's toggle «Постоянные и новые» (tab `dashboard`): the trend's own parameters (period or dates, `source_id`, `category_id`, `brand`, `promocode`, `sales_type`, `granularity` daily\|monthly), read through min(end, today in Kyiv). `points` holds only the days (months) that sold, `{date, returning, new}`, keyed by ISO date or the trend's `MM.YYYY`; on each `returning + new` is the trend's revenue there. Beside them `returning_total`, `new_total`, `returning_share` (0..1) and `previous_returning_share` over the same dates a year earlier, null for `all_time` or a year ago that sold nothing — see "The trend split into returning and new customers". A route of its own: `/api/revenue/trend`'s request and answer are unchanged |
 | `/api/revenue/forecast` | ML revenue forecast for current month, with `month_range` (the month total's 80% range: `lo`, `hi`, `coverage`, `days_left`) and `black_friday` (what last year's Black Friday would add, its days still ahead: `extra`, `total`, `size_days`, `normal_day`, `last_year_start`, `last_year_end`, `kind`) and `planned_promotions` (the calendar's promotions planned for today..the month's end: `id`, `name`, `starts_on`, `ends_on`, `kind`, `extra` — what a past noticeable promotion added, null for `black_friday`; `[]` when nothing is planned; null for a caller without `marketing` view, the calendar being that tab's), retail only, each null when it cannot be said — see "Revenue Prediction" and "Календарь акций". The trend's `forecast` carries none of them |
 | `/api/revenue/forecast/train` | Manually trigger model training (POST, admin). Retail only, as the scheduled training is: there is one model, in memory and in `data/revenue_model.joblib`, and its forecast in `app.revenue_predictions` is read as retail's. Any other `sales_type` is a 400 naming the field: `PredictionService.train` refuses it, for every caller. Until 2026-11-20 a b2b training replaced the retail model |
@@ -273,12 +273,13 @@ while a date beyond the window answered zeros everywhere else. Inside it every
 date a route derives lies between 1989-12-24 and 2199-12-30, which
 `tests/unit/test_filters_parse_period.py` holds the comparison windows to.
 29 February is an ordinary date: a year back from it is 28 February, by
-`RevenueMixin._comparison_window`, which the marketing report shares with the
-trend since its own `date.replace(year=…)` answered 500 on a range starting or
-ending there. A range longer than `MAX_RANGE_DAYS` (3 660 days,
-ten years and a week) is a 400 naming `date_range`: four endpoints build one
-list entry per day of the range on web's event loop — the trend, its
-comparison, expenses summary and profit, customer insights — and
+`RevenueMixin._comparison_window`, which the marketing report has read too
+since its own `date.replace(year=…)` answered 500 on a range starting or
+ending there; the trend's copy of it is `period::comparison_window` in
+`rust/crates/ks-api`. A range longer than `MAX_RANGE_DAYS` (3 660 days, ten
+years and a week) is a 400 naming `date_range`: expenses summary and profit
+and customer insights build one list entry per day of the range on web's event
+loop, as the trend and its comparison did before Rust took them, and
 0002-01-01..9999-12-30 cost the trend 6.8 s and 95 MB of JSON. The trend's
 `include_forecast` shows at most `FORECAST_HORIZON_DAYS` (60) ahead, where
 the date picker stops. Until 2026-11-04 it ran the model for the week and a
@@ -633,8 +634,11 @@ raised; after the downgrade its `upgrade head` was a no-op and
 ## Docker Commands
 
 ```bash
-# Run all services
+# Run all services but the Rust ones, which sit in profiles of their own
 docker-compose up -d
+
+# The revenue chart's service (without it that chart is a 503)
+docker-compose --profile rust up -d rust-api
 
 # View logs
 docker-compose logs -f web
@@ -652,7 +656,12 @@ docker-compose up -d --build
 # Terminal 1: FastAPI backend
 uvicorn web.main:app --host 0.0.0.0 --port 8080 --reload
 
-# Terminal 2: Vite dev server (with proxy to backend)
+# Terminal 2: the revenue chart's service, which web has no copy of. What it
+# wants exported is in rust/README.md, "The chart on a laptop". Without it
+# that chart alone fails.
+cd rust && cargo run -p ks-api
+
+# Terminal 3: Vite dev server (with proxy to both)
 cd web/frontend && npm run dev
 
 # Build frontend for production
@@ -812,7 +821,10 @@ worker's K1 harness (11, which `rust/harness/k1-ch-sync.sh` runs), "root lists
 a directory" (5), no real gpg (2) and one TIMESTAMPTZ case. Any change that
 lowers the passing count is a regression until explained; a batch of the
 rewrite explains its own drop, since it replaces brittle tests with fewer
-behavioural ones. (It was 9 400 passed after batch 5 and #416; 9 406 passed
+behavioural ones. Deleting web's copy of the revenue trend (December 2026)
+took 150 tests, and the service's skips are 61 since: what they held is in
+`rust/README.md`, "What holds the answer". (It was 9 400 passed after batch 5
+and #416; 9 406 passed
 and 60 skipped that morning, after batch 3, and 9 404 once batch 4 deleted two tests that read the frontend's
 source; 9 407 passed and 55 skipped on 2026-11-27, before batch 3; 9 341 then,
 after batch 2, and 9 470 just before that; 9 221 on
@@ -1017,11 +1029,13 @@ One predicate and its complement, so the two parts add up to the slice.
 the order lines and their value under a brand or a category, whole orders'
 `grand_total` otherwise, Gold's revenue over the same rows.
 `tests/integration/test_revenue_customer_split.py` holds `returning + new` to
-the trend's revenue on every date, by day and by month, for every filter the
-header sets. It reads Silver while the unfiltered trend reads Gold, so in the
-moment between their two rebuilds (separate transactions) a new order can be
-in one and not yet the other. The page's next read agrees. Colours are a
-pair of their own, `CUSTOMER_SPLIT_COLORS` (`utils/colors.ts`):
+what the cards say was sold on every date, by day and by month, for every
+filter the header sets, and `tests/integration/test_rust_pilot_trend.py` holds
+the chart's bars to both. The split reads Silver while the unfiltered trend
+reads Gold, so in the moment between their two rebuilds (separate
+transactions) a new order can be in one and not yet the other. The page's next
+read agrees. Colours are a pair of their own, `CUSTOMER_SPLIT_COLORS`
+(`utils/colors.ts`):
 `CUSTOMER_COLORS`' blue and purple are 0.4 ΔE apart to a deuteranope.
 
 ### Restock: what to order (/inventory, «Дозаказ»)
@@ -1283,14 +1297,14 @@ the admin role or an admin by id; a ticked `margin` tab hands nothing over.
 - Predictions stored in Postgres `app.revenue_predictions`, written by chain 7b-3 (DuckDB's `revenue_predictions` until it latched). The rows each training replaces are kept in `app.revenue_prediction_vintages` (revision 0036), inside the training's transaction under a savepoint that never fails it; the forecast a past day was shown last is never replaced and stays in `app.revenue_predictions`, so the history of forecasts shown is both (see "The analysts' captures")
 - Frontend shows forecast bars (lighter opacity) on Revenue Trend chart for the month, the week and a custom range with future days
 - **Every forecast a page shows is read from `revenue_predictions`; no request runs the model** (owner's decision, 2026-11-04 — the Rust council's decision 6). It is as of the last training (Mon/Thu), retail only — b2b and the other sales types show none — and `last_trained` (the Kyiv day of the rows' `created_at`) and `model_metrics` come from the same rows, so any process, the Rust read API included, can answer it. Until then the week and a custom range ran the model on the request over 780 days of Gold, and `last_trained` came from web's memory — null after every restart, until the next training
-- "Predicted: ₴X" badge in chart header — what the bars add up to (`dashboard_service.stack_forecast_on_actuals`): the period's actual so far, plus on each forecast day what its forecast adds above that day's actual. Until 2026-11-05 the month added today's revenue so far to today's whole forecast (₴116 546 twice on 2026-11-04) and the week held only the days from today on
+- "Predicted: ₴X" badge in chart header — what the bars add up to (`rust/crates/ks-api/src/trend.rs`): the period's actual so far, plus on each forecast day what its forecast adds above that day's actual. Until 2026-11-05 the month added today's revenue so far to today's whole forecast (₴116 546 twice on 2026-11-04) and the week held only the days from today on
 - **The month's badge says its 80% range, and Black Friday on a line of its own** (owner's choice, 2026-11-18, after the team's analysis — the artifact "Разбор прогноза выручки"): «Прогноз: ₴3.2M · найімовірніше ₴2.9–3.6M» and, under it, «Якщо Чорна п'ятниця як торік: +₴1.3M (≈ ₴4.5M)». `core/forecast_range.py` is the uncertainty engineer's method ported as validated, and reproduces the study's `sim_at(T, lvl_scale=1.0)` and `allowance_bf` to the bit at every origin of 2025-03..2026-10 and at 2026-11-18, but for the line on the three mornings inside 2024's event (below) (on production's series, outside the repo; `tests/unit/test_forecast_range.py` holds it to a transcription of the study's code on a synthetic one):
   - **Range**: the days left are simulated from the 365 days before today — each day's one-step ratio (revenue over its weekday's mean of the 8 most recent open days) drawn in weekly blocks aligned on today's weekday, centred — times one lognormal level shift whose σ is matched to every n-day window of the 730 days before today (n = days left, scale 1.0); 4 000 draws, seed 0. lo/hi = K + F × [q10, q90]: K the month's actual through yesterday, F the stored LightGBM forecast from today to the month's end — null unless every one of those days is stored. On 2026 held out, with the LightGBM as it trains since 2026-11-18, it held the actual on 88% of mornings (±12.5%, interval score 0.273 against 0.320 for the model's own empirical band; 2025: 87%, 0.404 against 0.436). It does not hold Black Friday: November–December 2025 51%
   - **Black Friday**: events are runs of days at ≥ 1.8× their weekday norm (the median of the same weekday over the 8 weeks before, open days only, ≥ 4 of them; one ordinary day between joins a run), sized in normal days of their month; last year's events of this month with a peak ≥ 4× land a year on by `forecast_range.year_shift` and add their size × today's normal day (the median-of-8-weeks weekday table, averaged over the days left). November's events move by Black Friday's own move, this year's last Friday of November less last year's (`core/black_friday.py`, shared with the model's calendar features): 364 days, and 371 in 2024 and next in 2029, 2035 and 2040, where a fixed 364 landed the run a week before Black Friday and the line was gone through the week of it (review of 2026-11-20). Any other month's events move 364 days, to the same weekday. Only the days that land from today to the month's end count, because the days before are in the month's actual already and a run into the next month is not this one's: the study counted the whole event while any of it was ahead, and on the morning of 2025-11-28 would have added ₴1.0M where two of 2024's four days had passed (₴0.44M). In the 900 days production reads (since June 2024, read on 2026-11-18) only Black Friday reached 4×; early 2024 reached 9.5×, but those runs are artefacts — Sundays reopened in February 2024 against the tiny norms of the weeks the shop was closed on them — and lie outside the read. The threshold was set on one November, so the line never moves the point or the range. `kind` is `black_friday` in November and `big_promotion` («велика акція») in any other month
-  - **Where it runs**: `PredictionService.get_forecast` (`/api/revenue/forecast`, never the trend, whose answer the Rust read API mirrors) reads 900 days of Gold through yesterday with `pg_forecast_read.fetch_frame` (a date with no row is a closed day, 0), computes on the ML thread pool the range, the line and the typical promotion from that one read and one set of weekday tables and norms (`forecast_range.outlook`), and keeps them per (Kyiv day, sales type, the forecast's `created_at`) for at most an hour (`OUTLOOK_TTL_S`). `planned_promotions` is read on every request, one small query, so a save shows on the next one and costs the range nothing; until 2026-11-20 the key held the promotions' latest `recorded_at` too, and every save, or a list read that failed, re-read Gold and simulated again on the one ML thread. Retail only. Any failure of the range — the read, a computation stuck behind a training past `OUTLOOK_TIMEOUT_S` — is logged and answered with nulls, not kept, and the forecast is answered all the same; the planned list is still shown then, each `extra` null. A failure of the list's read nulls `planned_promotions` alone
+  - **Where it runs**: `PredictionService.get_forecast` (`/api/revenue/forecast`, never the trend, which the Rust service answers) reads 900 days of Gold through yesterday with `pg_forecast_read.fetch_frame` (a date with no row is a closed day, 0), computes on the ML thread pool the range, the line and the typical promotion from that one read and one set of weekday tables and norms (`forecast_range.outlook`), and keeps them per (Kyiv day, sales type, the forecast's `created_at`) for at most an hour (`OUTLOOK_TTL_S`). `planned_promotions` is read on every request, one small query, so a save shows on the next one and costs the range nothing; until 2026-11-20 the key held the promotions' latest `recorded_at` too, and every save, or a list read that failed, re-read Gold and simulated again on the one ML thread. Retail only. Any failure of the range — the read, a computation stuck behind a training past `OUTLOOK_TIMEOUT_S` — is logged and answered with nulls, not kept, and the forecast is answered all the same; the planned list is still shown then, each `extra` null. A failure of the list's read nulls `planned_promotions` alone
   - **Planned promotions** (revision 0039): `planned_promotions` lists the calendar's promotions planned now whose days overlap today..the month's end. Each carries `extra`: for `kind = other`, `forecast_range.typical_promotion` — the runs above of 2 days and more that started in the 730 days before today, Black Friday's left out (a November run that peaked at ≥ 4×), each sized by its net effect over the run and 3 days either side in normal days of its month; their median × today's normal day, nothing from fewer than 5 runs; for `black_friday`, null — its line covers it; and null for all when the range could not be made, the stored forecast not covering the month (no history is read then) or a failure, the list itself shown all the same. It is inflated by construction: a run is found only because it raised revenue, so a promotion that moved nothing never enters it, and the page says so in its tooltip. The point and the range never move with it. On production's series to 2026-11-17 the 13 multi-day runs since March 2024 have a median of 4.40 normal days (≈ ₴0.46M at ₴105 148 a day); the 730 days before 2026-11-18 hold 10 of them, median 4.58. A promotion already under way counts whole, as the method has no days-ahead rule
   - **On the page** (`useMonthForecastOutlook`, one query with the date picker's `useMaxForecastDate`): the month only. The range is the morning's and the point counts today's sales as they come, so once a big day carries the point past an end the range is not shown beside it. The line's total is the server's, the morning's month (K + F + `extra`), not the point plus `extra`: on a day of the event the point counts its sales as they come while `extra` holds last year's same day, and the sum would count them twice. Once the point reaches that total the line is not shown either. The range's hint says it holds «без великої акції»: November–December 2025 it held 51%. `orders_synced` invalidates the badge's query (`['revenueForecast']`) as it does the trend's (`hooks/useWebSocket.ts`, 2026-11-20), so across midnight or a month's end the range, the line and the planned promotions move with the trend's live point instead of standing beside it from the day before
-- **The comparison under the chart is the whole period's** (owner's decision, 2026-11-12). The month and the week end today (`parse_period`) and are drawn to their last day (`dashboard_service.last_day_of_period`). Their comparison is the window before the whole period, day by day: `previous_period` sets November beside 2–31 October, and a week beside the week before, Monday beside Monday. The dashed line therefore runs under the forecast days too. The growth badge adds up the days through today on both sides, so 1–12 November is set beside 2–13 October. A range reaching into the future counts only its days behind it, where it used to set its days so far beside the whole window. The store's trend takes `period_end` and `through`, and `dashboard_service.fit_trend` lays the window under the days drawn, by date. Until then the month compared its days so far with as many days before them, and set each forecast day beside the day as many days back as there were forecast days, read from Silver: under 19–30 November the line drew 1–12 November. `year_ago`, the chart's default, already went day by day
+- **The comparison under the chart is the whole period's** (owner's decision, 2026-11-12). The month and the week end today (`parse_period`) and are drawn to their last day. Their comparison is the window before the whole period, day by day: `previous_period` sets November beside 2–31 October, and a week beside the week before, Monday beside Monday. The dashed line therefore runs under the forecast days too. The growth badge adds up the days through today on both sides, so 1–12 November is set beside 2–13 October. A range reaching into the future counts only its days behind it, where it used to set its days so far beside the whole window. `fit_trend` in `rust/crates/ks-api/src/trend.rs` lays the window under the days drawn, by date. Until then the month compared its days so far with as many days before them, and set each forecast day beside the day as many days back as there were forecast days, read from Silver: under 19–30 November the line drew 1–12 November. `year_ago`, the chart's default, already went day by day
 - Graceful degradation: chart works normally if model unavailable
 - Model saved to `data/revenue_model.joblib`, auto-rejected on load if feature count mismatches; the 31-feature model of the replaced procedure is rejected that way, and web's startup then trains the current one in the background (`web/main.py`)
 - **Known limitations**: a shift of the month's level (July 2026, ₴4.33M → ₴3.25M, was an acquisition drop) is not visible on the 1st in any data the shop records; promotions are not known in advance, and Black Friday has one past instance to learn from
@@ -1744,7 +1758,8 @@ it — `api_gate` gates only `internal`. Silver names it `Офлайн-мага�
 
 Every route that filters by `source_id` answers 7 with real numbers:
 `VALID_SOURCE_IDS` holds it, `/api/summary` and the trend read Gold's fine
-rows for it (`RevenueMixin._GOLD_SOURCE_IDS`), `/reports` lists it
+rows for it (`RevenueMixin._GOLD_SOURCE_IDS`, and `GOLD_SOURCES` in the Rust
+service), `/reports` lists it
 (`_REPORT_SOURCE_NAMES`) and the subcategory drill-down's source list carries
 it. Two routes take the parameter and are not that: `/api/sales/by-source`
 validates it and ignores it (a breakdown by source), and the SMS audience
@@ -2684,7 +2699,6 @@ What each figure is, and why it is not the obvious one:
 | `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
 | `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
 | `k2_journal_trim` | daily 04:10 | The bound of `meta.k2_journal`, through which every batch goes to the Rust worker: batches answered over a day ago go, and payloads no batch names; one the worker still owes, a late answer not yet collected and the newest 50 refusals of each landing stay (`core/k2_journal.py`). Two nights missed are a WARN, `k2_journal_untrimmed`, in the digest |
-| `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |

@@ -26,6 +26,13 @@ export default defineConfig(({ command }) => ({
   server: {
     port: 5173,
     proxy: {
+      // The revenue chart: the Rust service's alone, the backend has no copy
+      // (rust/README.md, "The chart on a laptop"). Ahead of '/api', because
+      // the first entry that matches takes the request.
+      '/api/revenue/trend': {
+        target: 'http://localhost:8090',
+        changeOrigin: true,
+      },
       '/api': {
         target: 'http://localhost:8080',
         changeOrigin: true,
