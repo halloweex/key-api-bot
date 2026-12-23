@@ -218,7 +218,7 @@ async def test_a_first_run_ships_what_pythons_did(stores, tmp_path):
     import resource
     _report(test="first_run", answer=result, statements=len(sent),
             bytes_sent=sum(len(body or b"") for _, body in sent), rust_s=round(seconds, 2),
-            max_rss=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+            rust_worker_max_rss_kb=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 
 
 @pytest.mark.asyncio

@@ -323,7 +323,7 @@ jobs:
   # tolerance zero, with what Python's ship did with the same data, recorded
   # before it was deleted (tests/helpers/k1_golden.py); the nightly judge
   # (core/ch_rust_shadow.py) reads what it shipped; and `ks-worker run` is
-  # started beside a copy an hour old and beside a fresh one.
+  # started beside an old copy and beside a fresh one.
   # rust/harness/k1-ch-sync.sh in CI's shape. The worker is the binary of
   # Dockerfile.rust's `worker` stage, the image the deploy pushes, and it ships
   # as its own two logins, made from deploy/rust/ks_rust_worker.sql and
