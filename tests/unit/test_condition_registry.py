@@ -95,12 +95,12 @@ def collect_static_check_names() -> set:
     from core import rust_k3_shadow
 
     names |= set(rust_k3_shadow.CONDITIONS)
-    # The night's judge of the Rust worker's ClickHouse copy, the same way:
-    # each copy's findings carry the names its `Side` holds
-    # (tests/unit/test_rust_shadow_check.py holds that).
+    # The night's judge of ClickHouse's copy: the WARNs it names from module
+    # constants. Its CRITICALs are literals, here and in core/ch_silver.py.
     from core import ch_rust_shadow
 
-    names |= set(ch_rust_shadow.CONDITIONS)
+    names |= {ch_rust_shadow.LIVE_STALE, ch_rust_shadow.LIVE_FAILING,
+              ch_rust_shadow.UNREACHABLE, ch_rust_shadow.PENDING}
     return names
 
 

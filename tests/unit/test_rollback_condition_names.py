@@ -91,7 +91,8 @@ class TestTheLiteralIsTheRollbackImages:
         """Rule 15 from S14-14 on: every name the images before step 14
         retire is out of REGISTRY, has no REMEDIATION line of its own and no
         human name, and no module in `core/`, `web/` or `bot/` hands it to a
-        `check_name=`. So is every name of К2's shadow (`K2_RETIRED`).
+        `check_name=`. So is every name of К2's shadow (`K2_RETIRED`) and of
+        К1's last step (`K1_RETIRED`).
         Mutation: put back any DuckDB check, or one of their REGISTRY
         entries."""
         from core.alerting import REGISTRY

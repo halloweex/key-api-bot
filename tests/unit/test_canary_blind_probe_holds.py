@@ -32,6 +32,7 @@ def _ok(mirror_landing_age: int = 3600) -> dict:
         "data_quality": {"integrity": {"age_seconds": 3600},
                          "reconciliation_pg": {"age_seconds": 3600},
                          "reconciliation_ch": {"age_seconds": 3600},
+                         "rust_shadow": {"age_seconds": 3600},
                          "mirror_landing": {"age_seconds": mirror_landing_age}},
         "mirrors": {"bronze.orders": {"age_seconds": 60, "failures_since_ok": 0,
                                       "failing": False}},

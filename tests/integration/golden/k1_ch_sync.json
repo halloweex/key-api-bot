@@ -1,0 +1,771 @@
+{
+ "runs": {
+  "appends_and_heals": {
+   "answer": {
+    "gold_rows": 13219,
+    "history": {
+     "appended": 383
+    },
+    "silver_rows": 40313
+   },
+   "statements": [
+    [
+     0,
+     null,
+     null
+    ],
+    [
+     1,
+     null,
+     null
+    ],
+    [
+     2,
+     null,
+     null
+    ],
+    [
+     3,
+     null,
+     null
+    ],
+    [
+     4,
+     40313,
+     "ec046c57ced90e31334fe2aefa106ccb59f91c70225fabe6eabc9d0234257679"
+    ],
+    [
+     5,
+     null,
+     null
+    ],
+    [
+     6,
+     null,
+     null
+    ],
+    [
+     7,
+     null,
+     null
+    ],
+    [
+     8,
+     null,
+     null
+    ],
+    [
+     9,
+     null,
+     null
+    ],
+    [
+     10,
+     null,
+     null
+    ],
+    [
+     11,
+     null,
+     null
+    ],
+    [
+     12,
+     null,
+     null
+    ],
+    [
+     13,
+     null,
+     null
+    ],
+    [
+     14,
+     null,
+     null
+    ],
+    [
+     15,
+     null,
+     null
+    ],
+    [
+     16,
+     null,
+     null
+    ],
+    [
+     17,
+     null,
+     null
+    ],
+    [
+     18,
+     null,
+     null
+    ],
+    [
+     19,
+     383,
+     "5fe1f4cc9b763024e33e02eec4063a5538db4ddfe350a27fb9d94a876a23c7c9"
+    ]
+   ],
+   "states": {
+    "clickhouse.gold_daily_revenue": [
+     0,
+     false,
+     13219,
+     true
+    ],
+    "clickhouse.order_versions": [
+     0,
+     false,
+     383,
+     true
+    ],
+    "clickhouse.order_versions.heal": [
+     0,
+     false,
+     83,
+     true
+    ],
+    "clickhouse.silver_orders": [
+     0,
+     false,
+     40313,
+     true
+    ]
+   },
+   "tables": {
+    "gold.daily_revenue": [
+     13219,
+     "4dd89d04d818459ea42433c6a69e29a7d2bf28af79ef5bca0172f8c32d4b6254"
+    ],
+    "history.order_versions": [
+     44759,
+     "0141bac4ad0110ed5fe51ed4887e715158f5ffc1b91a72ba0bc81a35ca3726b1"
+    ],
+    "silver.orders": [
+     40313,
+     "2df069ded79805844501be8716492a243fb9c415cc1960a803e3522d059d0c4f"
+    ]
+   }
+  },
+  "empty_silver": {
+   "answer": {
+    "gold_rows": 0,
+    "history": {
+     "appended": 44415
+    },
+    "silver_rows": 0
+   },
+   "statements": [
+    [
+     0,
+     null,
+     null
+    ],
+    [
+     1,
+     null,
+     null
+    ],
+    [
+     2,
+     null,
+     null
+    ],
+    [
+     3,
+     null,
+     null
+    ],
+    [
+     5,
+     null,
+     null
+    ],
+    [
+     6,
+     null,
+     null
+    ],
+    [
+     7,
+     null,
+     null
+    ],
+    [
+     8,
+     null,
+     null
+    ],
+    [
+     9,
+     null,
+     null
+    ],
+    [
+     10,
+     null,
+     null
+    ],
+    [
+     11,
+     null,
+     null
+    ],
+    [
+     12,
+     null,
+     null
+    ],
+    [
+     13,
+     null,
+     null
+    ],
+    [
+     14,
+     null,
+     null
+    ],
+    [
+     15,
+     null,
+     null
+    ],
+    [
+     16,
+     null,
+     null
+    ],
+    [
+     17,
+     null,
+     null
+    ],
+    [
+     18,
+     null,
+     null
+    ],
+    [
+     19,
+     44415,
+     "ec718514c1555e1ab99cd016d8bf868612ed93f01e42e80a8d364f514a09d814"
+    ]
+   ],
+   "states": {
+    "clickhouse.gold_daily_revenue": [
+     0,
+     false,
+     0,
+     true
+    ],
+    "clickhouse.order_versions": [
+     0,
+     false,
+     44415,
+     true
+    ],
+    "clickhouse.silver_orders": [
+     0,
+     false,
+     0,
+     true
+    ]
+   },
+   "tables": {
+    "gold.daily_revenue": [
+     0,
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "history.order_versions": [
+     44415,
+     "ba4146bdc7f819b1f85615dcbb69ce5fe67d4bf82348a6fbdb5e3a9ea2f38629"
+    ],
+    "silver.orders": [
+     0,
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ]
+   }
+  },
+  "first_run": {
+   "answer": {
+    "gold_rows": 13219,
+    "history": {
+     "appended": 44415
+    },
+    "silver_rows": 40313
+   },
+   "statements": [
+    [
+     0,
+     null,
+     null
+    ],
+    [
+     1,
+     null,
+     null
+    ],
+    [
+     2,
+     null,
+     null
+    ],
+    [
+     3,
+     null,
+     null
+    ],
+    [
+     4,
+     40313,
+     "d14ac6c6bbaf87f69ccb7006f69dbcc0a626fa9a94f292ab409c6e0af3f14c15"
+    ],
+    [
+     5,
+     null,
+     null
+    ],
+    [
+     6,
+     null,
+     null
+    ],
+    [
+     7,
+     null,
+     null
+    ],
+    [
+     8,
+     null,
+     null
+    ],
+    [
+     9,
+     null,
+     null
+    ],
+    [
+     10,
+     null,
+     null
+    ],
+    [
+     11,
+     null,
+     null
+    ],
+    [
+     12,
+     null,
+     null
+    ],
+    [
+     13,
+     null,
+     null
+    ],
+    [
+     14,
+     null,
+     null
+    ],
+    [
+     15,
+     null,
+     null
+    ],
+    [
+     16,
+     null,
+     null
+    ],
+    [
+     17,
+     null,
+     null
+    ],
+    [
+     18,
+     null,
+     null
+    ],
+    [
+     19,
+     44415,
+     "ec718514c1555e1ab99cd016d8bf868612ed93f01e42e80a8d364f514a09d814"
+    ]
+   ],
+   "states": {
+    "clickhouse.gold_daily_revenue": [
+     0,
+     false,
+     13219,
+     true
+    ],
+    "clickhouse.order_versions": [
+     0,
+     false,
+     44415,
+     true
+    ],
+    "clickhouse.silver_orders": [
+     0,
+     false,
+     40313,
+     true
+    ]
+   },
+   "tables": {
+    "gold.daily_revenue": [
+     13219,
+     "21aa165f44aeb589d83f82f88956b0c458514df9521a9f8ffeb8b19c3c4b3255"
+    ],
+    "history.order_versions": [
+     44415,
+     "ba4146bdc7f819b1f85615dcbb69ce5fe67d4bf82348a6fbdb5e3a9ea2f38629"
+    ],
+    "silver.orders": [
+     40313,
+     "dbb64d30cecb7e6df8793b79628a722387de5f87af1f20152b45242ffb0eec89"
+    ]
+   }
+  },
+  "gold_refused": {
+   "answer": {
+    "error": "Code: 497",
+    "history": {
+     "appended": 44415
+    }
+   },
+   "statements": [
+    [
+     0,
+     null,
+     null
+    ],
+    [
+     1,
+     null,
+     null
+    ],
+    [
+     2,
+     null,
+     null
+    ],
+    [
+     3,
+     null,
+     null
+    ],
+    [
+     4,
+     40313,
+     "d14ac6c6bbaf87f69ccb7006f69dbcc0a626fa9a94f292ab409c6e0af3f14c15"
+    ],
+    [
+     5,
+     null,
+     null
+    ],
+    [
+     6,
+     null,
+     null
+    ],
+    [
+     7,
+     null,
+     null
+    ],
+    [
+     8,
+     null,
+     null
+    ],
+    [
+     15,
+     null,
+     null
+    ],
+    [
+     16,
+     null,
+     null
+    ],
+    [
+     17,
+     null,
+     null
+    ],
+    [
+     18,
+     null,
+     null
+    ],
+    [
+     19,
+     44415,
+     "ec718514c1555e1ab99cd016d8bf868612ed93f01e42e80a8d364f514a09d814"
+    ]
+   ],
+   "states": {
+    "clickhouse.gold_daily_revenue": [
+     1,
+     true,
+     null,
+     false
+    ],
+    "clickhouse.order_versions": [
+     0,
+     false,
+     44415,
+     true
+    ],
+    "clickhouse.silver_orders": [
+     0,
+     false,
+     40313,
+     true
+    ]
+   }
+  },
+  "in_chunks": {
+   "answer": {
+    "gold_rows": 13219,
+    "history": {
+     "appended": 44415
+    },
+    "silver_rows": 40313
+   },
+   "statements": [
+    [
+     0,
+     null,
+     null
+    ],
+    [
+     1,
+     null,
+     null
+    ],
+    [
+     2,
+     null,
+     null
+    ],
+    [
+     3,
+     null,
+     null
+    ],
+    [
+     4,
+     40313,
+     "d14ac6c6bbaf87f69ccb7006f69dbcc0a626fa9a94f292ab409c6e0af3f14c15"
+    ],
+    [
+     5,
+     null,
+     null
+    ],
+    [
+     6,
+     null,
+     null
+    ],
+    [
+     7,
+     null,
+     null
+    ],
+    [
+     8,
+     null,
+     null
+    ],
+    [
+     9,
+     null,
+     null
+    ],
+    [
+     10,
+     null,
+     null
+    ],
+    [
+     11,
+     null,
+     null
+    ],
+    [
+     12,
+     null,
+     null
+    ],
+    [
+     13,
+     null,
+     null
+    ],
+    [
+     14,
+     null,
+     null
+    ],
+    [
+     15,
+     null,
+     null
+    ],
+    [
+     16,
+     null,
+     null
+    ],
+    [
+     17,
+     null,
+     null
+    ],
+    [
+     18,
+     null,
+     null
+    ],
+    [
+     19,
+     7000,
+     "269692fe147cea7fe0b9a70f861b2de54dbc5b4439c8e5778f6dac6fdc6d19fb"
+    ],
+    [
+     19,
+     7000,
+     "f20af53df39173867761a893e01a0113b0e1bcbf5a0354951a2298d1365da973"
+    ],
+    [
+     19,
+     7000,
+     "db146ce53533c8bfe6a8e6b94ed8512ac10d775670e11784138422fb36cfcb17"
+    ],
+    [
+     19,
+     7000,
+     "d56c4b8fcc3d688419f29f7d0d19637225401ea8a20c84fcaee98f26a4768983"
+    ],
+    [
+     19,
+     7000,
+     "91891414502197e925f6c3207c87fab82fade7ad115e4723d7804b510726642d"
+    ],
+    [
+     19,
+     7000,
+     "c20955f0bc7b8c1092a5239964395141a2cc42f67481c533195fed71e478e2be"
+    ],
+    [
+     19,
+     2415,
+     "817af8ae0e4b84239af1248943360f284957b71ef981c2da3b2680fd3d150997"
+    ]
+   ],
+   "states": {
+    "clickhouse.gold_daily_revenue": [
+     0,
+     false,
+     13219,
+     true
+    ],
+    "clickhouse.order_versions": [
+     0,
+     false,
+     44415,
+     true
+    ],
+    "clickhouse.silver_orders": [
+     0,
+     false,
+     40313,
+     true
+    ]
+   },
+   "tables": {
+    "gold.daily_revenue": [
+     13219,
+     "21aa165f44aeb589d83f82f88956b0c458514df9521a9f8ffeb8b19c3c4b3255"
+    ],
+    "history.order_versions": [
+     44415,
+     "ba4146bdc7f819b1f85615dcbb69ce5fe67d4bf82348a6fbdb5e3a9ea2f38629"
+    ],
+    "silver.orders": [
+     40313,
+     "dbb64d30cecb7e6df8793b79628a722387de5f87af1f20152b45242ffb0eec89"
+    ]
+   }
+  },
+  "unreachable": {
+   "answer": {
+    "error": "unreachable",
+    "history": {
+     "error": "unreachable"
+    }
+   },
+   "statements": [
+    [
+     0,
+     null,
+     null
+    ],
+    [
+     15,
+     null,
+     null
+    ]
+   ],
+   "states": {
+    "clickhouse.order_versions": [
+     1,
+     true,
+     null,
+     false
+    ],
+    "clickhouse.silver_orders": [
+     1,
+     true,
+     null,
+     false
+    ]
+   }
+  }
+ },
+ "texts": [
+  "CREATE DATABASE IF NOT EXISTS silver",
+  "\nCREATE TABLE IF NOT EXISTS silver.orders (\n    id                     Int32,\n    source_id              Int32,\n    status_id              Int32,\n    grand_total            Decimal(12, 2),\n    ordered_at             Nullable(DateTime('UTC')),\n    buyer_id               Nullable(Int32),\n    manager_id             Nullable(Int32),\n    order_date             Date,\n    is_return              Bool,\n    sales_type             LowCardinality(String),\n    is_active_source       Bool,\n    source_name            String,\n    is_new_customer        Bool,\n    buyer_first_order_date Nullable(Date),\n    promocode              Nullable(String)\n)\nENGINE = MergeTree\nORDER BY (order_date, sales_type, id)\n",
+  "\nCREATE TABLE IF NOT EXISTS silver.orders_staging (\n    id                     Int32,\n    source_id              Int32,\n    status_id              Int32,\n    grand_total            Decimal(12, 2),\n    ordered_at             Nullable(DateTime('UTC')),\n    buyer_id               Nullable(Int32),\n    manager_id             Nullable(Int32),\n    order_date             Date,\n    is_return              Bool,\n    sales_type             LowCardinality(String),\n    is_active_source       Bool,\n    source_name            String,\n    is_new_customer        Bool,\n    buyer_first_order_date Nullable(Date),\n    promocode              Nullable(String)\n)\nENGINE = MergeTree\nORDER BY (order_date, sales_type, id)\n",
+  "TRUNCATE TABLE silver.orders_staging",
+  "INSERT INTO silver.orders_staging (id, source_id, status_id, grand_total, ordered_at, buyer_id, manager_id, order_date, is_return, sales_type, is_active_source, source_name, is_new_customer, buyer_first_order_date, promocode) FORMAT TabSeparated",
+  "SELECT count() FROM silver.orders_staging",
+  "EXCHANGE TABLES silver.orders AND silver.orders_staging",
+  "CREATE DATABASE IF NOT EXISTS gold",
+  "\nCREATE TABLE IF NOT EXISTS gold.daily_revenue (\n    date                Date,\n    sales_type          LowCardinality(String),\n    source_id           Nullable(Int32),\n    revenue             Decimal(14, 2),\n    orders_count        Int32,\n    unique_customers    Int32,\n    new_customers       Int32,\n    returning_customers Int32,\n    returns_count       Int32,\n    returns_revenue     Decimal(14, 2),\n    avg_order_value     Decimal(12, 2)\n)\nENGINE = MergeTree\nORDER BY (date, sales_type)\n",
+  "\nCREATE TABLE IF NOT EXISTS gold.daily_revenue_staging (\n    date                Date,\n    sales_type          LowCardinality(String),\n    source_id           Nullable(Int32),\n    revenue             Decimal(14, 2),\n    orders_count        Int32,\n    unique_customers    Int32,\n    new_customers       Int32,\n    returning_customers Int32,\n    returns_count       Int32,\n    returns_revenue     Decimal(14, 2),\n    avg_order_value     Decimal(12, 2)\n)\nENGINE = MergeTree\nORDER BY (date, sales_type)\n",
+  "TRUNCATE TABLE gold.daily_revenue_staging",
+  "\nINSERT INTO gold.daily_revenue_staging\n    (date, sales_type, source_id, revenue, orders_count, unique_customers, new_customers, returning_customers, returns_count, returns_revenue, avg_order_value)\nSELECT order_date AS date, sales_type, source_id,\n    COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0) AS revenue,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) AS orders_count,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND buyer_id IS NOT NULL THEN buyer_id END) AS unique_customers,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND is_new_customer THEN buyer_id END) AS new_customers,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND NOT is_new_customer AND buyer_id IS NOT NULL THEN buyer_id END) AS returning_customers,\n    COUNT(DISTINCT CASE WHEN is_return AND is_active_source THEN id END) AS returns_count,\n    COALESCE(SUM(CASE WHEN is_return AND is_active_source THEN grand_total END), 0) AS returns_revenue,\n    CASE\n        WHEN COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) > 0\n        THEN COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0)\n             / COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END)\n        ELSE 0\n    END AS avg_order_value\nFROM silver.orders\nGROUP BY order_date, sales_type, source_id\n",
+  "\nINSERT INTO gold.daily_revenue_staging\n    (date, sales_type, source_id, revenue, orders_count, unique_customers, new_customers, returning_customers, returns_count, returns_revenue, avg_order_value)\nSELECT order_date AS date, sales_type, NULL,\n    COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0) AS revenue,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) AS orders_count,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND buyer_id IS NOT NULL THEN buyer_id END) AS unique_customers,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND is_new_customer THEN buyer_id END) AS new_customers,\n    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND NOT is_new_customer AND buyer_id IS NOT NULL THEN buyer_id END) AS returning_customers,\n    COUNT(DISTINCT CASE WHEN is_return AND is_active_source THEN id END) AS returns_count,\n    COALESCE(SUM(CASE WHEN is_return AND is_active_source THEN grand_total END), 0) AS returns_revenue,\n    CASE\n        WHEN COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) > 0\n        THEN COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0)\n             / COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END)\n        ELSE 0\n    END AS avg_order_value\nFROM silver.orders\nGROUP BY order_date, sales_type\n",
+  "SELECT count() FROM gold.daily_revenue_staging",
+  "EXCHANGE TABLES gold.daily_revenue AND gold.daily_revenue_staging",
+  "CREATE DATABASE IF NOT EXISTS history",
+  "\nCREATE TABLE IF NOT EXISTS history.order_versions (\n    id              Int64,\n    order_id        Int32,\n    captured_at     DateTime64(6, 'UTC'),\n    kind            LowCardinality(String),\n    source_id       Nullable(Int32),\n    status_id       Nullable(Int32),\n    status_group_id Nullable(Int32),\n    grand_total     Nullable(Decimal(12, 2)),\n    ordered_at      Nullable(DateTime64(6, 'UTC')),\n    buyer_id        Nullable(Int32),\n    manager_id      Nullable(Int32),\n    manager_comment Nullable(String),\n    promocode       Nullable(String),\n    updated_at      Nullable(DateTime64(6, 'UTC'))\n)\nENGINE = MergeTree\nORDER BY (order_id, captured_at, id)\n",
+  "SELECT coalesce(max(id), 0) FROM history.order_versions",
+  "SELECT id FROM history.order_versions FORMAT TabSeparated",
+  "INSERT INTO history.order_versions (id, order_id, captured_at, kind, source_id, status_id, status_group_id, grand_total, ordered_at, buyer_id, manager_id, manager_comment, promocode, updated_at) FORMAT TabSeparated"
+ ]
+}

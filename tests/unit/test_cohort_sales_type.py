@@ -82,14 +82,14 @@ EXPECTED = {
 
 
 async def _seed_clickhouse() -> None:
-    """`silver.orders` by the shipper's own DDL, so the types are production's."""
+    """`silver.orders` by the worker's own DDL, so the types are production's."""
     from core.ch_common import execute
-    from core.ch_silver import _SILVER_DDL
+    from tests.helpers.ch_copy import silver_ddl
 
     month = _first_of_the_month_before_last()
     await execute("CREATE DATABASE IF NOT EXISTS silver")
     await execute("DROP TABLE IF EXISTS silver.orders")
-    await execute(_SILVER_DDL.format(name="silver.orders"))
+    await execute(silver_ddl())
     values = ", ".join(
         f"({oid}, {buyer}, toDate('{month + timedelta(days=day - 1)}'), false,"
         f" '{stype}', 1000, {source}, true,"
