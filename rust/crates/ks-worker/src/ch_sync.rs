@@ -20,7 +20,9 @@
 //!    lost below the copy's own high-water mark heals within the hour.
 //! 4. Each step stamps its row in `meta.mirror_state`; a failure counts
 //!    against the row of the step that failed, Silver's until Silver is
-//!    stamped, Gold's after.
+//!    stamped, Gold's after. Silver's is also stamped as tried before
+//!    anything is read, so a ship that takes the worker down leaves a trace
+//!    ([`first_run_in`]).
 //!
 //! Nothing here takes web's `PG_LAYER_LOCK`, an asyncio lock no other process
 //! can share: the snapshot keeps the Silver that is shipped whole whatever a
@@ -36,7 +38,8 @@ use ks_core::ch::{ChError, ClickHouse};
 use ks_core::money::Money;
 use ks_core::pg::{PgError, within};
 use ks_core::tsv::{self, Cell, Column, Kind, TsvError};
-use ks_core::{config, warehouse, watermark};
+use ks_core::watermark::{self, Since};
+use ks_core::{config, warehouse};
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 use sqlx::postgres::PgRow;
@@ -193,14 +196,25 @@ impl Names {
     }
 }
 
+/// How soon after a try, whatever came of it, a start may make the next one.
+/// Docker starts a dead worker again within the second, so a ship that takes
+/// it down (a crash, the memory limit) would go round with it, and stop the
+/// load from KeyCRM and the derivation, which are the same worker's.
+pub const RETRY_AFTER: Duration = Duration::from_secs(600);
+
 /// How long after its start the worker first runs the job: one `period` after
-/// the last good ship, `since` seconds ago, and at once when that has passed or
-/// nobody can say when it was. Counted from the start, as it was until
-/// 2026-12-23, deploys closer together than a period, each replacing the
-/// worker, would keep the copy from ever being made. A stamp ahead of the clock
-/// waits one period, never longer.
-pub fn first_run_in(since: Option<f64>, period: Duration) -> Duration {
-    let whole = period.as_secs_f64();
+/// the last good ship, and at once when that has passed or nobody can say when
+/// it was, but never within [`RETRY_AFTER`] of the last try. Counted from the
+/// start, as it was until 2026-12-23, deploys closer together than a period,
+/// each replacing the worker, would keep the copy from ever being made.
+pub fn first_run_in(since: Since, period: Duration) -> Duration {
+    left(since.ok, period).max(left(since.tried, RETRY_AFTER))
+}
+
+/// What is left of `whole` when it began `since` seconds ago, nothing when
+/// nobody can say. A stamp ahead of the clock waits the whole, never longer.
+fn left(since: Option<f64>, whole: Duration) -> Duration {
+    let whole = whole.as_secs_f64();
     match since {
         Some(since) if since.is_finite() => {
             Duration::from_secs_f64((whole - since).clamp(0.0, whole))
@@ -389,6 +403,7 @@ impl ChSync<'_> {
     }
 
     async fn ship_and_derive(&self, stage: &mut Stage) -> Result<(usize, i64), SyncError> {
+        watermark::mark_begun(self.pg, self.timeout, &self.names.silver_state).await;
         let rows = self.fetch_silver().await?;
         self.ship_silver(&rows).await?;
         watermark::mark_ok(
@@ -596,35 +611,62 @@ mod tests {
 
     const HOUR: Duration = Duration::from_secs(3600);
 
+    fn since(ok: Option<f64>, tried: Option<f64>) -> Since {
+        Since { ok, tried }
+    }
+
     #[test]
     fn the_first_run_is_due_a_period_after_the_last_good_ship() {
-        for (since, due) in [(0.0, 3600), (1200.0, 2400), (3599.0, 1)] {
-            assert_eq!(
-                first_run_in(Some(since), HOUR),
-                Duration::from_secs(due),
-                "{since} s ago"
-            );
+        for (ok, due) in [(0.0, 3600), (1200.0, 2400), (3599.0, 1)] {
+            // A good ship is a try as well, and so is a failed one after it.
+            for tried in [ok, ok / 2.0] {
+                assert_eq!(
+                    first_run_in(since(Some(ok), Some(tried)), HOUR),
+                    Duration::from_secs(due),
+                    "{ok} s ago, tried {tried} s ago"
+                );
+            }
         }
     }
 
     #[test]
     fn a_ship_overdue_or_unknown_runs_at_once() {
-        for since in [
-            Some(3600.0),
-            Some(86_400.0),
+        let unknown = [
             None,
             Some(f64::NAN),
             Some(f64::INFINITY),
             Some(f64::NEG_INFINITY),
-        ] {
-            assert_eq!(first_run_in(since, HOUR), Duration::ZERO, "{since:?}");
+        ];
+        for ok in unknown.into_iter().chain([Some(3600.0), Some(86_400.0)]) {
+            for tried in unknown.into_iter().chain([Some(600.0), Some(86_400.0)]) {
+                assert_eq!(
+                    first_run_in(since(ok, tried), HOUR),
+                    Duration::ZERO,
+                    "good {ok:?}, tried {tried:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn a_stamp_ahead_of_the_clock_waits_a_period_and_no_longer() {
-        assert_eq!(first_run_in(Some(-30.0), HOUR), HOUR);
-        assert_eq!(first_run_in(Some(-1e12), HOUR), HOUR);
+    fn a_start_makes_no_ship_right_after_the_last_try() {
+        for ok in [Some(7200.0), None] {
+            for (tried, due) in [(0.0, 600), (5.0, 595), (599.0, 1)] {
+                assert_eq!(
+                    first_run_in(since(ok, Some(tried)), HOUR),
+                    Duration::from_secs(due),
+                    "good {ok:?}, tried {tried} s ago"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stamp_ahead_of_the_clock_waits_its_whole_time_and_no_longer() {
+        for ahead in [-30.0, -1e12] {
+            assert_eq!(first_run_in(since(Some(ahead), None), HOUR), HOUR);
+            assert_eq!(first_run_in(since(None, Some(ahead)), HOUR), RETRY_AFTER);
+        }
     }
 
     #[test]

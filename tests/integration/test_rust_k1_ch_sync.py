@@ -524,9 +524,9 @@ async def test_a_night_waits_for_a_silver_not_shipped_yet(stores, tmp_path):
 # ─── The loop: when the first ship comes ─────────────────────────────────────
 
 @contextmanager
-def _loop(tmp_path, **env: str) -> Iterator[Callable[[], str]]:
+def _loop(tmp_path, killed: bool = False, **env: str) -> Iterator[Callable[[], str]]:
     """`ks-worker run` for the length of the block, as compose runs it; yields
-    what it has said so far."""
+    what it has said so far. `killed` ends it as the kernel would, unasked."""
     log = tmp_path / f"run-{uuid.uuid4().hex[:8]}.log"
 
     def said() -> str:
@@ -541,7 +541,7 @@ def _loop(tmp_path, **env: str) -> Iterator[Callable[[], str]]:
         yield said
         assert worker.poll() is None, said()[-3000:]
     finally:
-        worker.terminate()
+        worker.kill() if killed else worker.terminate()
         worker.wait(timeout=60)
 
 
@@ -571,7 +571,7 @@ async def test_a_restarted_worker_ships_an_old_copy_at_once_and_a_fresh_one_in_i
     _rust(tmp_path)
     async with stores.acquire() as conn:
         await conn.execute("UPDATE meta.mirror_state SET last_ok_at = now() - interval '2 hours', "
-                           "last_attempted_at = now() - interval '5 minutes', "
+                           "last_attempted_at = now() - interval '20 minutes', "
                            "failures_since_ok = 1, last_error = 'away' "
                            "WHERE table_name = $1", SILVER_STATE)
 
@@ -583,7 +583,8 @@ async def test_a_restarted_worker_ships_an_old_copy_at_once_and_a_fresh_one_in_i
         ship = await _attempted(stores)
         await asyncio.sleep(5)
         assert await _attempted(stores) == ship, "a second ship within seconds of the first"
-        assert "ch_sync first in 0 s (last good ship 72" in said(), said()
+        assert re.search(r"ch_sync first in 0 s \(last good ship 72\d\d s ago, last try 12\d\d s ago\)",
+                         said()), said()
         assert said().count("ClickHouse sync: ") == 1, said()
         # Names the server's list still carries: said once each, and harmless.
         for gone in ("ch_sync", "k2"):
@@ -597,7 +598,7 @@ async def test_a_restarted_worker_ships_an_old_copy_at_once_and_a_fresh_one_in_i
 
         await _until(asked, 30)
         await asyncio.sleep(5)
-        found = re.search(r"ch_sync first in (\d+) s \(last good ship (\d+) s ago\)", said())
+        found = re.search(r"ch_sync first in (\d+) s \(last good ship (\d+) s ago, ", said())
         assert found, said()
         due, since = map(int, found.groups())
         assert 3480 < due <= 3600 and abs(due + since - 3600) <= 1, said()
@@ -616,6 +617,53 @@ async def test_a_ship_that_fails_at_the_start_waits_its_hour(stores, tmp_path):
     with _loop(tmp_path, KS_CH_URL="http://127.0.0.1:9") as said:
         await _until(failed, 30)
         await asyncio.sleep(5)
-        assert "ch_sync first in 0 s (no good ship recorded)" in said(), said()
+        assert "ch_sync first in 0 s (no good ship recorded, no try recorded)" in said(), said()
         assert said().count("ClickHouse sync: ") == 1, said()
     assert (await _states(stores))[SILVER_STATE] == (1, True, None, False)
+
+
+@pytest.mark.asyncio
+async def test_a_ship_that_took_the_worker_down_does_not_go_round_with_it(stores, tmp_path):
+    """Docker starts a dead worker again at once, and what KeyCRM sends is the
+    same worker's to write: a ship that kills it (a crash, the memory limit)
+    must not be the first thing it does every time. Mutation: stamp a try only
+    when it ends, or let the start read the last good ship alone."""
+    _rust(tmp_path)
+    async with stores.acquire() as conn:
+        await conn.execute("UPDATE meta.mirror_state SET last_ok_at = now() - interval '2 hours', "
+                           "last_attempted_at = now() - interval '1 hour', "
+                           "failures_since_ok = 1, last_error = 'away' "
+                           "WHERE table_name = $1", SILVER_STATE)
+    in_flight = asyncio.Event()
+
+    async def silent(reader, writer) -> None:
+        in_flight.set()
+        await reader.read()     # a ClickHouse that is asked and never answers
+        writer.close()
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        with _loop(tmp_path, killed=True, KS_CH_URL=f"http://127.0.0.1:{port}") as said:
+            await asyncio.wait_for(in_flight.wait(), 60)
+            assert "ch_sync first in 0 s" in said(), said()
+    async with stores.acquire() as conn:
+        good, *failed = await conn.fetchrow(
+            "SELECT extract(epoch FROM now() - last_ok_at)::int, failures_since_ok, last_error "
+            "FROM meta.mirror_state WHERE table_name = $1", SILVER_STATE)
+    assert good >= 7200 and failed == [1, "away"], "a try that only began changed what stood"
+
+    begun = await _attempted(stores)
+    with _loop(tmp_path) as said:
+        async def asked() -> bool:
+            return "ch_sync first in" in said()
+
+        await _until(asked, 30)
+        await asyncio.sleep(5)
+        found = re.search(r"ch_sync first in (\d+) s \(last good ship 72\d\d s ago, "
+                          r"last try (\d+) s ago\)", said())
+        assert found, said()
+        due, tried = map(int, found.groups())
+        assert tried < 60 and abs(due + tried - 600) <= 1, said()
+        assert "ClickHouse sync: " not in said() and await _attempted(stores) == begun
+    _report(test="after_a_kill", next_ship_in_s=due)

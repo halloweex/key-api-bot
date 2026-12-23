@@ -2794,7 +2794,11 @@ to a Rust worker on its own, and no job runs in two processes at once.
   `meta.mirror_state`), and at once when that has passed or cannot be read:
   counted from the start, as it was, every deploy that replaced the worker
   put the copy off by an hour. A ship that failed waits the hour like any
-  other. By hand: `docker exec ks-rust-worker /usr/local/bin/ks-worker ch-sync`.
+  other. No start ships within ten minutes of the last try, which is stamped
+  (`last_attempted_at`) as it begins: Docker starts a dead worker again at
+  once, and a ship that killed it would otherwise come first every time, while
+  the load from KeyCRM and the derivation, the same worker's, stood.
+  By hand: `docker exec ks-rust-worker /usr/local/bin/ks-worker ch-sync`.
   - The row `executor:ch_sync` stays, because the worker ships only while it
     says `rust`; `… show` lists it, and `… set ch_sync python` is refused,
     since nobody would ship then. The way back is a web image from before that

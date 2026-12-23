@@ -76,8 +76,9 @@
 //! `run` is the long-running worker. It ships the copy every hour, the first
 //! time an hour after the last good ship (`meta.mirror_state`'s
 //! `clickhouse.silver_orders`) or at once when that has passed, so a restart
-//! never postpones it; a ship that failed waits the hour like any other, and
-//! each asks the switch afresh. When `KS_WORKER_SHADOW` lists `derive`, the
+//! never postpones it, but never within ten minutes of the last try, so a ship
+//! that takes the worker down does not go round with it; a ship that failed
+//! waits the hour like any other, and each asks the switch afresh. When `KS_WORKER_SHADOW` lists `derive`, the
 //! derivation's shadow is asked every minute, as `pg_warehouse_derive` is; the
 //! live derivation is asked every minute too, its switch first; and beside
 //! them, whatever it lists, the К2 batches Python hands over are written as
@@ -96,7 +97,8 @@ use ks_core::lease::{
     ChainSwitch, Executor, ExecutorSwitch, JobLease, Lease, PgAdvisoryLease, lease_key, lease_name,
 };
 use ks_core::pg::PgSettings;
-use ks_core::{ch, config, watermark};
+use ks_core::watermark::{self, Since};
+use ks_core::{ch, config};
 use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names};
 use ks_worker::derive;
 use ks_worker::gender::{self, Classifier};
@@ -236,15 +238,26 @@ async fn run_once(
 }
 
 /// How long after its start the worker first ships the copy
-/// (`ch_sync::first_run_in`): the last good ship asked of its state row once.
-/// A row that cannot be read is a ship nobody can call fresh, so at once.
+/// (`ch_sync::first_run_in`): the last good ship and the last try, asked of
+/// their state row once. A row that cannot be read is a ship nobody can call
+/// fresh, so at once.
 async fn first_ship(pool: &PgPool, timeout: Duration) -> Duration {
     let row = Names::new(&ch_sync::history_db()).silver_state;
-    let (since, last) = match watermark::since_ok(pool, timeout, &row).await {
-        Ok(Some(since)) => (Some(since), format!("last good ship {since:.0} s ago")),
-        Ok(None) => (None, "no good ship recorded".to_owned()),
+    let ago = |what: &str, since: Option<f64>| match since {
+        Some(since) => format!("last {what} {since:.0} s ago"),
+        None => format!("no {what} recorded"),
+    };
+    let (since, last) = match watermark::since(pool, timeout, &row).await {
+        Ok(since) => (
+            since,
+            format!(
+                "{}, {}",
+                ago("good ship", since.ok),
+                ago("try", since.tried)
+            ),
+        ),
         Err(error) => (
-            None,
+            Since::default(),
             format!("its last good ship could not be read: {error}"),
         ),
     };
