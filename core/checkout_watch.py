@@ -12,9 +12,11 @@ minutes, each with its own switch:
    days the most product views between two adds was 305, so `CART_VIEWS` was
    350 with at least `CART_MINUTES` (45) since the last add. On 2026-12-21 the
    agency's GTM left the shop's pages, and on 2026-12-23 its custom pixel was
-   disconnected too: only the Google & YouTube app sends `view_item` now, about
-   a third of the old count. That gap is now about 102 views and `CART_VIEWS`
-   is 115 (230 between the two dates). A zero over one
+   disconnected too: only the Google & YouTube app sends `view_item` now. The
+   same days replayed with one copy of each view (2026-10-10..12-22, 349 gaps
+   of 45 minutes or more) give a longest gap of 121 views, 130 if the app
+   catches more of them, so `CART_VIEWS` is 140 (230 between the two dates).
+   A zero over one
    30-minute window is no evidence: in the daytime it happened in 2-8 % of
    windows, because the adds come from 3-4 people a half hour, in bursts.
    Daytime detection takes 80-125 minutes, faster when traffic is heavier.
@@ -155,7 +157,7 @@ async def _send(text: str) -> int:
 
 # ─── Switches and thresholds ────────────────────────────────────────────────
 
-CART_VIEWS = 115
+CART_VIEWS = 140
 CART_MINUTES = 45
 PROBE_FAILURES = 2
 SCRIPT_FAILURES = 2
