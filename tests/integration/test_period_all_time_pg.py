@@ -1,7 +1,9 @@
 """`all_time` and `granularity=monthly` through the routes, over Postgres.
 
 The routes are called as a signed-in visitor, over Bronze seeded and Silver
-and Gold derived the way production derives them (`tests/helpers/app_client.py`).
+and Gold derived the way production derives them (`tests/helpers/app_client.py`),
+and the chart is asked of the Rust service, which answers it, where one runs
+(`tests/helpers/rust_service.py`).
 They replace tests that answered the store's SQL by matching its text and
 read back the arguments a mock was called with: an alias renamed in the SQL
 changed what that fake answered, and nothing here depends on how the
@@ -18,6 +20,7 @@ import pytest
 import pytest_asyncio
 
 from tests.helpers.app_client import signed_in
+from tests.helpers.rust_service import needs_rust, service
 from tests.integration.pg_tab_seed import DSN, derive, needs_postgres, seed, tab_in_postgres
 
 pytestmark = needs_postgres
@@ -53,17 +56,16 @@ def _aov(body: dict) -> dict:
             "granularity": trend.get("granularity")}
 
 
-class TestTheTrend:
+@needs_rust
+class TestTheChart:
     @pytest.mark.asyncio
     async def test_all_time_by_month_runs_from_the_first_order(self, shop):
         """The whole history by month: a point a month from December 2023,
         the first order's month, each month its days' sums, and no
-        comparison, whatever was asked. Mutation: drop `granularity` on its
-        way from the route to the store, or start the period elsewhere."""
-        async with signed_in("viewer") as visitor:
-            r = await visitor.get("/api/revenue/trend", params={
-                "period": "all_time", "granularity": "monthly",
-                "compare_type": "year_ago"})
+        comparison, whatever was asked. Mutation: start the period elsewhere,
+        or answer `granularity=monthly` by day."""
+        async with service() as rust:
+            r = await rust.trend("period=all_time&granularity=monthly&compare_type=year_ago")
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["labels"][:4] == ["12.2023", "01.2024", "02.2024", "03.2024"]
@@ -74,13 +76,11 @@ class TestTheTrend:
     @pytest.mark.asyncio
     async def test_all_time_carries_no_comparison_and_a_month_does(self, shop):
         """By day too: the whole history has nothing before it to set beside
-        it, so the trend carries no comparison; a month carries one.
+        it, so the chart carries no comparison; a month carries one.
         Mutation: let `all_time` ask for the comparison."""
-        async with signed_in("viewer") as visitor:
-            whole = await visitor.get("/api/revenue/trend", params={
-                "period": "all_time", "compare_type": "year_ago"})
-            month = await visitor.get("/api/revenue/trend", params={
-                "period": "month", "compare_type": "year_ago"})
+        async with service() as rust:
+            whole = await rust.trend("period=all_time&compare_type=year_ago")
+            month = await rust.trend("period=month&compare_type=year_ago")
         assert whole.status_code == 200, whole.text
         assert "comparison" not in whole.json()
         assert month.status_code == 200, month.text

@@ -1,50 +1,51 @@
-"""One chart, two measures, and a filter that silently chose between them.
+"""One question, two measures, and everybody who answers it.
 
-`get_revenue_trend` switched on `bool(category_id or brand or promocode)`.
-The first two are line-level filters — they select part of an order, and
-`grand_total` cannot be split by them, so the answer has to be the value of
-the goods. The third is not: a promocode selects whole orders. Applying one
-therefore changed the measure as a side effect, by ₴1.5M lifetime, with
-nothing in the response saying so.
+"What did these filters sell?" is answered in three places on one page: the
+cards (`/api/summary`), the chart (`/api/revenue/trend`, which the Rust
+service answers) and the chart's split into returning and new customers
+(`/api/revenue/customer-split`). Which of two measures they answer in depends
+on the filter:
 
-Both measures are legitimate and both stay. The owner ruled on 2026-08-23
-that a brand filter is counted honestly — every good of that brand across
-every order in the period, whatever the customer paid with — because those
-numbers are presented to suppliers, and what the customer paid with is not
-the supplier's business. So this does not collapse the two into one. It
-routes each filter to the grain it belongs on and makes the response say
-which measure it used.
+* a brand or a category selects part of an order, and `grand_total` cannot be
+  split by it, so the answer is the value of the goods sold. The owner ruled
+  on 2026-08-23 that it is counted honestly — every good of that brand across
+  every order in the period, whatever the customer paid with — because those
+  numbers are presented to suppliers, and what the customer paid with is not
+  the supplier's business;
+* a promocode, a source or a sales type selects whole orders, so the answer
+  stays the money that came in.
 
-Two 500s fell out of the same switch, both on `/api/revenue/trend`:
-`UPPER(s.promocode)` against a FROM clause binding only `l`, and a
-`source_id` Gold holds no column for, whose guard emitted a parameterless
-statement while still returning three bound parameters.
+The chart once switched on `bool(category_id or brand or promocode)`, so
+applying a promocode changed the measure as a side effect, by ₴1.5M lifetime,
+with nothing in the response saying so. Two 500s fell out of the same switch.
+The cards did the opposite until 2026-11-27 and summed a promocode's lines.
 
-ON POSTGRES SINCE STEP 14 (S14-06)
-
-The trend reads Postgres alone, so every test here does: Bronze seeded,
-Silver and Gold derived by Postgres the way production derives them
-(`tests/integration/pg_tab_seed.py`), and the store's DuckDB connection a
-trap. The numbers asserted on the window are the ones this file asserted
-against DuckDB; the window before it and the fixture of one promocode on
-every order were added in the test rewrite of 2026-11.
+Every test here seeds Bronze and lets Postgres derive Silver and Gold the way
+production does (`tests/integration/pg_tab_seed.py`), and asks each of the
+three; the chart where a Rust service is running
+(`tests/helpers/rust_service.py`).
 """
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlencode
 
 import pytest
 import pytest_asyncio
 
 from core.duckdb_constants import EXHIBITION_SOURCE_ID
+from tests.helpers.app_client import signed_in
+from tests.helpers.rust_service import needs_rust, service
 from tests.integration.pg_tab_seed import (
-    derive, needs_postgres, seed, store_that_never_reaches_duckdb, tab_in_postgres,
+    DSN, derive, needs_postgres, seed, store_that_never_reaches_duckdb, tab_in_postgres,
 )
 
 pytestmark = needs_postgres
 
 WINDOW = (date.today() - timedelta(days=30), date.today())
+CHART = pytest.param("chart", marks=needs_rust)
+EVERYBODY = pytest.mark.parametrize("who", ["cards", "split", CHART])
 
 
 async def _populate(conn, pool):
@@ -110,154 +111,119 @@ async def _populate_one_promocode_on_every_order(conn, pool):
 
 
 @pytest_asyncio.fixture
-async def store(tmp_path, monkeypatch):
-    """The trend as production reads it — Silver and Gold in Postgres — on a
-    store whose DuckDB connection is a trap."""
-    async with tab_in_postgres(os.environ["KS_PG_DSN"], monkeypatch, _populate):
-        yield store_that_never_reaches_duckdb(tmp_path, monkeypatch, "the trend")
+async def shop(monkeypatch):
+    async with tab_in_postgres(DSN, monkeypatch, _populate):
+        yield
 
 
 @pytest_asyncio.fixture
-async def every_order_promoted(tmp_path, monkeypatch):
-    """The trend over `_populate_one_promocode_on_every_order`."""
-    async with tab_in_postgres(os.environ["KS_PG_DSN"], monkeypatch,
-                               _populate_one_promocode_on_every_order):
-        yield store_that_never_reaches_duckdb(tmp_path, monkeypatch, "the trend")
+async def every_order_promoted(monkeypatch):
+    async with tab_in_postgres(DSN, monkeypatch, _populate_one_promocode_on_every_order):
+        yield
 
 
-def _total(result) -> float:
-    return round(sum(result["revenue"]), 2)
+async def _ask(who: str, **filters: Any) -> Dict[str, Any]:
+    """What `who` answers over WINDOW."""
+    params = {"start_date": WINDOW[0].isoformat(), "end_date": WINDOW[1].isoformat(), **filters}
+    if who == "chart":
+        async with service() as rust:
+            response = await rust.trend(urlencode(params))
+    else:
+        path = {"cards": "/api/summary", "split": "/api/revenue/customer-split"}[who]
+        async with signed_in() as visitor:
+            response = await visitor.get(path, params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
-def _days_with_sales(result) -> dict:
-    """`{label: (revenue, orders)}` for the days that sold anything."""
-    return {label: (revenue, orders) for label, revenue, orders
-            in zip(result["labels"], result["revenue"], result["orders"])
-            if revenue or orders}
+def _said(who: str, answer: Dict[str, Any]) -> Tuple[Optional[str], float]:
+    """`(measure, total)`; the cards name no measure."""
+    if who == "cards":
+        return None, answer["totalRevenue"]
+    total = (sum(answer["revenue"]) if who == "chart"
+             else answer["returning_total"] + answer["new_total"])
+    return answer["measure"], round(total, 2)
 
 
-def _label(days_back: int) -> str:
-    return (date.today() - timedelta(days=days_back)).strftime("%d.%m")
-
-
-class TestTheMeasureIsDeclared:
+@EVERYBODY
+class TestTheMeasureFollowsTheFilter:
     @pytest.mark.asyncio
-    async def test_unfiltered_is_money_that_came_in(self, store):
-        r = await store.get_revenue_trend(*WINDOW, sales_type="retail")
-        assert r["measure"] == "revenue"
-        assert _total(r) == 2200.00, "grand_total: ₴1000 + ₴1000 + ₴200"
+    @pytest.mark.parametrize("filters, measure, total", [
+        pytest.param({}, "revenue", 2200.0,
+                     id="money that came in: ₴1000 + ₴1000 + ₴200"),
+        pytest.param({"brand": "BrandA"}, "goods_value", 3000.0,
+                     id="a brand's goods: three orders × 2 × ₴500"),
+        pytest.param({"category_id": 1}, "goods_value", 3000.0,
+                     id="a category's goods"),
+        pytest.param({"promocode": "SAVE"}, "revenue", 1000.0,
+                     id="a promocode's orders: order 2's money"),
+        pytest.param({"brand": "BrandA", "promocode": "SAVE"}, "goods_value", 1000.0,
+                     id="a brand's goods in a promocode's orders"),
+    ])
+    async def test_and_the_answer_says_which(self, shop, who, filters, measure, total):
+        """The ₴800 between the first two is order 3, the certificate: ₴1,000
+        of goods for a ₴200 top-up."""
+        named, sold = _said(who, await _ask(who, **filters))
+        assert sold == total
+        assert named == (None if who == "cards" else measure)
 
+
+class TestASourceNoFilterOffers:
     @pytest.mark.asyncio
-    async def test_a_brand_filter_is_the_value_of_the_goods(self, store):
-        """The owner's rule: all goods of that brand, whatever was paid with."""
-        r = await store.get_revenue_trend(*WINDOW, sales_type="retail", brand="BrandA")
-        assert r["measure"] == "goods_value"
-        assert _total(r) == 3000.00, "three orders × 2 × ₴500 of BrandA"
-
-    @pytest.mark.asyncio
-    async def test_a_category_filter_is_the_value_of_the_goods(self, store):
-        r = await store.get_revenue_trend(*WINDOW, sales_type="retail", category_id=1)
-        assert r["measure"] == "goods_value"
-        assert _total(r) == 3000.00
-
-    @pytest.mark.asyncio
-    async def test_the_two_measures_genuinely_differ_here(self, store):
-        """Without this the tests above could both pass on equal numbers and
-        prove nothing. The gap is the certificate order, by construction."""
-        money = await store.get_revenue_trend(*WINDOW, sales_type="retail")
-        goods = await store.get_revenue_trend(*WINDOW, sales_type="retail", brand="BrandA")
-        assert _total(goods) - _total(money) == 800.00
-
-
-class TestAPromocodeDoesNotChangeTheMeasure:
-    @pytest.mark.asyncio
-    async def test_it_selects_whole_orders_so_it_stays_on_money(self, store):
-        """The defect, as a test: before, this returned goods value."""
-        r = await store.get_revenue_trend(*WINDOW, sales_type="retail", promocode="SAVE")
-        assert r["measure"] == "revenue"
-        assert _total(r) == 1000.00, "order 2's grand_total, not its ₴1,000 of goods"
-
-    @pytest.mark.asyncio
-    async def test_it_no_longer_raises(self, store):
-        """`UPPER(s.promocode)` against `FROM silver_order_lines l` was a
-        BinderException — every promocode request was a 500."""
-        r = await store.get_revenue_trend(*WINDOW, sales_type="retail", promocode="SAVE")
-        assert r["revenue"], "a result, not an exception"
-
-    @pytest.mark.asyncio
-    async def test_with_a_brand_it_narrows_the_lines_instead(self, store):
-        """Combined with a line-level filter it is still an order-level
-        predicate — it scopes which orders count, and the measure follows the
-        brand, not the promocode."""
-        r = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", brand="BrandA", promocode="SAVE",
-        )
-        assert r["measure"] == "goods_value"
-        assert _total(r) == 1000.00, "order 2's BrandA lines alone"
-
-
-class TestASourceGoldHasNoColumnFor:
-    @pytest.mark.asyncio
-    async def test_it_no_longer_raises(self, store):
-        """The guard built `SELECT NULL::DATE, 0, 0 WHERE FALSE` and returned
-        three bound parameters with it, so DuckDB raised
-        `Parameter argument/count mismatch`."""
-        r = await store.get_revenue_trend(
-            *WINDOW, sales_type="all", source_id=EXHIBITION_SOURCE_ID,
-        )
-        assert r["measure"] == "revenue"
-
-    @pytest.mark.asyncio
-    async def test_it_returns_the_real_number(self, store):
-        """An exhibition sale is money like any other. The dashboard does not
-        ask Gold about it by source; the order grain answers."""
-        r = await store.get_revenue_trend(
-            *WINDOW, sales_type="all", source_id=EXHIBITION_SOURCE_ID,
-        )
-        assert _total(r) == 777.00
+    async def test_the_exhibition_is_money_like_any_other(self, shop, tmp_path, monkeypatch):
+        """No route takes source 5 as a filter and Gold is not asked about it
+        by source; the order grain answers. The chart's statement for it once
+        raised `Parameter argument/count mismatch`."""
+        store = store_that_never_reaches_duckdb(tmp_path, monkeypatch, "the split")
+        answer = await store.get_revenue_customer_split(
+            *WINDOW, sales_type="all", source_id=EXHIBITION_SOURCE_ID)
+        assert _said("split", answer) == ("revenue", 777.0)
 
 
 class TestTheTwoOrderGrainPathsAgree:
+    """The routing is only safe because Gold is a fast path for the shapes it
+    is asked about, not a different question. With every order under one
+    promocode, the answer Gold gives and the one a promocode sends to Silver's
+    order grain are the same answer: the return, Opencart and (under retail)
+    the b2b order left out by both, and the late order on its Kyiv day."""
+
+    @EVERYBODY
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("sales_type,sold", [
+    @pytest.mark.parametrize("sales_type, total", [("retail", 1750.0), ("all", 3750.0)])
+    async def test_gold_and_silver_orders_give_the_same_answer(
+            self, every_order_promoted, who, sales_type, total):
+        gold = await _ask(who, sales_type=sales_type)
+        orders = await _ask(who, sales_type=sales_type, promocode="EVERY")
+        assert _said(who, gold)[1] == total
+        assert orders == gold
+
+    @needs_rust
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sales_type, sold", [
         ("retail", {2: (1000.0, 1), 4: (750.0, 2)}),
         ("all", {2: (3000.0, 2), 4: (750.0, 2)}),
     ], ids=["retail", "all"])
-    async def test_gold_and_silver_orders_give_the_same_answer(
-        self, every_order_promoted, sales_type, sold,
-    ):
-        """The routing is only safe because these are the same measure: Gold
-        is a fast path for the shapes it is asked about, not a different
-        question. With every order under one promocode, the trend Gold answers
-        and the one the promocode sends to Silver's order grain are the same
-        answer, day by day and in the comparison — the return, Opencart and
-        (under retail) the b2b order left out by both, and the late order on
-        its Kyiv day.
-        """
-        gold = await every_order_promoted.get_revenue_trend(*WINDOW, sales_type=sales_type)
-        orders = await every_order_promoted.get_revenue_trend(
-            *WINDOW, sales_type=sales_type, promocode="EVERY")
-
-        assert _days_with_sales(gold) == {_label(d): v for d, v in sold.items()}
-        assert gold["comparison"]["totals"]["previous"] == 300.0
-        assert orders == gold
+    async def test_the_chart_draws_each_order_on_its_day(
+            self, every_order_promoted, sales_type, sold):
+        chart = await _ask("chart", sales_type=sales_type, promocode="EVERY")
+        days = {label: (revenue, orders) for label, revenue, orders
+                in zip(chart["labels"], chart["revenue"], chart["orders"])
+                if revenue or orders}
+        assert days == {(WINDOW[1] - timedelta(days=back)).strftime("%d.%m"): value
+                        for back, value in sold.items()}
+        assert chart["comparison"]["totals"]["previous"] == 300.0
 
 
 class TestTheComparisonUsesTheSameMeasure:
+    @needs_rust
     @pytest.mark.asyncio
-    async def test_a_brand_comparison_is_goods_against_goods(self, store):
+    async def test_a_brand_comparison_is_goods_against_goods(self, shop):
         """Measuring the two periods differently makes the growth percentage a
         ratio between two different questions. The window before holds order
         4, ₴200 paid for ₴1,000 of BrandA: goods beside goods is 3,000 against
         1,000, money beside money 2,200 against 200."""
-        goods = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", brand="BrandA", include_comparison=True,
-        )
-        money = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", include_comparison=True,
-        )
-
-        assert goods["measure"] == "goods_value"
+        goods = await _ask("chart", brand="BrandA")
+        money = await _ask("chart")
         assert goods["comparison"]["totals"] == {
             "current": 3000.0, "previous": 1000.0, "growth_percent": 200.0}
         assert money["comparison"]["totals"] == {

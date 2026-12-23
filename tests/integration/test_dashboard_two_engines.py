@@ -13,6 +13,9 @@ Postgres's. `tests/unit/test_pg_dashboard_read.py` proves the bodies and that
 nothing goes round the router; `tests/unit/test_dashboard_routers_postgres_only.py`
 the refusal and the response's shape.
 
+The revenue chart is the Rust service's since December 2026, and its literals
+are asked of the service where one runs (`tests/helpers/rust_service.py`).
+
 THE DOUGHNUT READS TWO DIFFERENT THINGS
 
 Unfiltered it reads Gold, where DuckDB spelled a channel as a column
@@ -27,7 +30,7 @@ An order with **no line items** and real revenue (323 of those exist in
 production): the Gold branch counts it, the line-level branch cannot, and the
 two branches are supposed to disagree about it. A return, an order from a
 retired source that must reach no total, an exhibition sale (source 5) that
-the summary answers with zeros and the trend with its money (the owner's
+the summary answers with zeros and the order grain with its money (the owner's
 decision 5 for step 14), a staff order (`internal`), an order in the previous
 period and one a year back so both comparisons have something to compare, a
 promocode, two categories tied on revenue so the ordering has a tie to break,
@@ -49,12 +52,14 @@ Skipped without `KS_PG_DSN`; CI and `deploy/gate_with_stores.sh` supply one.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from urllib.parse import urlencode
 
 import pytest
 import pytest_asyncio
 from unittest.mock import patch
 
 from core.duckdb_constants import B2B_MANAGER_ID
+from tests.helpers.rust_service import needs_rust, service
 from tests.integration.pg_tab_seed import (
     call_key, comparable, derive, golden, seed, store_that_never_reaches_duckdb,
     tab_in_postgres,
@@ -210,31 +215,39 @@ CALLS = (
     ("get_summary_stats", {"category_id": 1, "sales_type": "all"}),
     ("get_summary_stats", {"brand": "BrandA", "sales_type": "b2b"}),
     ("get_summary_stats", {"promocode": "SAVE10", "source_id": 5, "sales_type": "all"}),
-    # `/api/revenue/trend`: Gold, the order grain (a promocode, a source the
-    # dashboard does not ask Gold about), the lines, and both comparisons.
-    ("get_revenue_trend", {}),
-    ("get_revenue_trend", {"sales_type": "all"}),
-    ("get_revenue_trend", {"sales_type": "b2b"}),
-    ("get_revenue_trend", {"sales_type": "internal"}),
-    ("get_revenue_trend", {"source_id": 1}),
-    ("get_revenue_trend", {"source_id": 4, "sales_type": "all"}),
-    ("get_revenue_trend", {"source_id": 3}),
-    ("get_revenue_trend", {"source_id": 5}),
-    ("get_revenue_trend", {"source_id": 5, "sales_type": "all"}),   # Виставка: the order grain
-    ("get_revenue_trend", {"compare_type": "month_ago"}),
-    ("get_revenue_trend", {"compare_type": "year_ago"}),
-    ("get_revenue_trend", {"include_comparison": False}),
-    ("get_revenue_trend", {"category_id": 1}),
-    ("get_revenue_trend", {"brand": "BrandA"}),
-    ("get_revenue_trend", {"brand": "Unknown"}),
-    ("get_revenue_trend", {"promocode": "NOPE"}),            # the order-grain escape
-    ("get_revenue_trend", {"promocode": "SAVE10"}),
-    ("get_revenue_trend", {"brand": "BrandA", "promocode": "SAVE10"}),
-    ("get_revenue_trend", {"brand": "BrandA", "source_id": 1}),
-    ("get_revenue_trend", {"category_id": 1, "sales_type": "all"}),
-    ("get_revenue_trend", {"brand": "BrandA", "compare_type": "year_ago"}),
-    ("get_revenue_trend", {"brand": "BrandA", "include_comparison": False}),
-    ("get_revenue_trend", {"promocode": "SAVE10", "compare_type": "month_ago"}),
+)
+
+# `/api/revenue/trend`, by the parameters its route takes: Gold, the order
+# grain (a promocode, a source the dashboard does not ask Gold about), the
+# lines, and both comparisons.
+CHARTS = (
+    {},
+    {"sales_type": "all"},
+    {"sales_type": "b2b"},
+    {"sales_type": "internal"},
+    {"source_id": 1},
+    {"source_id": 4, "sales_type": "all"},
+    {"source_id": 3},
+    {"compare_type": "month_ago"},
+    {"compare_type": "year_ago"},
+    {"category_id": 1},
+    {"brand": "BrandA"},
+    {"brand": "Unknown"},
+    {"promocode": "NOPE"},                               # the order-grain escape
+    {"promocode": "SAVE10"},
+    {"brand": "BrandA", "promocode": "SAVE10"},
+    {"brand": "BrandA", "source_id": 1},
+    {"category_id": 1, "sales_type": "all"},
+    {"brand": "BrandA", "compare_type": "year_ago"},
+    {"promocode": "SAVE10", "compare_type": "month_ago"},
+)
+# Recorded from the store's method when the app had one, and asked by no
+# route: a daily range is always compared, and source 5 is no filter's value.
+NO_ROUTE_ASKS = (
+    {"include_comparison": False},
+    {"brand": "BrandA", "include_comparison": False},
+    {"source_id": 5},
+    {"source_id": 5, "sales_type": "all"},
 )
 
 
@@ -294,9 +307,9 @@ INSIGHTS_UNDER_A_FILTER_SINCE_2026_11_27 = {
 
 
 # A promocode alone selects whole orders (2026-11-27): the cards and the
-# doughnut say their `grand_total`, the trend's measure under the same filter,
+# doughnut say their `grand_total`, the chart's measure under the same filter,
 # where they summed the orders' lines. Order 2 carries SAVE10: its total is
-# 600 and its one line 500, so the card said 500 beside a trend of 600.
+# 600 and its one line 500, so the card said 500 beside a chart of 600.
 PROMOCODE_SELECTS_ORDERS_SINCE_2026_11_27 = {
     call_key("get_summary_stats", {"promocode": "SAVE10"}): {
         "totalRevenue": 600.0, "avgCheck": 600.0},
@@ -334,8 +347,19 @@ class TestPostgresAnswersWhatDuckDBAnswered:
         assert comparable(await _answer(in_postgres, name, kwargs)) == \
             _expected(call_key(name, kwargs))
 
+    @needs_rust
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kwargs", CHARTS, ids=lambda k: str(k) or "none")
+    async def test_the_whole_chart_is_the_literal(self, in_postgres, kwargs):
+        dates = {"start_date": PINNED_WINDOW[0], "end_date": PINNED_WINDOW[1]}
+        async with service() as rust:
+            answer = await rust.trend(urlencode({**dates, **kwargs}))
+        assert answer.status_code == 200, answer.text
+        assert comparable(answer.json()) == GOLDEN[call_key("get_revenue_trend", kwargs)]
+
     def test_every_literal_is_a_call_and_every_call_has_one(self):
-        assert set(GOLDEN) == {call_key(n, k) for n, k in CALLS}
+        charts = [("get_revenue_trend", k) for k in (*CHARTS, *NO_ROUTE_ASKS)]
+        assert set(GOLDEN) == {call_key(n, k) for n, k in (*CALLS, *charts)}
 
     def test_every_departure_moves_a_recorded_value(self):
         """A departure equal to the literal would hide a stale entry."""
@@ -346,7 +370,7 @@ class TestPostgresAnswersWhatDuckDBAnswered:
 # Every filter of the header narrows every block of the page, each measured the
 # way the cards measure it (2026-11-27). The customer block answered the whole
 # shop under any filter but a promocode, the brand block under every filter,
-# and under a promocode the cards and the doughnut summed lines beside a trend
+# and under a promocode the cards and the doughnut summed lines beside a chart
 # of order totals.
 FILTERS = [
     {}, {"source_id": 1}, {"source_id": 2}, {"brand": "BrandA"},
@@ -509,17 +533,16 @@ class TestTheBlendedAov:
 class TestDecisionFive:
     """The owner's decision 5 for step 14: `/api/summary` for source 5
     (Виставка) answers zeros — DuckDB's Gold had no column for it — while the
-    trend for the same source shows its money from the order grain. A
+    chart's split for the same source shows its money from the order grain. A
     correction is its own change; this holds that S14-06 is not it."""
 
     @pytest.mark.asyncio
-    async def test_the_summary_is_zeros_while_the_trend_has_the_money(self, in_postgres):
-        summary = await _answer(in_postgres, "get_summary_stats",
-                                {"source_id": 5, "sales_type": "all"})
-        trend = await _answer(in_postgres, "get_revenue_trend",
-                              {"source_id": 5, "sales_type": "all"})
+    async def test_the_summary_is_zeros_while_the_split_has_the_money(self, in_postgres):
+        exhibition = {"source_id": 5, "sales_type": "all"}
+        summary = await _answer(in_postgres, "get_summary_stats", exhibition)
+        split = await _answer(in_postgres, "get_revenue_customer_split", exhibition)
         assert (summary["totalOrders"], summary["totalRevenue"]) == (0, 0)
-        assert round(sum(trend["revenue"]), 2) == 450.0
+        assert round(split["returning_total"] + split["new_total"], 2) == 450.0
 
 
 # ─── The Meilisearch index (KS_READ_SEARCH_INDEX) ────────────────────────────
