@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.420
+
+- feat(k2): the Rust worker is the only writer; Python's reserve and its choice go
+
+
+## 3.0.419
+
+- fix(k2): the admin's sync of every buyer writes through the Rust worker
+
+
 ## 3.0.418
 
 - fix(checkout): cart check threshold 140, replayed on 74 days instead of scaled from one
