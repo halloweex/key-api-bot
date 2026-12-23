@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.421
+
+- test(alerts): the registry guard collects the warehouse breakdown's conditions
+- feat(inventory): the warehouse and the offline store apart
+
+
 ## 3.0.420
 
 - feat(k2): the Rust worker is the only writer; Python's reserve and its choice go
