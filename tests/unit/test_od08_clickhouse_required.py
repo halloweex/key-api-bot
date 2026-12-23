@@ -1,34 +1,37 @@
 """OD-08 (a): ClickHouse is required for the parallel period after step 13.
 
-Once Postgres alone derives Silver and Gold, the mirror-landing comparison of
-the two engines' Gold (`core.ch_silver.reconcile_clickhouse`) is the only
-independent re-aggregation of Gold left. It used to stand down in silence
-without `KS_CH_URL`; a run that did not compare now says so as
-`gold_values_unwatched` — WARN while DuckDB's own Gold is still compared,
-CRITICAL once it is not. And `reconciliation_ch`, the ClickHouse arm of the
-05:30 comparison against KeyCRM, is paged on by the canary like its Postgres
-sibling, with a catch-up that reads its age.
+Postgres alone derives Silver and Gold, so the comparison of the two engines'
+Gold is the only independent re-aggregation of it left. A night that did not
+make it says so as `gold_values_unwatched`, CRITICAL, whatever the cause; the
+comparison is `core/ch_rust_shadow.py`'s, over the copy the Rust worker ships
+(until К1's last step the 07:30 job made it over a copy it had just shipped
+itself). And `reconciliation_ch`, the ClickHouse arm of the 05:30 comparison
+against KeyCRM, is paged on by the canary like its Postgres sibling, with a
+catch-up that reads its age; the night's layer is watched the same way.
 
-Every guard here has a named mutation in the test that catches it. The
-production payload at the bottom proves one point in time, the evening of
-2026-09-30, and nothing more: whether the canary would have paged over the
-last fourteen days is a question about history, which
+Here the night is read at the Gate: what it pages, what it announces resolved
+and what it holds. The rules it judges by are `test_rust_shadow_check.py`.
+
+Every guard here has a named mutation in the test that catches it. Whether the
+canary would have paged `reconciliation_ch` over the last fourteen days is a
+question about history, which
 `deploy/daily_soak/22_reconciliation_ch_history.sql` answers on the host
 (DN-21's bar), and which the OD-08 review found unasked.
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
-from core import ch_history, ch_silver
+from core import ch_history, ch_rust_shadow, ch_silver
+from core.ch_rust_shadow import GOLD_SHIP, GOLD_STAMP
 from core.data_quality import IntegrityIssue, Severity
 from tests.helpers.alerts_journal_pg import alert_ledger
 from tests.helpers.alerts_telegram import telegram_at_the_transport
+from tests.helpers.ch_night import Night, cell, orders, run_the_job
 from tests.helpers.dq_journal_pg import pool  # noqa: F401
 from tests.helpers.orders_sync import keycrm_serving_orders, orders_in_postgres
 from tests.helpers.recon_chains_mirror_landing import run_mirror_landing
@@ -37,245 +40,181 @@ from tests.integration.pg_tab_seed import needs_postgres
 
 UNWATCHED = "gold_values_unwatched"
 
-
-# `duckdb_derives` and `postgres_alone` set step 13's mode one way or the
-# other (`core/warehouse_cutover.py`) to show that nothing here read it. The
-# module went in step 14's S14-15; the two names stay as fixtures that do
-# nothing, so each test still says which state it was written for.
-@pytest.fixture
-def duckdb_derives():
-    """A state no step-14 build is in; nothing here ever read it."""
-
-
-@pytest.fixture
-def postgres_alone():
-    """After step 13: Postgres alone derives — the only state there is."""
+# What only each comparison re-examines — the CRITICALs each files today —
+# named here, so the holds below say what they hold.
+# `TestTheHeldConditionsAreEveryCritical` holds them to every CRITICAL the
+# comparisons actually file.
+GOLD_HELD = {"ch_silver_roundtrip", "ch_engines_gold_missing",
+             "ch_engines_gold_extra", "ch_engines_gold_mismatch"}
+ARCHIVE_HELD = {"ch_history_buckets", "ch_history_stalled"}
 
 
 def _names(issues):
     return [i.check_name for i in issues]
 
 
-def _unwatched(issues):
-    found = [i for i in issues if i.check_name == UNWATCHED]
-    assert len(found) <= 1, found
-    return found[0] if found else None
+@pytest.fixture
+def night(monkeypatch):
+    return Night().install(monkeypatch)
 
 
-def _cell(day: int, revenue: str = "100.00"):
-    """One Gold roll-up cell in GOLD_COLUMNS order."""
-    return (date(2026, 9, day), "retail", None, Decimal(revenue), 1, 1, 0, 1,
-            0, Decimal("0.00"), Decimal(revenue))
+# ─── What a night says to the owner ─────────────────────────────────────────
 
-
-def _stub_the_wire(monkeypatch, *, pg_cells, ch_cells, ship=None, readback=None):
-    """Replace every network call `reconcile_clickhouse` makes."""
-    monkeypatch.setattr(ch_silver, "configured", lambda: True)
-    monkeypatch.setattr(ch_silver, "_fetch_pg_silver", AsyncMock(return_value=[]))
-    monkeypatch.setattr(ch_silver, "_ship_silver_rows",
-                        AsyncMock(side_effect=ship) if ship else AsyncMock())
-    monkeypatch.setattr(ch_silver, "_mark_ok", AsyncMock())
-    monkeypatch.setattr(ch_silver, "_mark_failed", AsyncMock())
-    monkeypatch.setattr(ch_silver, "_derive_gold", AsyncMock(return_value=len(ch_cells)))
-    monkeypatch.setattr(ch_silver, "_execute",
-                        AsyncMock(side_effect=readback) if readback
-                        else AsyncMock(return_value=""))
-    monkeypatch.setattr(ch_silver, "_fetch_pg_gold_cells", AsyncMock(return_value=pg_cells))
-    monkeypatch.setattr(ch_silver, "_fetch_ch_gold_cells", AsyncMock(return_value=ch_cells))
-
-
-# ─── The comparison says when it did not compare ────────────────────────────
-
-class TestTheComparisonNamesItsOwnBlindness:
-    """Mutation: drop any one of the `gold_values_unwatched(...)` returns in
-    `reconcile_clickhouse` and the test for that cause fails."""
+class TestANightThatComparedSaysWhatItFound:
+    """Mutation: page on `final` alone, or resolve without the findings still
+    standing, and these fail."""
 
     @pytest.mark.asyncio
-    async def test_without_ks_ch_url_it_files_instead_of_standing_down(
-        self, monkeypatch, duckdb_derives,
-    ):
-        monkeypatch.setattr(ch_silver, "configured", lambda: False)
-        issues = await ch_silver.reconcile_clickhouse()
-        assert _names(issues) == [UNWATCHED]
-        assert "KS_CH_URL is not set" in issues[0].description
+    async def test_a_clean_night_pages_nobody_and_resolves_everything(self, night):
+        run = await run_the_job()
+        assert run.pages == [] and run.held == set()
 
     @pytest.mark.asyncio
-    async def test_a_failed_ship_is_the_stale_copy(self, monkeypatch, duckdb_derives):
-        """The comparison ships what it compares, so a ship that fails leaves
-        ClickHouse with the last good copy — and no comparison at all."""
-        _stub_the_wire(monkeypatch, pg_cells=[_cell(1)], ch_cells=[_cell(1)],
-                       ship=RuntimeError("Code: 241. Memory limit exceeded"))
-        issues = await ch_silver.reconcile_clickhouse()
-        assert _names(issues) == ["ch_silver_sync_failed", UNWATCHED]
-        assert "RuntimeError" in _unwatched(issues).description
-        ch_silver._fetch_pg_gold_cells.assert_not_awaited()
+    async def test_a_different_silver_pages_at_once_and_stands(self, night):
+        """At the attempt that saw it, not at 04:55."""
+        night.copy_silver = orders(changed=2)
+        run = await run_the_job()
+        assert run.pages == [["ch_silver_roundtrip"]]
+        assert run.held == {"ch_silver_roundtrip"}
 
     @pytest.mark.asyncio
-    async def test_a_failed_read_back(self, monkeypatch, duckdb_derives):
-        _stub_the_wire(monkeypatch, pg_cells=[_cell(1)], ch_cells=[_cell(1)],
-                       readback=httpx.ConnectError("connection refused"))
-        issues = await ch_silver.reconcile_clickhouse()
-        assert _names(issues) == ["ch_silver_unreachable", UNWATCHED]
+    async def test_a_different_gold_pages_by_what_differs(self, night):
+        night.copy_gold = [cell("101.00"), cell(source=4)]
+        run = await run_the_job()
+        assert run.pages == [["ch_engines_gold_mismatch"]]
+        assert run.held == {"ch_engines_gold_mismatch"}
 
     @pytest.mark.asyncio
-    async def test_two_empty_golds_compare_nothing(self, monkeypatch, duckdb_derives):
-        """Mutation: drop the empty-cells branch and this files nothing."""
-        _stub_the_wire(monkeypatch, pg_cells=[], ch_cells=[])
-        issues = await ch_silver.reconcile_clickhouse()
-        assert _names(issues) == [UNWATCHED]
-        assert "empty" in issues[0].description
+    async def test_a_warn_beside_a_clean_comparison_goes_to_the_digest_alone(self, night):
+        """`rust_live_failing` says a ship failed since the good one that was
+        just compared. Mutation: page every finding."""
+        night.failing = {GOLD_SHIP: (1, "Code: 241.")}
+        run = await run_the_job()
+        assert night.names() == ["rust_live_failing"]
+        assert run.pages == [] and run.held == set()
+
+
+class TestANightThatDidNotCompareSaysSoAndClearsNothing:
+    """The owner's decision itself. Mutation: drop the last attempt's
+    `gold_values_unwatched`, or journal such a night without its error, and
+    these fail."""
 
     @pytest.mark.asyncio
-    async def test_a_comparison_that_ran_is_silent_about_itself(
-        self, monkeypatch, postgres_alone,
-    ):
-        """Production's normal morning: cells on both sides, equal. Under
-        either mode no blindness is filed — only what the comparison found."""
-        _stub_the_wire(monkeypatch, pg_cells=[_cell(1), _cell(2)],
-                       ch_cells=[_cell(1), _cell(2)])
-        assert await ch_silver.reconcile_clickhouse() == []
+    @pytest.mark.parametrize("cause, paged", [
+        (dict(written={GOLD_SHIP: -30}), [UNWATCHED]),            # the worker did not ship
+        (dict(clickhouse=httpx.ConnectError("refused")), [UNWATCHED]),
+        (dict(gold=[], copy_gold=[]), [UNWATCHED]),
+        (dict(postgres=OSError("no route")), [UNWATCHED]),
+    ], ids=["not comparable", "ClickHouse down", "both Golds empty", "Postgres down"])
+    async def test_the_last_attempt_pages_and_resolves_nothing(self, night, cause, paged):
+        for name, value in cause.items():
+            if name == "written":
+                night.written.update(value)
+            else:
+                setattr(night, name, value)
+        run = await run_the_job(final=True)
+        assert run.pages == [paged]
+        assert run.held is None                       # nothing announced resolved
+        assert night.journalled[0]["error_message"]   # and the layer's age stands
 
-        _stub_the_wire(monkeypatch, pg_cells=[_cell(1), _cell(2)],
-                       ch_cells=[_cell(1), _cell(2, "100.01")])
-        issues = await ch_silver.reconcile_clickhouse()
-        assert _names(issues) == ["ch_engines_gold_mismatch"]
+    @pytest.mark.asyncio
+    async def test_an_attempt_before_the_last_neither_pages_nor_resolves(self, night):
+        """Mutation: resolve on every attempt, and a standing page would be
+        announced resolved at 01:05 by a night that had not looked yet."""
+        night.written[GOLD_SHIP] = -30
+        run = await run_the_job()
+        assert run.pages == [] and run.held is None and night.journalled == []
+
+    @pytest.mark.asyncio
+    async def test_a_different_silver_beside_a_gold_not_compared_holds_gold(self, night):
+        """Two CRITICALs in one page, and the Gold conditions neither fired nor
+        looked at stay as they were. Mutation: resolve the layer without
+        `unverified`, and a delivered `ch_engines_gold_mismatch` would be
+        announced resolved by a night that could not look."""
+        night.copy_silver = orders(changed=2)
+        night.written[GOLD_STAMP] = -61
+        run = await run_the_job()
+        assert run.pages == [["ch_silver_roundtrip", UNWATCHED]]
+        assert run.held == GOLD_HELD | {UNWATCHED}
+
+    @pytest.mark.asyncio
+    async def test_a_verdict_the_journal_refused_still_pages(self, night):
+        """Mutation: page from the journalled run and not from the attempt."""
+        night.copy_silver = orders(changed=2)
+        night.journal_down = OSError("no route")
+        run = await run_the_job()
+        assert run.pages == [["ch_silver_roundtrip"]]
+
+    @pytest.mark.asyncio
+    async def test_the_morning_job_asks_clickhouse_for_gold_no_more(self, monkeypatch):
+        """One verdict, one name, one layer. Mutation: file or hold the Gold
+        conditions from the 07:30 job as well, and one fault pages twice."""
+        monkeypatch.setenv("KS_CH_URL", "http://127.0.0.1:1")
+        run = await run_mirror_landing({})
+        assert run.persisted["issues"] == [] and run.held == set()
+
+
+class TestARunAPersonAskedFor:
+    """The alert's button and `POST /api/jobs/rust_shadow_check/trigger`."""
+
+    @pytest.mark.asyncio
+    async def test_one_that_only_came_too_soon_pages_nobody(self, night):
+        """Mutation: page `gold_values_unwatched` at whoever presses it before
+        the next ship."""
+        night.written[GOLD_SHIP] = -30
+        run = await run_the_job(requested=True)
+        assert run.pages == [] and run.held is None
+        assert night.names() == ["ch_reconcile_pending"]
+
+    @pytest.mark.asyncio
+    async def test_a_clean_one_resolves_by_day(self, night):
+        """What the button is for: fixed at noon, announced at noon. Mutation:
+        answer «tonight is journalled» to it."""
+        night.judged = True
+        run = await run_the_job(requested=True)
+        assert run.pages == [] and run.held == set()
 
 
 class TestItIsAlwaysCritical:
     """`gold_values_unwatched` was WARN while DuckDB's Gold was still compared
-    against Postgres' and CRITICAL once it was not
-    (`gold_unwatched_severity`, on `warehouse_checks_stand_down`). Step 13
-    stood that comparison down for good and step 14's S14-12 deleted it with
-    the predicate: ClickHouse's derivation is the only independent check of
-    Gold, so a run without it is CRITICAL whatever else holds. Mutation: let
-    the severity read any mode again."""
+    against Postgres' and CRITICAL once it was not. Step 13 stood that
+    comparison down for good and step 14's S14-12 deleted it: ClickHouse's
+    derivation is the only independent check of Gold, so a night without it is
+    CRITICAL whatever else holds. Mutation: let the severity read any mode
+    again."""
 
-    def test_critical_and_says_why(self, postgres_alone):
+    def test_critical_and_says_why(self):
         issue = ch_silver.gold_values_unwatched("x")
         assert issue.severity is Severity.CRITICAL
         assert "no second engine checked" in issue.description
 
 
-# ─── The job files what the comparison cannot ───────────────────────────────
-
-def _critical(name):
-    return IntegrityIssue(check_name=name, table_name="gold.daily_revenue",
-                          severity=Severity.CRITICAL, count=1, description="d")
-
-
-class TestTheJobFilesWhatTheComparisonCannotReturn:
-    """A raise leaves `reconcile_clickhouse` nothing to return. Mutation:
-    drop the `if not gold_compared` block in `_run_dq_mirror_landing` and the
-    first three fail."""
-
-    @pytest.mark.asyncio
-    async def test_after_step_13_a_raise_pages_although_the_run_failed(
-        self, postgres_alone,
-    ):
-        run = await run_mirror_landing(
-            {"reconcile_clickhouse": RuntimeError("lock wait")})
-        assert _unwatched(run.persisted["issues"]).severity is Severity.CRITICAL
-        assert run.pages == [[UNWATCHED]]
-
-    @pytest.mark.asyncio
-    async def test_a_job_that_never_reached_the_comparison(self, duckdb_derives):
-        def break_the_import():
-            # `from core.ch_silver import reconcile_clickhouse` now raises
-            # between the checks, where only `setup:` can catch it.
-            del ch_silver.reconcile_clickhouse
-
-        run = await run_mirror_landing({}, hook=break_the_import)
-        issue = _unwatched(run.persisted["issues"])
-        assert issue is not None
-        assert "never reached the comparison" in issue.description
-        assert "setup: ImportError" in issue.description
-
-    @pytest.mark.asyncio
-    async def test_a_comparison_that_returned_is_not_second_guessed(
-        self, duckdb_derives,
-    ):
-        """What the comparison returned is the verdict — the job adds nothing,
-        clean or not."""
-        run = await run_mirror_landing({})
-        assert run.persisted["issues"] == []
-        run = await run_mirror_landing(
-            {"reconcile_clickhouse": [_critical("ch_engines_gold_mismatch")]})
-        assert _names(run.persisted["issues"]) == ["ch_engines_gold_mismatch"]
-        assert run.pages == [["ch_engines_gold_mismatch"]]
-
-
-# What only each comparison re-examines — the CRITICALs each files today —
-# named here, so the holds below say what they hold.
-# `TestTheHeldConditionsAreEveryCritical` holds the job's hold to every
-# CRITICAL the comparisons actually file.
-GOLD_HELD = {"ch_silver_roundtrip", "ch_engines_gold_missing",
-             "ch_engines_gold_extra", "ch_engines_gold_mismatch"}
-ARCHIVE_HELD = {"ch_history_buckets", "ch_history_stalled"}
-
-
-class TestABlindRunResolvesNothingItDidNotSee:
-    """Mutation: resolve the layer without `unverified` and a delivered
-    `ch_engines_gold_mismatch` would be announced resolved by the first run
-    that could not look. Read where the job hands it over: what the layer's
-    `resolve_group` keeps firing."""
-
-    @pytest.mark.asyncio
-    async def test_blind_run_holds_the_comparisons_conditions(self, monkeypatch):
-        """KS_CH_URL set, so the archive half counted its buckets and only
-        the Gold half's conditions are held."""
-        monkeypatch.setenv("KS_CH_URL", "http://127.0.0.1:1")
-        run = await run_mirror_landing(
-            {"reconcile_clickhouse": [ch_silver.gold_values_unwatched("x")]})
-        assert GOLD_HELD <= run.held
-        assert not ARCHIVE_HELD & run.held
-
-    @pytest.mark.asyncio
-    async def test_a_run_that_compared_holds_nothing(self, monkeypatch):
-        monkeypatch.setenv("KS_CH_URL", "http://127.0.0.1:1")
-        run = await run_mirror_landing({})
-        assert run.held == set()
-
-
 class TestABlindArchiveRunResolvesNothingEither:
-    """The OD-08 review's third finding: the same outage one call further
-    down. `reconcile_ch_history` answers `ch_history_unreachable` (WARN), or
-    [] without KS_CH_URL, and neither is a CRITICAL — so a delivered
+    """The OD-08 review's third finding: the archive's half of the same
+    outage, which stayed with the 07:30 job. `reconcile_ch_history` answers
+    `ch_history_unreachable` (WARN), or [] without KS_CH_URL, and neither is a
+    CRITICAL — so a delivered
     `ch_history_buckets`, which resolves only when "a human repairs the
     archive copy", was announced resolved by a run that could not read the
     copy. Mutation: drop `history_unverified_conditions` from the job's
     `unverified` and the first two fail."""
 
-    OUTAGE = {
-        "reconcile_clickhouse": [
-            IntegrityIssue(check_name="ch_silver_unreachable",
-                           table_name="silver.orders", severity=Severity.WARN,
-                           count=1, description="ConnectError"),
-        ],
-        "reconcile_ch_history": [
+    @pytest.mark.asyncio
+    async def test_an_unreadable_copy_holds_the_archive_page(self, monkeypatch):
+        monkeypatch.setenv("KS_CH_URL", "http://127.0.0.1:1")
+        run = await run_mirror_landing({"reconcile_ch_history": [
             IntegrityIssue(check_name="ch_history_unreachable",
                            table_name="history.order_versions",
                            severity=Severity.WARN, count=1,
-                           description="ConnectError"),
-        ],
-    }
-
-    @pytest.mark.asyncio
-    async def test_an_unreadable_copy_holds_the_archive_page(self, monkeypatch):
-        """The reviewer's scenario, after step 13."""
-        monkeypatch.setenv("KS_CH_URL", "http://127.0.0.1:1")
-        outage = dict(self.OUTAGE)
-        outage["reconcile_clickhouse"] = outage["reconcile_clickhouse"] + [
-            ch_silver.gold_values_unwatched("a read-back failed (ConnectError)")]
-        run = await run_mirror_landing(outage)
-        assert ARCHIVE_HELD | GOLD_HELD <= run.held
+                           description="ConnectError")]})
+        assert run.held == ARCHIVE_HELD
 
     @pytest.mark.asyncio
     async def test_without_ks_ch_url_the_archive_page_is_held(self, monkeypatch):
         """No KS_CH_URL: the archive half returns [], which is not a count."""
         monkeypatch.delenv("KS_CH_URL", raising=False)
-        run = await run_mirror_landing({"reconcile_clickhouse": [
-            ch_silver.gold_values_unwatched("KS_CH_URL is not set")]})
-        assert ARCHIVE_HELD <= run.held
+        run = await run_mirror_landing({})
+        assert run.held == ARCHIVE_HELD
 
     @pytest.mark.asyncio
     async def test_a_counted_archive_holds_nothing_of_its_own(self, monkeypatch):
@@ -313,28 +252,32 @@ class TestABlindArchiveRunResolvesNothingEither:
 # ─── What each comparison files, one run per cause ──────────────────────────
 
 
-async def _gold_findings(monkeypatch):
-    """Every finding `reconcile_clickhouse` files, one run per cause: the four
-    ways it does not compare, and each thing a comparison that ran can find."""
-    runs = []
-    monkeypatch.setattr(ch_silver, "configured", lambda: False)
-    runs.append(await ch_silver.reconcile_clickhouse())
-    for wire in (
-        dict(pg_cells=[_cell(1)], ch_cells=[_cell(1)], ship=RuntimeError("Code: 241.")),
-        dict(pg_cells=[_cell(1)], ch_cells=[_cell(1)],
-             readback=httpx.ConnectError("connection refused")),
-        dict(pg_cells=[], ch_cells=[]),
-        dict(pg_cells=[_cell(1)], ch_cells=[]),
-        dict(pg_cells=[], ch_cells=[_cell(1)]),
-        dict(pg_cells=[_cell(1)], ch_cells=[_cell(1, "100.01")]),
+async def _night_findings(monkeypatch):
+    """Every finding a night can file, one last attempt per cause: the ways it
+    does not compare, what the worker's rows can say, and each thing a
+    comparison that ran can find."""
+    found = []
+    for change in (
+        dict(clickhouse=httpx.ConnectError("connection refused")),
+        dict(postgres=OSError("no route")),
+        dict(written={}),                                    # nobody ever shipped
+        dict(gold=[], copy_gold=[]),
+        dict(copy_gold=[]),
+        dict(gold=[]),
+        dict(copy_gold=[cell("100.02"), cell(source=4)]),
+        dict(copy_silver=orders(2)),                         # an order the copy lost
+        dict(failing={GOLD_SHIP: (3, "Code: 241.")}),
     ):
-        _stub_the_wire(monkeypatch, **wire)
-        runs.append(await ch_silver.reconcile_clickhouse())
-    # An order Postgres shipped that the copy does not give back.
-    _stub_the_wire(monkeypatch, pg_cells=[_cell(1)], ch_cells=[_cell(1)])
-    monkeypatch.setattr(ch_silver, "_fetch_pg_silver", AsyncMock(return_value=[(1001,)]))
-    runs.append(await ch_silver.reconcile_clickhouse())
-    return [issue for run in runs for issue in run]
+        one = Night(**{k: v for k, v in change.items() if k != "written"})
+        if "written" in change:
+            one.written = dict.fromkeys(one.written)
+        one.install(monkeypatch)
+        found += (await ch_rust_shadow.run_nightly(now=one.now, final=True)).issues
+    # And a person's run that came before the next ship.
+    soon = Night().install(monkeypatch)
+    soon.written[GOLD_SHIP] = -30
+    found += (await ch_rust_shadow.run_nightly(now=soon.now, requested=True)).issues
+    return found
 
 
 class _ArchivePool:
@@ -405,16 +348,16 @@ class TestTheHeldConditionsAreEveryCritical:
     CRITICAL the hold does not name."""
 
     @pytest.mark.asyncio
-    async def test_the_gold_half(self, monkeypatch):
-        # `gold_values_unwatched` is the blindness itself: every run asks it
+    async def test_the_nights(self, monkeypatch):
+        # `gold_values_unwatched` is the blindness itself: every night asks it
         # again, so it holds itself and is not held for anything.
-        criticals = _critical_names(await _gold_findings(monkeypatch)) - {UNWATCHED}
-        assert criticals == set(ch_silver.GOLD_WATCH_CONDITIONS)
+        criticals = _critical_names(await _night_findings(monkeypatch)) - {UNWATCHED}
+        assert criticals == set(ch_silver.GOLD_WATCH_CONDITIONS) == GOLD_HELD
 
     @pytest.mark.asyncio
     async def test_the_archive(self, monkeypatch):
         criticals = _critical_names(await _history_findings(monkeypatch))
-        assert criticals == set(ch_history.HISTORY_WATCH_CONDITIONS)
+        assert criticals == set(ch_history.HISTORY_WATCH_CONDITIONS) == ARCHIVE_HELD
 
 
 # ─── A ClickHouse that stays down keeps paging (OD-08 review) ───────────────
@@ -566,8 +509,9 @@ class TestItsAlert:
         inert EVENT with no resolve."""
         from core.alerting import is_condition
 
-        for key in (UNWATCHED, "dq_missing:reconciliation_ch",
-                    "dq_never:reconciliation_ch", "dq_stale:reconciliation_ch"):
+        for key in (UNWATCHED, *(f"dq_{what}:{layer}"
+                                 for what in ("missing", "never", "stale")
+                                 for layer in ("reconciliation_ch", "rust_shadow"))):
             assert is_condition(key), key
 
     def test_its_own_lever_not_the_gold_rebuild(self):
@@ -577,20 +521,29 @@ class TestItsAlert:
         from core.data_quality import remediation_for
 
         line = remediation_for([UNWATCHED])[0]
-        assert "KS_CH_URL" in line
-        assert "dq_mirror_landing/trigger" in line
+        assert "ks-rust-worker" in line
+        assert "rust_shadow_check/trigger" in line
         assert remediation_for([UNWATCHED]) != remediation_for(["gold_cell_values"])
 
-    def test_the_page_reads_in_three_lines(self, postgres_alone):
+    def test_a_silver_that_differs_is_sent_to_whoever_ships_it(self):
+        """Mutation: leave the lever at «wait for the hourly ch_sync» of a job
+        web no longer has."""
+        from core.data_quality import remediation_for
+
+        for name in ("ch_silver_roundtrip", "ch_engines_gold_mismatch"):
+            line = remediation_for([name])[0]
+            assert "ks-rust-worker" in line and "rust_shadow_check/trigger" in line, name
+
+    def test_the_page_reads_in_three_lines(self):
         from core.data_quality import format_alert_message
 
         msg = format_alert_message(
-            "mirror_landing", Severity.CRITICAL,
+            "rust_shadow", Severity.CRITICAL,
             [ch_silver.gold_values_unwatched("KS_CH_URL is not set")], [])
         lines = msg.split("\n")
-        assert lines[0] == ("🚨 <b>Mirror check: Gold not re-checked by a second "
+        assert lines[0] == ("🚨 <b>ClickHouse copy: Gold not re-checked by a second "
                             "engine (gold_values_unwatched) — 1</b>")
-        assert lines[1].startswith("→ Set KS_CH_URL")
+        assert lines[1].startswith("→ docker logs ks-rust-worker")
         assert len(lines) == 2
 
 
@@ -623,20 +576,23 @@ class TestTheAgentReadsTheClickHouseRunbook:
 
     @pytest.mark.asyncio
     async def test_every_clickhouse_condition_reaches_the_mirror_runbook(self, monkeypatch):
-        """Every name the two ClickHouse comparisons file, cause by cause,
-        the 05:30 arm's gate, and the canary's three keys for the arm."""
+        """Every CRITICAL the two ClickHouse comparisons file, cause by cause,
+        what the 05:30 arm's gate says, and the canary's three keys for the arm
+        and for the night's layer: the agent is woken by a page."""
         from bot import canary
 
-        filed = {i.check_name for i in await _gold_findings(monkeypatch)
-                 + await _history_findings(monkeypatch)}
+        filed = _critical_names(await _night_findings(monkeypatch)
+                                + await _history_findings(monkeypatch))
         assert UNWATCHED in filed and "ch_history_buckets" in filed
         gated, _ = await _arm(timedelta(hours=25, minutes=30))
         filed |= set(_names(gated["issues"]))
-        absent = _ch_layer_aged(3600)
-        del absent["data_quality"]["reconciliation_ch"]
-        for payload in (_ch_layer_aged(31 * 3600), _ch_layer_aged(None), absent):
-            failures, _ = canary.check_dq_freshness(payload)
-            filed |= {key for key, _ in failures}
+        for layer in ("reconciliation_ch", "rust_shadow"):
+            absent = _layer_aged(layer, 3600)
+            del absent["data_quality"][layer]
+            for payload in (_layer_aged(layer, 31 * 3600), _layer_aged(layer, None), absent):
+                failures, _ = canary.check_dq_freshness(payload)
+                assert failures
+                filed |= {key for key, _ in failures}
         families = _family_for(*sorted(filed))
         assert {k: f for k, f in families.items() if f != "mirror"} == {}
 
@@ -652,16 +608,54 @@ class TestTheAgentReadsTheClickHouseRunbook:
         assert optional == []
         assert "OD-08 (a)" in text
         assert "table_name LIKE 'clickhouse.%'" in text
+        # Who ships the copy, who judges it and where the verdict is read.
+        for named in ("ks-rust-worker", "rust_shadow_check", "'rust_shadow'"):
+            assert named in text, named
 
 
-# ─── reconciliation_ch joins the canary ─────────────────────────────────────
+# ─── The two ClickHouse layers and the canary ───────────────────────────────
 
-def _ch_layer_aged(age_seconds):
+def _layer_aged(layer, age_seconds):
     from tests.helpers.canary_payload import _healthy_payload
 
     payload = _healthy_payload()
-    payload["data_quality"]["reconciliation_ch"]["age_seconds"] = age_seconds
+    payload["data_quality"][layer]["age_seconds"] = age_seconds
     return payload
+
+
+def _ch_layer_aged(age_seconds):
+    return _layer_aged("reconciliation_ch", age_seconds)
+
+
+class TestTheCanaryPagesAJudgeThatStopped:
+    """`gold_values_unwatched` is what a night says of itself; a job that never
+    runs says nothing, and this is who notices. Mutation: drop `rust_shadow`
+    from DQ_MAX_AGE_S and the first two fail; set it to a day and the last
+    does, on every night that settles later than the one before."""
+
+    @pytest.mark.parametrize("age, key", [
+        (31 * 3600, "dq_stale:rust_shadow"), (None, "dq_never:rust_shadow")])
+    def test_a_silent_judge_is_paged(self, age, key):
+        from bot import canary
+
+        failures, _ = canary.check_dq_freshness(_layer_aged("rust_shadow", age))
+        assert [k for k, _ in failures] == [key]
+
+    def test_a_layer_gone_from_the_block_is_paged(self):
+        from bot import canary
+
+        payload = _layer_aged("rust_shadow", 3600)
+        del payload["data_quality"]["rust_shadow"]
+        failures, _ = canary.check_dq_freshness(payload)
+        assert [k for k, _ in failures] == ["dq_missing:rust_shadow"]
+
+    def test_the_longest_gap_between_two_nights_is_not(self):
+        """01:05 one night, 04:55 the next."""
+        from bot import canary
+
+        failures, _ = canary.check_dq_freshness(
+            _layer_aged("rust_shadow", ch_rust_shadow.VERDICT_CADENCE_S))
+        assert failures == []
 
 
 class TestTheCanaryPagesReconciliationCh:

@@ -1449,6 +1449,8 @@ HUMAN_CHECK_NAMES: Dict[str, str] = {
     "buyers_missing_for_orders": "orders whose buyer never arrived",
     "order_versions_stalled": "version archive went silent",
     "ch_engines_gold_mismatch": "two engines' Gold differ",
+    "ch_engines_gold_missing": "ClickHouse's Gold lacks cells",
+    "ch_engines_gold_extra": "ClickHouse's Gold has cells Postgres has not",
     "ch_silver_roundtrip": "ClickHouse copy differs",
     "ch_reconcile_pending": "ClickHouse copy lagging",
     "gold_values_unwatched": "Gold not re-checked by a second engine",

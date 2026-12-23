@@ -145,11 +145,12 @@ class TestTheSilverRule:
         """Every Gold measure, in Postgres and ClickHouse, follows
         `is_active_source`; none restates who the buyer is. Mutation: a
         measure that names `buyer_id NOT IN` — a second home for the rule."""
-        from core import ch_silver, pg_gold
+        from core import pg_gold
         from core.warehouse_sql import GOLD_MEASURES
+        from tests.helpers import ch_copy
 
         renderings = [*GOLD_MEASURES.values(), pg_gold.select_sql(), pg_gold.insert_sql(),
-                      *ch_silver.derive_gold_sql()]
+                      *ch_copy.derive_gold_sql()]
         for sql in renderings:
             assert str(OWN) not in sql and "NOT IN" not in sql, sql[:80]
         for expr in GOLD_MEASURES.values():
@@ -157,10 +158,11 @@ class TestTheSilverRule:
 
     def test_the_column_stays_in_both_copies_of_silver(self):
         from core import ch_silver, pg_silver
+        from tests.helpers import ch_copy
 
         assert "is_active_source" in pg_silver.SILVER_COLUMNS
         assert "is_active_source" in ch_silver.SILVER_COLUMNS
-        assert re.search(r"is_active_source\s+Bool,", ch_silver._SILVER_DDL)
+        assert re.search(r"is_active_source\s+Bool,", ch_copy.silver_ddl())
 
 
 # ─── The readers that read around the column ────────────────────────────────

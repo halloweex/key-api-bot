@@ -55,8 +55,13 @@ lines moved with them, by those lines and nothing else:
 `pg_warehouse_dq._row_values_sql()`. Every Gold key is byte for byte what it
 was again.
 
+**Two keys left with К1's last step (2026-12)**: `ch_silver.derive_gold_sql()`,
+ClickHouse's derivation, which the Rust worker alone runs now. Its text is
+frozen in `rust/contract/ch_sync.json`, and
+`tests/unit/test_rust_k1_contract.py` holds the measures under it.
+
 POSTGRES renderings of the Silver rebuild and the recompute (the only ones
-production runs), and the Gold projections for Postgres and ClickHouse. The
+production runs), and Postgres' Gold projection. The
 DuckDB renderings are left out on purpose: DuckDB derives nothing in
 production, and its dialect goes in S14-07 (owner's decision, 2026-10-21: a
 test that pins only DuckDB-side behaviour is not added).
@@ -69,7 +74,7 @@ from typing import Callable, Dict, Tuple
 
 def render() -> Dict[str, object]:
     """Every rendering this module pins, from whichever tree `core` is."""
-    from core import ch_silver, pg_gold, pg_silver, pg_warehouse_dq
+    from core import pg_gold, pg_silver, pg_warehouse_dq
     from core.sql_dialect import POSTGRES
 
     import importlib
@@ -87,7 +92,6 @@ def render() -> Dict[str, object]:
             continue
     assert home is not None, "neither core.warehouse_sql nor core.duckdb_store imports"
 
-    fine, rollup = ch_silver.derive_gold_sql()
     renderers: Dict[str, Callable[[], object]] = {
         "silver_sales_type_case(POSTGRES)":
             lambda: home.silver_sales_type_case(POSTGRES),
@@ -101,9 +105,7 @@ def render() -> Dict[str, object]:
         "pg_warehouse_dq._row_values_sql()": pg_warehouse_dq._row_values_sql,
         "pg_gold.select_sql()": pg_gold.select_sql,
         "pg_gold.insert_sql()": pg_gold.insert_sql,
-        "ch_silver.derive_gold_sql()[0]": lambda: fine,
-        "ch_silver.derive_gold_sql()[1]": lambda: rollup,
-        # Ordered: ClickHouse renders the measures in the dict's own order.
+        # Ordered: both engines render the measures in the dict's own order.
         "GOLD_MEASURES": lambda: tuple(home.GOLD_MEASURES.items()),
     }
     return {name: make() for name, make in renderers.items()}
@@ -545,48 +547,6 @@ RENDERINGS: Dict[str, object] = {
         '    (order_date, sales_type, source_id),\n'
         '    (order_date, sales_type)\n'
         ')'
-    ),
-    'ch_silver.derive_gold_sql()[0]': (
-        '\n'
-        'INSERT INTO gold.daily_revenue_staging\n'
-        '    (date, sales_type, source_id, revenue, orders_count, unique_customers, new_customers, returning_customers, returns_count, returns_revenue, avg_order_value)\n'
-        'SELECT order_date AS date, sales_type, source_id,\n'
-        '    COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0) AS revenue,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) AS orders_count,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND buyer_id IS NOT NULL THEN buyer_id END) AS unique_customers,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND is_new_customer THEN buyer_id END) AS new_customers,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND NOT is_new_customer AND buyer_id IS NOT NULL THEN buyer_id END) AS returning_customers,\n'
-        '    COUNT(DISTINCT CASE WHEN is_return AND is_active_source THEN id END) AS returns_count,\n'
-        '    COALESCE(SUM(CASE WHEN is_return AND is_active_source THEN grand_total END), 0) AS returns_revenue,\n'
-        '    CASE\n'
-        '        WHEN COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) > 0\n'
-        '        THEN COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0)\n'
-        '             / COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END)\n'
-        '        ELSE 0\n'
-        '    END AS avg_order_value\n'
-        'FROM silver.orders\n'
-        'GROUP BY order_date, sales_type, source_id\n'
-    ),
-    'ch_silver.derive_gold_sql()[1]': (
-        '\n'
-        'INSERT INTO gold.daily_revenue_staging\n'
-        '    (date, sales_type, source_id, revenue, orders_count, unique_customers, new_customers, returning_customers, returns_count, returns_revenue, avg_order_value)\n'
-        'SELECT order_date AS date, sales_type, NULL,\n'
-        '    COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0) AS revenue,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) AS orders_count,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND buyer_id IS NOT NULL THEN buyer_id END) AS unique_customers,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND is_new_customer THEN buyer_id END) AS new_customers,\n'
-        '    COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source AND NOT is_new_customer AND buyer_id IS NOT NULL THEN buyer_id END) AS returning_customers,\n'
-        '    COUNT(DISTINCT CASE WHEN is_return AND is_active_source THEN id END) AS returns_count,\n'
-        '    COALESCE(SUM(CASE WHEN is_return AND is_active_source THEN grand_total END), 0) AS returns_revenue,\n'
-        '    CASE\n'
-        '        WHEN COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END) > 0\n'
-        '        THEN COALESCE(SUM(CASE WHEN NOT is_return AND is_active_source THEN grand_total END), 0)\n'
-        '             / COUNT(DISTINCT CASE WHEN NOT is_return AND is_active_source THEN id END)\n'
-        '        ELSE 0\n'
-        '    END AS avg_order_value\n'
-        'FROM silver.orders\n'
-        'GROUP BY order_date, sales_type\n'
     ),
     'GOLD_MEASURES': (
         (

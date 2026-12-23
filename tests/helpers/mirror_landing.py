@@ -11,7 +11,6 @@ CHECKS_BY_MODULE = {
         "reconcile_order_versions",
         "reconcile_buyer_completeness",
     ],
-    "core.ch_silver": ["reconcile_clickhouse"],
     "core.ch_history": ["reconcile_ch_history"],
 }
 

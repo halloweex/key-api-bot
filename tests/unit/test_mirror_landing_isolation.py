@@ -1,11 +1,12 @@
-"""One check that raises must not silence the other five.
+"""One check that raises must not silence the other four.
 
-`dq_mirror_landing` runs six checks in one job — the UTM verdicts'
+`dq_mirror_landing` runs five checks in one job — the UTM verdicts'
 completeness, Gold's two grains, the order archive, the buyers'
-completeness, ClickHouse and its archive. (Seventeen until step 14's S14-12
-deleted the comparisons against DuckDB; eight until the owner's decision O6
-of 2026-11-11 stopped checking the vitrina; seven until the bot's state, its
-copy and comparison deleted on 2026-11-19.) It used to wrap all
+completeness and ClickHouse's copy of the archive. (Seventeen until step 14's
+S14-12 deleted the comparisons against DuckDB; eight until the owner's decision
+O6 of 2026-11-11 stopped checking the vitrina; seven until the bot's state, its
+copy and comparison deleted on 2026-11-19; six until К1's last step gave
+ClickHouse's Silver and Gold to the night.) It used to wrap all
 of them in ONE try, so an exception anywhere skipped every check after it, and
 the alert gate's `and not error_message` then withheld the page for any
 CRITICAL already found above the failure.
@@ -55,9 +56,9 @@ def check_order() -> list:
 
 
 class TestEveryCheckIsIsolated:
-    def test_all_six_run_through_check_and_each_exactly_once(self):
+    def test_all_five_run_through_check_and_each_exactly_once(self):
         assert check_order() == ALL_CHECKS
-        assert len(check_order()) == len(set(check_order())) == 6
+        assert len(check_order()) == len(set(check_order())) == 5
 
 
 def _critical(name):
@@ -120,14 +121,29 @@ class TestOneRaisingCheckSilencesNothing:
         assert run.held == set()
 
     @pytest.mark.asyncio
-    async def test_clickhouse_raising_files_gold_unwatched(self):
-        """OD-08: a raise leaves the comparison nothing to return, so the job
-        files `gold_values_unwatched` itself — CRITICAL, it pages."""
-        run = await run_mirror_landing(
-            {"reconcile_clickhouse": RuntimeError("ClickHouse refused")})
-        assert [i.check_name for i in run.persisted["issues"]] == ["gold_values_unwatched"]
-        assert run.persisted["issues"][0].severity is Severity.CRITICAL
-        assert run.pages == [["gold_values_unwatched"]]
+    async def test_the_morning_asks_clickhouse_nothing_but_its_archive(self, monkeypatch):
+        """It shipped a copy of its own before it compared, so it judged
+        Python's derivation and never the worker's. The night judges the copy
+        (`core/ch_rust_shadow.py`), and two verdicts under one name would hold
+        and clear each other's pages. Mutation: ship, derive or read Silver or
+        Gold in the job again."""
+        from core import ch_common
+
+        asked = []
+
+        async def execute(sql):
+            asked.append(sql)
+            return ""
+
+        monkeypatch.setenv("KS_CH_URL", "http://127.0.0.1:1")
+        for module in ("core.ch_common.execute", "core.ch_history._execute",
+                       "core.ch_rust_shadow._execute"):
+            monkeypatch.setattr(module, execute)
+        run = await run_mirror_landing({})
+        # The archive's own check is stubbed here, so nothing at all is asked.
+        assert asked == [] and ch_common.configured()
+        assert run.result["checks_run"][-1] == "reconcile_ch_history"
+        assert run.persisted["issues"] == []
 
 
 class TestTheUtmCompletenessCheckRunsAsProductionRunsIt:
