@@ -8,13 +8,15 @@ nothing live, until the switch's half is uncommented on its own yes. The K1
 harness ships the shadow as both logins, so a grant they lack fails there; a
 grant nobody needs fails here.
 
-К2's shadow tables and its journal are the one named exception: revision
-0041 creates them and grants them, as ks_app, which owns them, so this file
-grants none of them. Each K2 harness runs the revision's statements too,
-and the worker writes the shadows there as this login. A landing module
-renders its statements from its `SHADOW_*` constants, so no statement's text
-names a table; the guard reads the names from those constants and holds them
-to the harnesses' grants and the revision's.
+What К2's live write needs is the one named exception: the migrations grant
+it, as ks_app, which owns the tables — 0041 the journal its batches come
+through, 0042 the landings and what is written beside them, 0044 the
+catalogue's history — so this file grants none of it. A landing module renders
+its statements from its `LIVE_*` constants, so no statement's text names a
+table; the guard reads the statements from the contracts (`rust/contract/`),
+which the crate's own tests hold the sources to, and holds them to what the
+revisions up to the head leave granted. The shadow К2 was proven on is not
+among it: revision 0051 dropped its tables, and their grants with them.
 
 К3's shadow is the second: revision 0049 creates and grants the shadows of
 what `pg_warehouse_derive` writes, and the derivation's statements are
@@ -32,6 +34,8 @@ from pathlib import Path
 
 import yaml
 
+from tests import migration_replay as replay
+
 REPO = Path(__file__).resolve().parents[2]
 SQL = (REPO / "deploy" / "rust" / "ks_rust_worker.sql").read_text()
 STATEMENTS = re.sub(r"--[^\n]*", "", SQL)
@@ -41,28 +45,17 @@ SOURCES = "\n".join(
     p.read_text()
     for crate in ("ks-core", "ks-worker")
     for p in sorted((REPO / "rust/crates" / crate / "src").rglob("*.rs")))
-# К2's shadows, read from each landing module's `SHADOW_*` table constants
-# (its state row, `rust_shadow.<schema>.<table>`, is no table).
 LANDING = REPO / "rust/crates/ks-worker/src/landing"
-LANDING_SHADOWS = {
-    name
-    for p in sorted(LANDING.glob("*.rs"))
-    for name in re.findall(r'^pub const SHADOW_[A-Z_]+: &str = "([a-z_]+\.[a-z_]+)";',
-                           p.read_text(), re.M)}
-# The landing modules.
-K2_LANDINGS = ("buyers.rs", "categories.rs", "expense_types.rs", "managers.rs", "offers.rs",
-               "orders.rs", "products.rs", "stocks.rs")
 
-
-# The revision that brought К2's shadow and journal to production, and grants
-# them: the tables this file leaves to it.
+# The revision that made К2's journal and its shadow, and granted both: the
+# journal is what is left of them.
 REVISION = REPO / "migrations" / "versions" / "0041_k2_shadow.py"
 JOURNAL_TABLES = {"meta.k2_journal", "meta.k2_payloads"}
-# К2 step 4's revision grants the live tables the worker writes when a landing
-# is switched to it, and what its live loop reads (`k2_live.rs`); 0044 adds the
-# catalogue's history, which the live products write keeps after it
-# (`catalogue_versions.rs`). Its EXECUTE on the record's two functions names
-# no table: the worker reaches `meta.chain_watermarks` only through them.
+# К2 step 4's revision grants the live tables the worker writes, and what its
+# live loop reads (`k2_live.rs`); 0044 adds the catalogue's history, which the
+# live products write keeps after it (`catalogue_versions.rs`). Its EXECUTE on
+# the record's two functions names no table: the worker writes
+# `meta.chain_watermarks` only through them.
 LIVE_REVISION = REPO / "migrations" / "versions" / "0042_k2_live.py"
 CATALOGUE_REVISION = REPO / "migrations" / "versions" / "0044_k2_catalogue_live.py"
 
@@ -87,7 +80,7 @@ _SCRIPT_SELECT = {
     for clause in re.findall(r"GRANT\s+SELECT\s+ON\s+(.*?)\s+TO\s+ks_rust_worker\s*;",
                              STATEMENTS, re.S)
     for name in clause.split(",")}
-REVISION_TABLES = LANDING_SHADOWS | JOURNAL_TABLES | (LIVE_GRANTED - _SCRIPT_SELECT)
+REVISION_TABLES = JOURNAL_TABLES | (LIVE_GRANTED - _SCRIPT_SELECT)
 # What those revisions grant the worker to write: the live orders' write
 # inserts into `app.order_versions`, whose SELECT is this file's, and the
 # grant to insert there is 0042's. This file grants writes on the state rows
@@ -135,15 +128,18 @@ def _revision():
     return _load(REVISION, "k2_shadow_revision")
 
 
+def _without_tests(path: Path) -> str:
+    """The file up to its own tests module."""
+    return re.split(r"^#\[cfg\(test\)\]\nmod \w+ \{", path.read_text(), maxsplit=1,
+                    flags=re.M)[0]
+
+
 def _module_source(module: str) -> str:
     """A landing module's text with its submodules': `orders.rs` with
     `orders/*.rs`, where its live write lives."""
     path = LANDING / module
-    nested = LANDING / path.stem
-    texts = [path.read_text()]
-    if nested.is_dir():
-        texts += [p.read_text() for p in sorted(nested.rglob("*.rs"))]
-    return "\n".join(texts)
+    nested = sorted((LANDING / path.stem).rglob("*.rs"))
+    return "\n".join(_without_tests(p) for p in (path, *nested))
 
 
 def _granted(kind: str) -> set:
@@ -157,102 +153,149 @@ def test_select_is_granted_on_what_the_worker_reads_and_the_state_it_updates():
     read = set(re.findall(READS, SOURCES))
     written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)",
                              SOURCES))
-    written |= LANDING_SHADOWS
     assert read and written, "no statement found in the worker's sources"
-    # ON CONFLICT … DO UPDATE reads the row it updates. К2's shadows and
-    # journal are the revision's: test_k2s_shadows_and_journal_are_the_revisions.
+    # ON CONFLICT … DO UPDATE reads the row it updates. What К2's live write
+    # needs is the revisions': test_the_worker_holds_what_k2s_live_write_needs.
     assert _granted("SELECT") == (read | written) - REVISION_TABLES
 
 
 def test_insert_and_update_on_exactly_what_it_writes():
     written = set(re.findall(r"\b(?:INTO|UPDATE)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)",
                              SOURCES))
-    written |= LANDING_SHADOWS
     assert _granted(r"INSERT,\s*UPDATE") == (
         written - REVISION_TABLES - LIVE_WRITE_GRANTED) == {"meta.mirror_state"}
     # The one write a revision grants on a table this file grants SELECT on.
     assert written & _SCRIPT_SELECT & LIVE_WRITE_GRANTED == {"app.order_versions"}
 
 
-def test_k2s_shadows_and_journal_are_the_revisions():
-    """Each К2 shadow is granted by revision 0041 and by nothing in this file.
-    The journal is read, and only its stamp written."""
+def _granted_at_head() -> dict:
+    """What the revisions up to the head leave the worker, name by name: a
+    table dropped takes its grants with it."""
+    from core.pg import REQUIRED_REVISION
+
+    held: dict = {}
+    for module in replay.lineage(REQUIRED_REVISION):
+        for sql in replay.statements(module, "upgrade"):
+            for gone in re.findall(r"DROP (?:TABLE|SEQUENCE) IF EXISTS (\S+)", sql):
+                held.pop(gone, None)
+            for verb, privileges, names in re.findall(
+                    r"\b(GRANT|REVOKE) ([^']+?) ON (?:SCHEMA |SEQUENCE )?([\w., ]+?) "
+                    r"(?:TO|FROM) ks_rust_worker\b", sql):
+                for name in names.split(", "):
+                    mine = held.setdefault(name, set())
+                    each = set(re.findall(r"[A-Z]+(?: \([^)]*\))?", privileges))
+                    mine.update(each) if verb == "GRANT" else mine.difference_update(each)
+    return held
+
+
+def _live_statements() -> set:
+    """Every statement К2's live writes send, as their contracts keep it."""
+    found: set = set()
+
+    def walk(value):
+        if isinstance(value, str):
+            found.add(value)
+        elif isinstance(value, (dict, list)):
+            for each in value.values() if isinstance(value, dict) else value:
+                walk(each)
+
+    for module in LIVE_WRITES:
+        contract = json.loads(
+            (REPO / "rust/contract" / module.replace(".rs", ".json")).read_text())
+        walk({key: value for key, value in contract.items()
+              if key.endswith("_sql") or "transaction" in key or key == "capture"})
+    return found
+
+
+def _privileges(statements) -> dict:
+    """What the statements use, table by table. A row that is updated,
+    deleted or locked is found first, so it is read too."""
+    need: dict = {}
+    for sql in statements:
+        upserts = {"SELECT", "UPDATE"} if "DO UPDATE" in sql else set()
+        for verb, uses in (("INSERT INTO", {"INSERT"} | upserts),
+                           ("UPDATE", {"SELECT", "UPDATE"}), ("DELETE FROM", {"DELETE"}),
+                           ("LOCK TABLE", {"MAINTAIN"})):
+            for table in re.findall(rf"\b{verb}\s+([a-z_]+\.[a-z_]+)", sql):
+                need.setdefault(table, set()).update(uses)
+        for table in re.findall(READS, sql):
+            need.setdefault(table, set()).update(
+                {"SELECT", "UPDATE"} if "FOR UPDATE" in sql else {"SELECT"})
+    return need
+
+
+def test_no_k2_shadow_is_granted_or_named_any_more():
+    """Kills: a shadow's table made again or granted by a revision after 0051,
+    and a statement of the worker's, or a grant here, that still names one."""
     revision = _revision()
-    assert set(revision.SHADOWS) == LANDING_SHADOWS
-    assert all(shadow.endswith("_rust") for shadow in revision.SHADOWS)
-    assert set(revision.SHADOW_GRANTS) == {
-        "GRANT USAGE ON SCHEMA bronze TO ks_rust_worker",
-        # A buyer's contacts are deleted and written again, never updated.
-        "GRANT SELECT, INSERT, DELETE ON bronze.buyer_contacts_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.buyers_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.categories_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.expense_types_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.managers_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.offers_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.orders_rust TO ks_rust_worker",
-        # A line's id is positional: an order's lines are deleted and laid
-        # down again, so the lines' shadow is deleted from.
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON bronze.order_products_rust TO ks_rust_worker",
-        # What KeyCRM no longer lists under an order is deleted (O2 (a)).
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON bronze.expenses_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.products_rust TO ks_rust_worker",
-        "GRANT SELECT, INSERT, UPDATE ON bronze.offer_stocks_rust TO ks_rust_worker",
-        # The baseline is only ever inserted: ON CONFLICT DO NOTHING.
-        "GRANT SELECT, INSERT ON app.manager_classifications_rust TO ks_rust_worker",
-        # The movements are only ever inserted, from the shadow's own
-        # allocator, which the floor reads and sets.
-        "GRANT SELECT, INSERT ON app.stock_movements_rust TO ks_rust_worker",
-        "GRANT USAGE, SELECT, UPDATE ON SEQUENCE app.stock_movements_rust_id_seq "
-        "TO ks_rust_worker",
-    }
-    assert set(revision.JOURNAL_GRANTS) == {
-        "GRANT SELECT ON meta.k2_journal, meta.k2_payloads TO ks_rust_worker",
-        "GRANT UPDATE (replayed_at, answer) ON meta.k2_journal TO ks_rust_worker",
-    }
-    replay = (REPO / "rust/crates/ks-worker/src/k2_replay.rs").read_text()
-    assert replay.count("UPDATE meta.k2_journal") == 1
-    assert '"UPDATE meta.k2_journal SET replayed_at = now(), answer = $2::jsonb ' in replay
-    assert "bronze" not in STATEMENTS
-    for module in K2_LANDINGS:
-        source = (LANDING / module).read_text()
-        assert "LazyLock::new(|| upsert_sql(SHADOW_TABLE))" in source, module
-    managers = (LANDING / "managers.rs").read_text()
-    assert "LazyLock::new(|| baseline_sql(SHADOW_TABLE, SHADOW_CLASSIFICATIONS))" in managers
-    buyers = (LANDING / "buyers.rs").read_text()
-    assert "LazyLock::new(|| delete_contacts_sql(SHADOW_CONTACTS))" in buyers
-    assert "LazyLock::new(|| insert_contact_sql(SHADOW_CONTACTS))" in buyers
-    orders = (LANDING / "orders.rs").read_text()
-    for rendered in ("stored_sql(SHADOW_TABLE)", "lines_delete_sql(SHADOW_LINES)",
-                     "lines_insert_sql(SHADOW_LINES)", "expenses::stored_sql(SHADOW_EXPENSES)",
-                     "expenses::delete_sql(SHADOW_EXPENSES)",
-                     "expenses::upsert_sql(SHADOW_EXPENSES)"):
-        assert f"LazyLock::new(|| {rendered})" in orders, rendered
-    stocks = (LANDING / "stocks.rs").read_text()
-    for rendered in ("levels_sql(SHADOW_TABLE)", "products_sql(offers::SHADOW_TABLE)",
-                     "movements_sql(SHADOW_MOVEMENTS)",
-                     "floor_sql(SHADOW_MOVEMENTS, MOVEMENT_SEQUENCE)"):
-        assert f"LazyLock::new(|| {rendered})" in stocks, rendered
-    offers = (LANDING / "offers.rs").read_text()
-    assert "LazyLock::new(|| synced_sql(SHADOW_TABLE))" in offers
-    for rendered_live in ("upsert_sql(LIVE_TABLE)", "baseline_sql(LIVE_TABLE",
-                          "delete_contacts_sql(LIVE", "insert_contact_sql(LIVE",
-                          "stored_sql(LIVE_TABLE)", "lines_delete_sql(LIVE_LINES)",
-                          "lines_insert_sql(LIVE_LINES)", "stored_sql(LIVE_EXPENSES)",
-                          "delete_sql(LIVE_EXPENSES)", "upsert_sql(LIVE_EXPENSES)",
-                          "synced_sql(LIVE_", "levels_sql(LIVE_",
-                          "products_sql(offers::LIVE_", "movements_sql(LIVE_",
-                          "floor_sql(LIVE_", "LIVE_SEQUENCE)"):
-        for module in K2_LANDINGS:
-            if rendered_live in _module_source(module):
-                ported = LIVE_WRITES.get(module, ("", ()))[1]
-                assert any(rendered_live in mine for mine in ported), (module, rendered_live)
-    # A live write is handed over only for a landing Python knows the worker
-    # writes, and every live table such a write names is granted by 0042.
+    gone = {*revision.SHADOWS, "app.stock_movements_rust_id_seq"}
+    assert len(gone) == 14
+    granted = _granted_at_head()
+    assert not gone & set(granted)
+    k3 = _load(K3_REVISION, "k3_shadow_revision")
+    assert {name for name in granted if "_rust" in name} == {
+        *k3.SHADOWS.values(), k3.VERDICTS_SEQUENCE}
+    assert not [name for name in gone if name in SOURCES or name in SQL]
+
+
+def test_the_worker_holds_what_k2s_live_write_needs():
+    """Table by table, what the live writes' statements use is what the
+    worker's login is granted, by the revisions up to the head and its own
+    script. Kills: a grant lost on the way to the head — the worker would
+    refuse every batch of that landing, and nobody else writes one — and one
+    nothing uses."""
+    need = _privileges(_live_statements())
+    # The catalogue's record of its instants is written through 0044's two
+    # functions, which run as ks_app: the worker may write no row of the table
+    # that holds the switches, which are a person's (К0).
+    assert need.pop("meta.chain_watermarks") == {"INSERT", "SELECT", "UPDATE"}
+    granted = _granted_at_head()
+    for table in _granted("SELECT"):
+        granted.setdefault(table, set()).add("SELECT")
+    for table in _granted(r"INSERT,\s*UPDATE"):
+        granted.setdefault(table, set()).update({"INSERT", "UPDATE"})
+    assert granted["meta.chain_watermarks"] == {"SELECT"}
+    # The ids of what it appends are drawn, and the movements' allocator is
+    # read and set by the floor.
+    assert need.pop("app.stock_movements_id_seq") == {"SELECT"}
+    assert granted["app.stock_movements_id_seq"] == {"SELECT", "UPDATE", "USAGE"}
+    assert granted["app.order_versions_id_seq"] == {"USAGE"}
+    assert granted["app.catalogue_versions_id_seq"] == {"USAGE"}
+    assert {table: granted.get(table) for table in need} == need
+    # Every landing's tables are among them, and every schema they live in.
+    assert {t.removesuffix("_rust") for t in _revision().SHADOWS} <= set(need)
+    assert all("USAGE" in granted[table.split(".")[0]] for table in need)
+    assert "bronze" not in STATEMENTS, "the landings are the revisions' to grant"
+
+
+def test_the_worker_reads_the_journal_and_stamps_it_and_no_more():
+    """A batch and its payloads are read; its claim, and its answer with the
+    instant, are written. Kills: a statement that writes another column, which
+    the login would be refused, and a grant to delete, which is the trim's."""
+    granted = _granted_at_head()
+    assert granted["meta.k2_payloads"] == {"SELECT"}
+    assert granted["meta.k2_journal"] == {
+        "SELECT", "UPDATE (claimed_at)", "UPDATE (replayed_at, answer)"}
+    live = re.sub(r"\\\n\s*", "", _without_tests(LANDING.parent / "k2_live.rs"))
+    written = re.findall(r"UPDATE meta\.k2_journal(?: \w+)? SET (.+?)(?: FROM | WHERE )", live)
+    assert len(written) == 2
+    assert {column for each in written for column in re.findall(r"(\w+) = ", each)} == {
+        "claimed_at", "replayed_at", "answer"}
+
+
+def test_a_landing_module_renders_the_live_statements_known_here_and_no_other():
+    """Kills: a live table written by a statement `LIVE_WRITES` does not list,
+    a landing Python hands over and the worker does not write, and a live table
+    0042 does not grant."""
     from core import k2_journal
 
-    assert set(k2_journal.LANDINGS) == {landing for landing, _ in LIVE_WRITES.values()}
-    for module in LIVE_WRITES:
+    assert {p.name for p in LANDING.glob("*.rs")} - {"mod.rs"} == set(LIVE_WRITES)
+    assert {landing for landing, _ in LIVE_WRITES.values()} == set(k2_journal.LANDINGS)
+    for module, (_, known) in LIVE_WRITES.items():
         source = _module_source(module)
+        rendered = re.findall(
+            r"\b((?:\w+::)?\w+_sql\((?:\w+::)?LIVE_\w+(?:, LIVE_\w+)*\))", source)
+        assert set(rendered) == set(known), module
         for table in re.findall(r'^pub const LIVE_[A-Z_]*: &str = "([a-z_]+\.[a-z_]+)";',
                                 source, re.M):
             assert table in LIVE_GRANTED, (module, table)

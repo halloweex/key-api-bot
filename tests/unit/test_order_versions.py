@@ -129,7 +129,10 @@ class TestTheTableIsWhereItsMeaningPutsIt:
         """`REQUIRED_REVISION` is what makes deploying `web` before `migrate`
         fail closed instead of writing into a table that is not there.
 
-        The pin moves with the head migration — 0047 since KeyCRM's payment
+        The pin moves with the head migration — 0051 since К2's shadow was
+        dropped (its thirteen `*_rust` tables, which the downgrade makes again,
+        empty), after 0050, the stock by warehouse, 0049, К3's shadow, and
+        0048, KeyCRM's stock movements, after 0047, KeyCRM's payment
         journal, the entries no order carries (`bronze.finance_payments`,
         whose downgrade keeps it), after 0046, the bank
         statement KeyCRM holds (`bronze.bank_transactions`, whose downgrade
@@ -142,9 +145,9 @@ class TestTheTableIsWhereItsMeaningPutsIt:
         spend imported from Meta (two tables in `app` and one in `bronze`, whose
         downgrade keeps them), after 0042, К2's live write (two columns of
         the worker's journal and its grants on the live tables, whose
-        downgrade drops and revokes them), 0041, К2's shadow (thirteen
-        `*_rust` tables and the journal the Rust worker replays, whose
-        downgrade drops them), 0040, a promotion
+        downgrade drops and revokes them), 0041, К2's shadow and the journal
+        the Rust worker's batches go through (whose downgrade drops both),
+        0040, a promotion
         recorded from an SMS send (`sms_auto` in the source's CHECK, whose
         downgrade refuses while such a version exists), 0039, the
         promotions calendar (three tables and a sequence in `app`, whose
@@ -165,7 +168,7 @@ class TestTheTableIsWhereItsMeaningPutsIt:
         Moving it obliges the deploy to run `migrate` before `web`, which
         `docker compose up -d` does and the workflow then checks with
         `docker wait ks-migrate`."""
-        assert pg.REQUIRED_REVISION == "0050_warehouse_stocks"
+        assert pg.REQUIRED_REVISION == "0051_k2_shadow_drop"
 
     def test_money_keeps_the_scale_it_has_everywhere_else(self):
         """NUMERIC(12,2), as in `bronze.orders` and as DECIMAL(12,2) in DuckDB.

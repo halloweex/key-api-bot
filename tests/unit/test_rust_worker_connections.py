@@ -6,13 +6,13 @@ pool (`PgSettings::pool`, at most `KS_PG_POOL_MAX`, the rust-worker
 service's environment in docker-compose.yml) and the lease
 (`PgAdvisoryLease::try_acquire`, a connection of its own for the length of a
 run). `run` builds one pool, takes leases only in its own loop, which awaits
-the copy, the shadow's replay and the derivation's shadow in turn, so one
-lease at a time, and spawns nothing but the К2 live loop, which runs on that
-pool. So the pool's size plus one lease must fit the limit.
+the copy and the derivation's shadow in turn, so one lease at a time, and
+spawns nothing but the К2 live loop, which runs on that pool. So the pool's
+size plus one lease must fit the limit.
 
 Kills: #444, whose live loop built a pool of two beside the main pool's two
 and the lease's one. The login refused the fifth session, and from that
-deploy on 2026-12-05 the shadow's replay could not connect.
+deploy on 2026-12-05 the replay of К2's shadow could not connect.
 """
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def test_only_the_run_loop_takes_a_lease():
             assert "PgAdvisoryLease" not in _code(path), path.name
     leasing = {name for name in re.findall(r"async fn (\w+)\(", MAIN)
                if "PgAdvisoryLease" in _body(MAIN, f"async fn {name}(")}
-    assert leasing == {"run_once", "replay_k2", "derive_shadow"}
+    assert leasing == {"run_once", "derive_shadow"}
     # Each awaited in the loop's turn, never spawned beside it.
     run = _body(MAIN, "async fn run() -> ExitCode")
     for name in leasing:

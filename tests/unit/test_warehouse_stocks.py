@@ -163,11 +163,14 @@ class TestTheWatch:
 class TestTheRevision:
     REV = replay.VERSIONS / "0050_warehouse_stocks.py"
 
-    def test_it_follows_0049_and_is_the_head_the_code_requires(self):
+    def test_it_follows_0049_and_is_in_the_lineage_the_code_requires(self):
+        """It was the head until 0051, which drops К2's shadow
+        (`tests/unit/test_k2_shadow_drop_revision.py`)."""
         from core import pg
 
         rev = replay.load(self.REV)
-        assert (rev.down_revision, rev.revision) == ("0049_k3_shadow", pg.REQUIRED_REVISION)
+        assert (rev.down_revision, rev.revision) == ("0049_k3_shadow", "0050_warehouse_stocks")
+        assert rev.revision in [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
 
     def test_it_creates_two_tables_and_the_downgrade_keeps_them(self):
         rev = replay.load(self.REV)

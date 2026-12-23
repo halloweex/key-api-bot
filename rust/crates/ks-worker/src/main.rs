@@ -3,15 +3,7 @@
 //!
 //! ```text
 //! ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
-//! ks-worker buyers --payloads FILE
-//! ks-worker expense-types --payloads FILE
-//! ks-worker managers --payloads FILE
-//! ks-worker categories --payloads FILE
-//! ks-worker orders --payloads FILE [--force-update] [--skip-products]
-//! ks-worker products --payloads FILE
-//! ks-worker offers --payloads FILE
-//! ks-worker stocks --payloads FILE
-//! ks-worker k2-replay [--max N]
+//! ks-worker k2-live
 //! ks-worker gender --names FILE
 //! ks-worker gender-check
 //! ks-worker catalogue-versions --accept-mass-retirement
@@ -57,39 +49,6 @@
 //! or `{"error": …}` and exit 1. Every products write keeps the history by
 //! itself, guard and all.
 //!
-//! `expense-types` is К2's first table (`ks_worker::landing::expense_types`):
-//! the KeyCRM payloads in FILE, a JSON list as Python's full sync hands it
-//! to `upsert_expense_types`, written into the shadow beside chain 6a's
-//! dictionary and never into the dictionary. Its answer on stdout is in
-//! `full_sync`'s keys, `{"expense_types": n}` or `{"expense_types_error":
-//! …}`, exit 1 on a refusal. Nothing schedules it: the harness runs it, and
-//! the journal of KeyCRM's answers it will replay comes with a migration.
-//!
-//! `managers` is the second (`ks_worker::landing::managers`), the same way:
-//! the users KeyCRM lists, as the managers step hands them to
-//! `upsert_managers`, written into the shadows beside chain 5's two tables,
-//! `{"managers": n}` or `{"managers_error": …}`. `categories` is the third
-//! (`ks_worker::landing::categories`): the tree the full sync hands to
-//! `upsert_categories`, into the shadow beside chain 6's categories,
-//! `{"categories": n}` or `{"categories_error": …}`. `products` is the
-//! fourth (`ks_worker::landing::products`), the catalogue the hourly step
-//! hands to `upsert_products`, `{"products": n}` or `{"products_error": …}`. `offers` opens chain 1
-//! (`ks_worker::landing::offers`): the offer→product map the inventory step
-//! hands to `upsert_offers`, `{"offers": n}` or `{"offers_error": …}`. `stocks`
-//! follows (`ks_worker::landing::stocks`): the levels the same step hands to
-//! `upsert_stocks` and the movements they imply, `{"stocks": n}` or
-//! `{"stocks_error": …}`.
-//! `orders` opens chain 3 (`ks_worker::landing::orders`): a page of orders as
-//! the sync hands it to `upsert_orders_with_expenses`, headers, lines and
-//! expenses into the shadows beside chain 3's three tables, with that
-//! function's two flags; its answer carries `UpsertResult`'s counts and the
-//! expenses', `{"orders": n, …, "expenses": n, "expenses_deleted": n}`, or
-//! `{"orders_error": …}`.
-//! `buyers` is chain 4's (`ks_worker::landing::buyers`): the buyers the
-//! buyers step fetches by id and hands to `upsert_buyers`, into the shadows
-//! beside `bronze.buyers` and `bronze.buyer_contacts`, `{"buyers": n}` or
-//! `{"buyers_error": …}`.
-//!
 //! `ch-sync` is one run, its answer on stdout: Python's keys
 //! (`_run_ch_sync`'s result) when it ran, exit 1 when either half failed; or
 //! a skip record in К0's shape — `{"skipped": true, "reason": …}` — exit 0,
@@ -103,16 +62,13 @@
 //! takes its lease — `ch_sync` for live, `ch_sync:shadow` for the shadow —
 //! and a lease another process holds is `lease_held`.
 //!
-//! `k2-replay` is one pass over the journal of what Python's К2 writers were
-//! handed (`ks_worker::k2_replay`), into the shadows, under the lease
-//! `k2:shadow`; its answer on stdout, exit 1 on an error.
-//!
 //! `run` is the long-running worker: an hourly tick, as `IntervalTrigger(hours=1)`
 //! fires — the first an hour after the start — each tick asking the switch
 //! afresh, and running the shadow too when `KS_WORKER_SHADOW` lists
-//! `ch_sync`; when it lists `k2`, the К2 journal replayed every minute; and
-//! when it lists `derive`, the derivation's shadow asked every minute, as
-//! `pg_warehouse_derive` is.
+//! `ch_sync`; when it lists `derive`, the derivation's shadow asked every
+//! minute, as `pg_warehouse_derive` is; and beside them, whatever it lists,
+//! the К2 batches Python hands over written as they come
+//! (`ks_worker::k2_live`). `k2-live` is that last part alone, until a signal.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -131,23 +87,12 @@ use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
 use ks_worker::derive;
 use ks_worker::gender::{self, Classifier};
 use ks_worker::k2_live;
-use ks_worker::k2_replay;
-use ks_worker::landing::Landing;
 use ks_worker::utm;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const USAGE: &str = "usage:
   ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
-  ks-worker buyers --payloads FILE
-  ks-worker expense-types --payloads FILE
-  ks-worker managers --payloads FILE
-  ks-worker categories --payloads FILE
-  ks-worker orders --payloads FILE [--force-update] [--skip-products]
-  ks-worker products --payloads FILE
-  ks-worker offers --payloads FILE
-  ks-worker stocks --payloads FILE
-  ks-worker k2-replay [--max N]
   ks-worker k2-live
   ks-worker gender --names FILE
   ks-worker gender-check
@@ -159,12 +104,16 @@ const USAGE: &str = "usage:
 /// Which jobs the long-running worker shadows.
 const SHADOW_ENV: &str = "KS_WORKER_SHADOW";
 const PERIOD: Duration = Duration::from_secs(3600);
-/// The most К2 batches one minute's pass replays; the rest wait a minute.
-const REPLAY_PER_TICK: u64 = 500;
 
 /// Whether `KS_WORKER_SHADOW` lists `name`.
 fn shadows(name: &str) -> bool {
-    config::trimmed(SHADOW_ENV).is_some_and(|jobs| jobs.split(',').any(|job| job.trim() == name))
+    config::trimmed(SHADOW_ENV).is_some_and(|jobs| lists(&jobs, name))
+}
+
+/// Whether `jobs`, names between commas, lists `name`. A name nothing asks
+/// about does nothing.
+fn lists(jobs: &str, name: &str) -> bool {
+    jobs.split(',').any(|job| job.trim() == name)
 }
 
 struct Once {
@@ -278,35 +227,6 @@ async fn run_once(
     result
 }
 
-/// One pass over the К2 journal under its lease, `k2:shadow` (К0): the seed
-/// and the night's judge take it to keep the shadows still while they read.
-async fn replay_k2(settings: &PgSettings, pool: &PgPool, limit: u64) -> Value {
-    let name = lease_name(k2_replay::NAME, true);
-    let lease = match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
-        .try_acquire(&name)
-        .await
-    {
-        Ok(Some(lease)) => lease,
-        Ok(None) => {
-            return json!({
-                "skipped": true,
-                "reason": "lease_held",
-                "lease": name,
-                "lease_key": lease_key(&name).to_string(),
-            });
-        }
-        Err(error) => return json!({ "error": error.to_string() }),
-    };
-    let answer = match k2_replay::replay(pool, settings.timeout, limit).await {
-        Ok(outcome) => outcome.answer(),
-        Err(error) => json!({ "error": error.to_string() }),
-    };
-    if let Err(error) = lease.release().await {
-        tracing::warn!("{name}: {error}");
-    }
-    answer
-}
-
 /// One run of the derivation's shadow under its lease, `derive:shadow` (К0),
 /// so a run by hand and the loop's never overlap. A lease held elsewhere is
 /// К0's skip record.
@@ -358,39 +278,6 @@ fn derive_failed(answer: &Value) -> bool {
     ]
     .iter()
     .any(|pointer| answer.pointer(pointer).and_then(Value::as_str) == Some("error"))
-}
-
-/// `k2-replay [--max N]`: one pass, its answer on stdout; exit 1 on an error.
-async fn k2_replay_once(args: &[String]) -> ExitCode {
-    let limit = match args {
-        [] => u64::MAX,
-        [flag, value] if flag == "--max" => match value.parse::<u64>() {
-            Ok(limit) => limit,
-            Err(_) => {
-                eprintln!("--max needs a count\n{USAGE}");
-                return ExitCode::from(2);
-            }
-        },
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
-    let answer = match PgSettings::from_env() {
-        Err(error) => json!({ "error": error.to_string() }),
-        Ok(settings) => {
-            let pool = settings.pool();
-            let answer = replay_k2(&settings, &pool, limit).await;
-            pool.close().await;
-            answer
-        }
-    };
-    println!("{answer}");
-    if answer.get("error").is_some() {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
 }
 
 async fn accept_mass_retirement(args: &[String]) -> ExitCode {
@@ -459,56 +346,6 @@ async fn once(args: &[String]) -> ExitCode {
     }
     println!("{result}");
     if has_error(&result) {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-/// `--payloads FILE`, and for the orders their two flags.
-fn landing_options(landing: Landing, args: &[String]) -> Option<(PathBuf, Landing)> {
-    let mut path = None;
-    let mut landing = landing;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match (arg.as_str(), &mut landing) {
-            ("--payloads", _) if path.is_none() => path = Some(PathBuf::from(args.next()?)),
-            ("--force-update", Landing::Orders(mode)) => mode.force_update = true,
-            ("--skip-products", Landing::Orders(mode)) => mode.skip_products = true,
-            _ => return None,
-        }
-    }
-    Some((path?, landing))
-}
-
-/// One К2 table, once: the payloads in `--payloads FILE` into the shadow
-/// beside it. A file that cannot be read is a usage error (exit 2) and
-/// touches nothing; a file that is not a JSON list is a refusal, counted on
-/// the shadow's state row like any other.
-async fn landing_once(landing: Landing, args: &[String]) -> ExitCode {
-    let Some((path, landing)) = landing_options(landing, args) else {
-        eprintln!("{} needs --payloads FILE\n{USAGE}", landing.command());
-        return ExitCode::from(2);
-    };
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!("--payloads {}: {error}", path.display());
-            return ExitCode::from(2);
-        }
-    };
-    let error_key = landing.error_key();
-    let answer = match PgSettings::from_env() {
-        Err(error) => json!({ error_key: error.to_string() }),
-        Ok(settings) => {
-            let pool = settings.pool();
-            let answer = landing.ship_text(&pool, settings.timeout, &bytes).await;
-            pool.close().await;
-            answer
-        }
-    };
-    println!("{answer}");
-    if answer.get(error_key).is_some() {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -748,7 +585,6 @@ async fn run() -> ExitCode {
         }
     };
     let shadow = shadows(JOB_ID);
-    let k2 = shadows(k2_replay::NAME);
     // The floor is read once, as the scheduler reads it at registration.
     let derive_floor = if shadows(derive::NAME) {
         let floor = derive::floor_from_env();
@@ -766,11 +602,6 @@ async fn run() -> ExitCode {
     let pool = settings.pool();
     let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut replays = tokio::time::interval_at(
-        tokio::time::Instant::now() + k2_replay::PERIOD,
-        k2_replay::PERIOD,
-    );
-    replays.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut derives =
         tokio::time::interval_at(tokio::time::Instant::now() + derive::PERIOD, derive::PERIOD);
     derives.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -784,11 +615,8 @@ async fn run() -> ExitCode {
             derive::PERIOD.as_secs()
         );
     }
-    if k2 {
-        tracing::info!(
-            "ks-worker: the К2 journal replayed every {} s",
-            k2_replay::PERIOD.as_secs()
-        );
+    if shadows("k2") {
+        tracing::info!("ks-worker: {SHADOW_ENV} lists k2, whose shadow is gone: it does nothing");
     }
     // К2 step 4: the live writes, on this pool and no connection of their
     // own (the login has four: the pool's two and the lease's one). Always
@@ -811,17 +639,6 @@ async fn run() -> ExitCode {
     loop {
         tokio::select! {
             _ = ticks.tick() => {}
-            _ = replays.tick(), if k2 => {
-                let answer = replay_k2(&settings, &pool, REPLAY_PER_TICK).await;
-                if answer.get("error").is_some() {
-                    tracing::warn!("К2 replay: {answer}");
-                } else if answer["replayed"].as_u64().is_some_and(|n| n > 0) {
-                    tracing::info!("К2 replay: {answer}");
-                } else {
-                    tracing::debug!("К2 replay: {answer}");
-                }
-                continue;
-            }
             _ = derives.tick(), if k3 => {
                 let floor = derive_floor.unwrap_or_default();
                 let answer = derive_shadow(&settings, &pool, floor, false, first_derive, false).await;
@@ -891,7 +708,6 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("ch-sync") => once(&args[1..]).await,
-        Some("k2-replay") => k2_replay_once(&args[1..]).await,
         Some("k2-live") => k2_live_alone().await,
         Some("gender") => gender_names(&args[1..]),
         Some("gender-check") => gender_check(&args[1..]).await,
@@ -899,16 +715,31 @@ async fn main() -> ExitCode {
         Some("utm") => utm_comments(&args[1..]),
         Some("derive") => derive_once(&args[1..]).await,
         Some("run") => run().await,
-        Some(command) => match Landing::from_command(command) {
-            Some(landing) => landing_once(landing, &args[1..]).await,
-            None => {
-                eprintln!("{USAGE}");
-                ExitCode::from(2)
-            }
-        },
-        None => {
+        _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_that_still_names_k2_finds_the_jobs_it_names() {
+        for jobs in ["ch_sync,k2,derive", " derive , k2, ch_sync "] {
+            assert!(lists(jobs, JOB_ID), "{jobs:?}");
+            assert!(lists(jobs, derive::NAME), "{jobs:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_nothing_asks_about_is_no_error_and_no_job() {
+        for jobs in ["", ",", "k2", "nobody,ch_sync2,derive:shadow"] {
+            assert!(!lists(jobs, JOB_ID), "{jobs:?}");
+            assert!(!lists(jobs, derive::NAME), "{jobs:?}");
+        }
+        assert!(lists("nobody,ch_sync", JOB_ID));
     }
 }

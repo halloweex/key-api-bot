@@ -9,8 +9,8 @@
 //! batch live and stamps the answer on the row, merged into what the row
 //! already carries. The batch's own transactions are the landing's, as
 //! Python's writer has them. The loop opens no connection of its own: it
-//! takes the worker's pool, the one the hourly copy and the shadow's replay
-//! take (see [`serve`]).
+//! takes the worker's pool, the one the hourly copy and the derivation's
+//! shadow take (see [`serve`]).
 //!
 //! WHICH ROWS (К2 step 5b)
 //!
@@ -19,11 +19,10 @@
 //! other batch of its landing while it waits, so writing it late writes
 //! nothing over a newer one. Python marks it `left` when it stops waiting;
 //! the stamp keeps both marks, which is how Python finds the answer later. A
-//! row without [`WAITS`] — a landing Python still takes back, or one
-//! journalled before step 5b — is claimed only while it is younger than
-//! [`FRESH_S`]: past that, Python takes it back at its `WAIT_S`, equal to
-//! [`FRESH_S`], and writes it itself, so a late worker never writes it. A
-//! claimed row is the worker's: Python waits for its answer.
+//! row without [`WAITS`] is one from before step 5b, whose Python wrote it
+//! itself at its `WAIT_S`, equal to [`FRESH_S`]: it is claimed only while it
+//! is younger than that, so a late worker never writes it. A claimed row is
+//! the worker's: Python waits for its answer.
 //!
 //! A CLAIM ITS PREDECESSOR LEFT (К2 step 5b)
 //!
@@ -59,10 +58,9 @@
 //! [`REFUSED`] — before writing anything, or after rolling back what it began
 //! — with a [`Reason`] otherwise: the switch does not say `rust`, a payload
 //! is missing, the batch names no landing this build writes live, the chain's
-//! owner rows do not stand, or the write failed for good. Since step 5b
-//! Python writes such a batch only for a landing it still takes back, or
-//! when the switch was set back; any other refusal is written by nobody and
-//! fetched again by the landing's next sync. A write of several
+//! owner rows do not stand, or the write failed for good. A refusal is
+//! written by nobody, and its data fetched again by the landing's next sync.
+//! A write of several
 //! transactions — chain 4's portions — may have committed some before it
 //! refuses, as Python's own would have.
 //!
@@ -96,7 +94,7 @@ use ks_core::pg::{PgError, within};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
-use crate::k2_replay::{batch_text, landing_of};
+use crate::landing::Landing;
 
 /// Python's `core.k2_executor.WAIT_S`.
 pub const FRESH_S: f64 = 30.0;
@@ -283,7 +281,8 @@ const OWNED_SQL: &str = "SELECT count(*) FROM meta.chain_watermarks WHERE key = 
 /// first in its transaction), the worker checks they stand: a claim of rows
 /// that stand writes nothing, and the worker may write no
 /// `meta.chain_watermarks` row (an `executor:` switch is a person's). A batch
-/// without them is [`Reason::Owner`], for Python to write and claim.
+/// without them is [`Reason::Owner`]: `job_executor.py set k2:<landing> rust`
+/// claims them.
 pub async fn owned(
     conn: &mut PgConnection,
     timeout: Duration,
@@ -486,6 +485,11 @@ pub async fn take_one(
     Ok(Some((id, answer)))
 }
 
+/// The batch as text: its payloads' texts as a JSON list.
+fn batch_text(bodies: Option<&str>) -> String {
+    format!("[{}]", bodies.unwrap_or(""))
+}
+
 /// What the batch's row says before the write: its payloads' texts, or the
 /// answer that stands for the write.
 enum Read {
@@ -531,7 +535,7 @@ async fn answer(
     skip_products: bool,
     claimed: Instant,
 ) -> Value {
-    let Some(landing) = landing_of(command, force_update, skip_products) else {
+    let Some(landing) = Landing::of_row(command, force_update, skip_products) else {
         return refusal(Reason::Unported, format!("not a К2 landing: {command}"));
     };
     let deadline = claimed + RETRY_BUDGET;
@@ -591,8 +595,8 @@ async fn drain(
         Ok(Some(why)) => {
             if warned.is_none_or(|at| at.elapsed() >= REVISION_WARN_EVERY) {
                 tracing::warn!(
-                    "К2 live: no batch is claimed while {why}; a batch left with the worker \
-                     waits, and Python takes back the rest after {FRESH_S} s"
+                    "К2 live: no batch is claimed while {why}; what is handed over waits, \
+                     and is written once they agree"
                 );
                 *warned = Some(Instant::now());
             }
@@ -640,15 +644,14 @@ async fn drain(
 /// The live loop: every [`POLL`], take what waits. Never returns.
 ///
 /// It runs on the worker's pool — `KS_PG_POOL_MAX` in docker-compose.yml,
-/// the pool the hourly copy and the shadow's replay take — and opens no
+/// the pool the hourly copy and the derivation's shadow take — and opens no
 /// connection of its own: the worker's login has four
 /// (`deploy/rust/ks_rust_worker.sql`), the pool's two and the lease's one,
 /// which the run loop takes for one run at a time. A batch is taken one
 /// statement or one transaction at a time, never on two connections at once,
 /// so the loop never holds one pooled connection while it waits for the
 /// other, and a run that needs both waits only for the batch's statement.
-/// With a pool of its own beside them (#444) the login was one short, and
-/// the shadow's replay could not connect.
+/// With a pool of its own beside them the login is one short (#444).
 ///
 /// It returns once `stop` is set, after the batch in flight ([`stop_on`]).
 pub async fn serve(pool: PgPool, timeout: Duration, stop: Arc<AtomicBool>) {
@@ -707,6 +710,16 @@ mod tests {
         assert_eq!(
             refusal(Reason::Write, "no"),
             json!({ "refused": "no", "reason": "write" })
+        );
+    }
+
+    #[test]
+    fn a_batch_is_its_bodies_as_a_list_and_none_is_empty() {
+        assert_eq!(batch_text(None), "[]");
+        assert_eq!(batch_text(Some(r#"{"id": 1}"#)), r#"[{"id": 1}]"#);
+        assert_eq!(
+            batch_text(Some(r#"{"id": 1},{"id": 2}"#)),
+            r#"[{"id": 1},{"id": 2}]"#
         );
     }
 

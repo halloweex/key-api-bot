@@ -1,14 +1,13 @@
-"""Revision 0041: К2's shadow and the journal the Rust worker replays into it.
+"""Revision 0041: К2's shadow, and the journal the Rust worker's batches go
+through. 0051 drops the first (`tests/unit/test_k2_shadow_drop_revision.py`)
+and keeps the second.
 
 Read by replaying the revision against a recorder (`tests/migration_replay.py`),
-so what is asserted is the SQL Alembic would hand the server. The server's
-half — the tables made, the worker's grants, journal, replay and judge end to
-end — is `tests/integration/test_rust_k2_shadow.py`. Each test names the
-mutation it kills.
+so what is asserted is the SQL Alembic would hand the server. Each test names
+the mutation it kills.
 """
 from __future__ import annotations
 
-import importlib
 import re
 
 from tests import migration_replay as replay
@@ -16,24 +15,10 @@ from tests import migration_replay as replay
 REV_ID = "0041_k2_shadow"
 REV = replay.VERSIONS / f"{REV_ID}.py"
 BEFORE = "0040_promotion_source_sms_auto"
-HARNESSES = (
-    "tests.integration.test_rust_k2_buyers", "tests.integration.test_rust_k2_categories",
-    "tests.integration.test_rust_k2_expense_types", "tests.integration.test_rust_k2_managers",
-    "tests.integration.test_rust_k2_offers", "tests.integration.test_rust_k2_orders",
-    "tests.integration.test_rust_k2_products", "tests.integration.test_rust_k2_stocks",
-)
 
 
 def _module():
     return replay.load(REV)
-
-
-def _harness_ddl():
-    statements = []
-    for name in HARNESSES:
-        ddl = importlib.import_module(name).SHADOW_DDL
-        statements.extend([ddl] if isinstance(ddl, str) else ddl)
-    return statements
 
 
 class TestTheRevision:
@@ -70,9 +55,9 @@ class TestTheRevision:
         assert "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ks_rust_worker')" in body
         assert not re.search(r"GRANT[^']*\b(DELETE|TRUNCATE)\b[^']*meta\.k2_", body)
 
-    def test_the_journal_names_every_landing_the_worker_replays(self):
-        """Kills: a landing the journal refuses, or one the worker cannot
-        replay (`Landing::from_command`)."""
+    def test_the_journal_names_every_landing_the_worker_writes(self):
+        """Kills: a landing the journal's CHECK refuses, on which every
+        hand-over of it fails."""
         from core import k2_journal
 
         rev = _module()

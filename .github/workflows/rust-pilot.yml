@@ -16,12 +16,10 @@
 # moves the trend fails in the pull request that made it. `k1` is the core's
 # first component (the plan, revision 4): Python's ch_sync and the Rust
 # worker's on one Postgres and one ClickHouse, tolerance zero, and the nightly
-# judge of the worker's shadow on what they shipped. `k2` is the second's
-# tables, one at a time: chain 6a's expense-type dictionary, chain 5's
-# managers, chain 6's category tree and its products, chain 1's offers and
-# stock levels, chain 3's order headers and lines, and chain 4's buyers,
-# written by Python and by the worker from the same bytes on one Postgres,
-# tolerance zero. `k3` is the third's: the derivation job, Python's into the
+# judge of the worker's shadow on what they shipped. `k2` is the second's: the
+# eight landings the worker writes alone, held on one Postgres to what Python's
+# writers did with the same batches before they were deleted, tolerance zero.
+# `k3` is the third's: the derivation job, Python's into the
 # live tables and the worker's into the shadow's, on one Postgres.
 #
 # WHAT THIS DOES NOT DO

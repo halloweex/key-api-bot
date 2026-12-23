@@ -1776,6 +1776,9 @@ async def _written_buyers(pool, payloads: List[Any], prepare=None, seeded_out=No
         await _forget_refusals(pool)
 
 
+# "The shadow refuses" and "skips" are the names the recorded answers are kept
+# under (`tests/helpers/k2_golden.py`): the worker does, and did first in the
+# shadow it was proven on.
 BUYER_BATCHES = [
     *[(label, text) for label, text, _ in customers.BATCHES],
     *[(f"the shadow refuses: {label}", text)

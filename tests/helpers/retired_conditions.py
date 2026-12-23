@@ -1,5 +1,5 @@
-"""Alert condition names an image from before step 14 treats as retired: never
-reused.
+"""Alert condition names nothing may use again: an image a rollback can reach
+treats them as retired, or the journal holds findings filed under them.
 """
 from __future__ import annotations
 
@@ -24,5 +24,13 @@ ROLLBACK_RETIRED = {
     }),
 }
 
+# К2's shadow: what its nightly judge filed on the layer `rust_k2_shadow`
+# (dropped with the shadow, revision 0051), and a batch Python wrote in the
+# worker's place, which nothing does since К2's step 5c.
+K2_RETIRED = frozenset({
+    "rust_k2_differs", "rust_k2_movements_differ", "rust_k2_journal_lost",
+    "rust_k2_unwatched", "rust_k2_refused", "rust_k2_live_fallback",
+})
 
-ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values())
+
+ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values(), K2_RETIRED)

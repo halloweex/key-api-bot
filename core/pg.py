@@ -183,7 +183,15 @@ VERSION_TABLE = "alembic_version"
 # 0045: an image-only rollback below it needs `alembic downgrade
 # 0049_k3_shadow` with the 0050 migrate image first; the downgrade moves the
 # stamp and keeps the tables, which an older image never names.
-REQUIRED_REVISION = "0050_warehouse_stocks"
+#
+# 0051 drops К2's shadow (0041): the thirteen `*_rust` tables beside the
+# landings, their state rows and the seed's record. Nothing has fed them since
+# the Rust worker writes every landing. The journal stays. An image-only
+# rollback below it needs `alembic downgrade 0050_warehouse_stocks` with the
+# 0051 migrate image first; the downgrade makes the tables again, empty, and an
+# older image's replay and nightly judge stand down on them until they are
+# seeded.
+REQUIRED_REVISION = "0051_k2_shadow_drop"
 
 _pool: Optional[Any] = None
 _pool_lock = asyncio.Lock()

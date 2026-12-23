@@ -14,19 +14,19 @@ use ks_worker::landing::buyers::live::{
     ACQUIRE_TIMEOUT, OWNED, STALE_VERDICTS_SQL, STATEMENT_TIMEOUT_SQL, VERDICTS_SQL, WRITE_DEADLINE,
 };
 use ks_worker::landing::buyers::{
-    self, BuyerRow, COLUMNS, CONTACT_COLUMNS, Carried, Contact, LIVE_CONTACTS, LIVE_TABLE,
-    LOYALTY_AMOUNT_NUMERIC, LOYALTY_DISCOUNT_NUMERIC, Parsed, Refused, UNKNOWN_NAME, WRITE_PORTION,
+    self, Batch, BuyerRow, COLUMNS, CONTACT_COLUMNS, Carried, Contact, LIVE_CONTACTS, LIVE_TABLE,
+    LOYALTY_AMOUNT_NUMERIC, LOYALTY_DISCOUNT_NUMERIC, Parsed, UNKNOWN_NAME, WRITE_PORTION,
 };
 use ks_worker::py::{self, FloatText, PyDateTime};
 use serde_json::{Map, Value, json};
 
-/// What Python's transaction sends besides the upsert and the contacts', and
-/// the shadows leave to the live write (the module's docs): the statement
-/// timeout, the claim of the tables' owner rows, the derivation signal with
-/// the lock timeout it sets and puts back around itself, and the gender
-/// verdicts. A statement that matches none of these is one the port neither
-/// makes nor names.
-const LEFT_TO_THE_SWITCH: [&str; 6] = [
+/// What Python's transaction sends besides the upsert and the contacts': the
+/// statement timeout, the claim of the tables' owner rows, the derivation
+/// signal with the lock timeout it sets and puts back around itself, and the
+/// gender verdicts. The live write takes each, the claim checked rather than
+/// written (`the_live_write_sends_pythons_transaction_in_its_order`). A
+/// statement that matches none of these is one the port does not make.
+const ITS_OTHER_STEPS: [&str; 6] = [
     "SET LOCAL statement_timeout = ",
     "<chain_latch.claim>",
     "SELECT current_setting('lock_timeout')",
@@ -123,10 +123,10 @@ fn the_statements_are_pythons_and_the_rest_of_its_transaction_is_named() {
             continue;
         }
         assert!(
-            LEFT_TO_THE_SWITCH
+            ITS_OTHER_STEPS
                 .iter()
                 .any(|named| statement.contains(named)),
-            "Python's transaction sends a statement the port neither makes nor names: {statement}"
+            "Python's transaction sends a statement the port does not: {statement}"
         );
     }
 }
@@ -386,6 +386,16 @@ fn encoded(row: &BuyerRow) -> Value {
     ])
 }
 
+/// Whether the batch sends a buyer.
+fn sends_one(batch: &Batch) -> bool {
+    batch.portions.iter().flatten().any(|c| c.row().is_some())
+}
+
+/// Whether it skips one, before its portions or in one.
+fn skips_one(batch: &Batch) -> bool {
+    !batch.skipped.is_empty() || batch.portions.iter().flatten().any(|c| c.row().is_none())
+}
+
 #[test]
 fn every_batch_sends_what_the_step_sends() {
     let contract = contract();
@@ -395,15 +405,23 @@ fn every_batch_sends_what_the_step_sends() {
         let label = text(&case["label"]);
         let payloads = case["payloads"].as_array().expect("payloads");
         let python = &case["python"];
-        match (buyers::batch(payloads), python.get("error")) {
-            (Err(Refused::EveryBuyer(_)), Some(error)) => {
-                assert_eq!(error, "BuyersRefused", "{label}");
-            }
-            (Err(Refused::Batch(refusal)), Some(error)) => {
+        match (buyers::plan(payloads), python.get("error")) {
+            (Err(refusal), Some(error)) => {
                 assert_ne!(error, "BuyersRefused", "{label}: {refusal}");
                 assert!(!refusal.reason.is_gap(), "{label}: {refusal}");
             }
+            // Nobody sent and somebody skipped: the live write answers so, and
+            // the step raises `BuyersRefused` on it.
+            (Ok(batch), Some(error)) => {
+                assert_eq!(error, "BuyersRefused", "{label}");
+                assert!(!sends_one(&batch), "{label}: {batch:?}");
+                assert!(skips_one(&batch), "{label}: {batch:?}");
+            }
             (Ok(batch), None) => {
+                assert!(
+                    sends_one(&batch) || !skips_one(&batch),
+                    "{label}: every buyer skipped, and Python raises nothing"
+                );
                 // The recorder's pool refuses nothing, so a buyer this port
                 // carries unsent has no place in these batches: the harness
                 // holds those to a real Postgres.
@@ -448,7 +466,7 @@ fn every_batch_sends_what_the_step_sends() {
                     .collect();
                 assert_eq!(Value::Array(portions), python["portions"], "{label}");
             }
-            (ours, theirs) => panic!("{label}: Python {theirs:?}, Rust {ours:?}"),
+            (Err(refusal), None) => panic!("{label}: Python sends it, Rust refuses: {refusal}"),
         }
     }
 }

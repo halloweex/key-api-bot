@@ -26,15 +26,14 @@ use serde_json::{Value, json};
 
 /// What Python's write sends besides the decider's read, the upsert, the
 /// lines' delete and insert, the expenses' read, delete and upsert and the
-/// watermarks, and the shadows leave to the switch (the module's docs): the
-/// statement timeout, the claim of the chain's owner rows, the version
-/// archive, the capture of the expenses it deletes, and the derivation
+/// watermarks: the statement timeout, the claim of the chain's owner rows, the
+/// version archive, the capture of the expenses it deletes, and the derivation
 /// signal with the lock timeout it sets and puts back. The live write takes
 /// each, the claim checked rather than written
 /// (`the_live_writes_steps_are_pythons_in_its_order`). The reads before the
 /// latch are named apart, by their whole text. Anything else is a step the
-/// port neither takes nor names.
-const LEFT_TO_THE_SWITCH: [&str; 7] = [
+/// port does not take.
+const ITS_OTHER_STEPS: [&str; 7] = [
     "SET LOCAL statement_timeout = ",
     "<chain_latch.claim>",
     "app.order_versions",
@@ -157,10 +156,10 @@ fn the_ports_statements_in(sent: &[&str], stamp: &str, lines: bool) {
             continue;
         }
         assert!(
-            LEFT_TO_THE_SWITCH
+            ITS_OTHER_STEPS
                 .iter()
                 .any(|named| statement.contains(named)),
-            "Python's write takes a step the port neither takes nor names: {statement}"
+            "Python's write takes a step the port does not: {statement}"
         );
     }
 }
@@ -220,10 +219,10 @@ fn the_expenses_statements_in(sent: &[&str], stamp: &str) {
             continue;
         }
         assert!(
-            LEFT_TO_THE_SWITCH
+            ITS_OTHER_STEPS
                 .iter()
                 .any(|named| statement.contains(named)),
-            "Python's write takes a step the port neither takes nor names: {statement}"
+            "Python's write takes a step the port does not: {statement}"
         );
     }
 }
@@ -262,7 +261,7 @@ fn place(sent: &[&str], statement: &str) -> usize {
 #[test]
 fn the_live_writes_steps_are_pythons_in_its_order() {
     let contract = contract();
-    // Each step the shadow leaves to the switch, in Python's words.
+    // Each step beside the rows' own statements, in Python's words.
     assert_eq!(texts(&contract["chain_tables"]), live::OWNED);
     assert_eq!(
         text(&contract["statement_timeout_sql"]),
@@ -456,8 +455,8 @@ fn line_as_python(line: &Line) -> Value {
     })
 }
 
-/// Whether the port refuses the batch over this payload: in the parse, or
-/// in the judgement.
+/// Whether the port refuses this payload over a value it does not read: in
+/// the parse, or in the judgement.
 fn is_gap(payload: &Value, with_products: bool) -> bool {
     match orders::parse(payload, with_products) {
         Err(_) => true,
@@ -481,7 +480,7 @@ fn every_payload_parses_and_is_judged_as_python_does() {
         if case["gap"].as_bool() == Some(true) {
             assert!(
                 is_gap(payload, with_products),
-                "{label}: a gap this port must refuse the batch over"
+                "{label}: a gap this port must refuse"
             );
             continue;
         }

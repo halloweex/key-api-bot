@@ -9,8 +9,8 @@
 //! WHAT PYTHON'S WRITER DOES, IN ITS ORDER, AND THIS DOES
 //!
 //! 1. The step's reading of the answers, the parse, `_refusal` and one row
-//!    per id: the shadow's ([`super::plan`]). A buyer `_refusal` refuses is
-//!    skipped and said before any connection, as Python skips it.
+//!    per id ([`super::plan`]). A buyer `_refusal` refuses is skipped and said
+//!    before any connection, as Python skips it.
 //! 2. Nothing left to send is answered without a connection: Python's writer
 //!    returns before its latch when `_refusal` left no buyer, and lands
 //!    nothing when every buyer left holds a stamp asyncpg refuses.
@@ -51,15 +51,12 @@
 //! writer's (`pg_buyers_write.result_of_live_answer`), so `BuyersRefused`,
 //! the step's record and its watermark are what Python's write makes them.
 //!
-//! WHAT IS LEFT TO PYTHON
+//! WHAT IS REFUSED
 //!
-//! Refused, for Python to write the batch itself: `Owner` when the chain's
-//! owner rows do not all stand (Python claims them, and writes the chain's
-//! marker, which the worker cannot reach), `Write` for everything else —
-//! both named, so the night's check counts them:
+//! And written by nobody: `Owner` when the chain's owner rows do not all stand
+//! (the worker may not claim them), `Write` for everything else:
 //!
-//! - a batch the shadow refuses: one Python's write raises on, or JSON
-//!   serde_json does not read;
+//! - a batch Python's write raises on, or JSON serde_json does not read;
 //! - a classifier whose tables this build cannot use
 //!   ([`crate::gender::Unported`]): Python decides the verdicts;
 //! - no connection within [`ACQUIRE_TIMEOUT`], the deadline passed, and any
@@ -77,7 +74,7 @@
 //! is left out of its portion and named in [`SKIPPED_KEY`], the rest of the
 //! portion written as Python writes it: never the batch refused (step 5a).
 //! A `-0.0` is read as the float Python holds (`k2_journal.encode` writes
-//! Python's `-0` as `0`), as the shadow reads it.
+//! Python's `-0` as `0`).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -89,8 +86,8 @@ use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use super::{
-    ANSWER_KEY, Batch, BuyerRow, Carried, LIVE_CONTACTS, LIVE_TABLE, Statements,
-    delete_contacts_sql, insert_contact_sql, is_data_error, plan, sqlstate, upsert_sql, write_rows,
+    ANSWER_KEY, Batch, BuyerRow, Carried, LIVE_CONTACTS, LIVE_TABLE, delete_contacts_sql,
+    insert_contact_sql, plan, upsert_sql,
 };
 use crate::gender::{self, Classifier, Unported, Verdict};
 use crate::k2_live::{self, Reason};
@@ -146,19 +143,13 @@ UPDATE app.buyer_gender SET rules_version = 0
 WHERE buyer_id = ANY($1::int[]) AND NOT override_by_human
 ";
 
-/// The live tables' statements, made once, as the shadows' are.
+/// The live tables' statements, made once. sqlx takes only `&'static str` for
+/// a query, so that a text built from data cannot reach one: these are built
+/// from the constants above and nothing else.
 static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
 static LIVE_DELETE_CONTACTS: LazyLock<String> =
     LazyLock::new(|| delete_contacts_sql(LIVE_CONTACTS));
 static LIVE_INSERT_CONTACT: LazyLock<String> = LazyLock::new(|| insert_contact_sql(LIVE_CONTACTS));
-
-fn live_statements() -> Statements {
-    Statements {
-        upsert: LIVE_UPSERT.as_str(),
-        delete_contacts: LIVE_DELETE_CONTACTS.as_str(),
-        insert_contact: LIVE_INSERT_CONTACT.as_str(),
-    }
-}
 
 /// What the write did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,10 +173,21 @@ enum Failed {
 }
 
 fn failed(error: PgError) -> Failed {
-    if is_data_error(&error) {
+    if k2_live::is_data_error(&error) {
         Failed::Data(error)
     } else {
         Failed::Refused(k2_live::write_failed(&error))
+    }
+}
+
+/// The error's SQLSTATE, never its text: that may quote the value.
+fn sqlstate(error: &PgError) -> String {
+    match error {
+        PgError::Sql(sqlx::Error::Database(database)) => database.code().map_or_else(
+            || "a data error".to_owned(),
+            |code| format!("SQLSTATE {code}"),
+        ),
+        _ => "a data error".to_owned(),
     }
 }
 
@@ -197,7 +199,7 @@ struct Verdicts {
 }
 
 /// К2 step 4: the batch into the live tables as Python's writer writes it,
-/// and its answer; or a refusal (`k2_live::refusal`) for Python to write it.
+/// and its answer; or a refusal (`k2_live::refusal`).
 pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
     let batch = match plan(payloads) {
         Ok(batch) => batch,
@@ -506,9 +508,7 @@ async fn statements(
     k2_live::owned(tx, timeout, &OWNED)
         .await
         .map_err(Failed::Refused)?;
-    write_rows(tx, timeout, live_statements(), rows)
-        .await
-        .map_err(failed)?;
+    write_rows(tx, timeout, rows).await.map_err(failed)?;
     // Last of the rows, in a savepoint of its own around `mark`'s: no mark
     // without the rows, and a mark that fails costs nothing else.
     let mut outer = within(timeout, (&mut *tx).begin()).await.map_err(failed)?;
@@ -519,6 +519,63 @@ async fn statements(
     write_verdicts(tx, timeout, rows, verdicts)
         .await
         .map_err(failed)
+}
+
+/// `_write_buyer_rows`' rows, on the caller's transaction: the buyers
+/// upserted in the portion's id order, then each one's contacts deleted and
+/// written again.
+async fn write_rows(
+    conn: &mut PgConnection,
+    timeout: Duration,
+    rows: &[&BuyerRow],
+) -> Result<(), PgError> {
+    for row in rows {
+        within(
+            timeout,
+            sqlx::query(LIVE_UPSERT.as_str())
+                .bind(row.id)
+                .bind(&row.full_name)
+                .bind(row.birthday)
+                .bind(&row.note)
+                .bind(&row.phone)
+                .bind(&row.email)
+                .bind(row.manager_id)
+                .bind(row.company_id)
+                .bind(&row.company_name)
+                .bind(&row.city)
+                .bind(&row.region)
+                .bind(&row.loyalty_program_name)
+                .bind(&row.loyalty_level_name)
+                .bind(row.loyalty_discount_sent())
+                .bind(row.loyalty_amount_sent())
+                .bind(row.created_at)
+                .bind(row.updated_at)
+                .execute(&mut *conn),
+        )
+        .await?;
+    }
+    for row in rows {
+        within(
+            timeout,
+            sqlx::query(LIVE_DELETE_CONTACTS.as_str())
+                .bind(row.id)
+                .execute(&mut *conn),
+        )
+        .await?;
+        for contact in &row.contacts {
+            within(
+                timeout,
+                sqlx::query(LIVE_INSERT_CONTACT.as_str())
+                    .bind(row.id)
+                    .bind(contact.contact_type)
+                    .bind(&contact.value)
+                    .bind(contact.is_primary)
+                    .execute(&mut *conn),
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 /// `_write_verdicts`: the rows' verdicts in a savepoint, by Python's
@@ -655,10 +712,7 @@ mod tests {
     #[test]
     fn a_classifier_this_build_cannot_use_leaves_the_batch_to_python() {
         let refused = classifier(Err(Unported::Tables("no tables".to_owned()))).unwrap_err();
-        assert_eq!(
-            refused["reason"], "write",
-            "a named reason: the night counts it"
-        );
+        assert_eq!(refused["reason"], "write", "a named reason");
         assert_eq!(
             refused[k2_live::REFUSED],
             "the gender classifier is not ported: no tables: Python writes the batch and \
@@ -699,15 +753,16 @@ mod tests {
         );
         assert!(VERDICTS_SQL.contains(&format!("INSERT INTO {LIVE_VERDICTS} AS g")));
         assert!(STALE_VERDICTS_SQL.contains(&format!("UPDATE {LIVE_VERDICTS} SET")));
-        assert!(
-            live_statements()
-                .upsert
-                .starts_with("\nINSERT INTO bronze.buyers (")
-        );
+    }
+
+    #[test]
+    fn the_live_statements_name_the_live_tables() {
+        assert!(LIVE_UPSERT.starts_with("\nINSERT INTO bronze.buyers ("));
         assert_eq!(
-            live_statements().delete_contacts,
+            *LIVE_DELETE_CONTACTS,
             "DELETE FROM bronze.buyer_contacts WHERE buyer_id = $1"
         );
+        assert!(LIVE_INSERT_CONTACT.starts_with("\nINSERT INTO bronze.buyer_contacts ("));
     }
 
     #[test]

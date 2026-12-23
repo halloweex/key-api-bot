@@ -70,7 +70,7 @@ docker run --rm --init --network "$net" -e TZ=UTC \
     -e KS_PG_DSN="postgresql://ks_app:$secret@$pg:5432/ks" \
     -v "$root:/app" -w /app "$PY_IMAGE" sh -c 'alembic upgrade head >/dev/null'
 
-# The worker's own login, from the file production runs, so the shadow ships
+# The worker's own login, from the file production runs, so the worker writes
 # as it here and a grant it lacks fails here.
 echo "== the worker's login"
 docker exec -i "$pg" psql -U postgres -d ks -q -v ON_ERROR_STOP=1 -v password="$secret" \
