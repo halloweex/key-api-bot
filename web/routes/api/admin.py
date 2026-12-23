@@ -291,13 +291,43 @@ async def _sync_all_buyers(store) -> dict:
 
     Detached from the request that starts it: the ~460 KeyCRM pages alone take
     minutes, so no request budget could hold it. The fetch runs OUTSIDE any
-    lock; each portion takes the lock, writes (and mirrors, inside
-    `upsert_buyers`), and lets go. A portion that cannot get the lock in
-    `SYNC_ALL_LOCK_WAIT_S` stops the run; what was written stays written — each
-    portion is a complete, mirrored upsert — and a rerun writes it again.
+    lock; each portion takes the lock, is written, and lets go. A portion that
+    cannot get the lock in `SYNC_ALL_LOCK_WAIT_S` stops the run; what was
+    written stays written — each portion is a complete upsert — and a rerun
+    writes it again.
+
+    A portion is written by the call that writes the buyers step's batch,
+    `core.sync_service.land_buyers`, and by no other: KeyCRM's payloads go to
+    the Rust worker, and the portion waits for its answer under the lock. (Until
+    К2 step 5c the portions went past the worker, into Python's writer.) What
+    stops the step stops the run:
+
+    - a batch of buyers the worker has not answered — this run's portion, or
+      one left with it before — is the worker's to write when it is back, and
+      nothing is handed over behind it: `stopped`, asked before KeyCRM's pages
+      are when this process knows of one (`k2_executor.waiting`);
+    - a portion the worker refuses is nobody's write: `BatchRefused` is raised
+      and the run fails, as a portion Postgres refused always failed it.
     """
-    from core import pg_buyer_sync_read
+    from core import k2_executor, pg_buyer_sync_read
     from core.keycrm import KeyCRMClient
+    from core.sync_service import land_buyers
+
+    buyers: list = []
+    written = 0
+
+    def stopped(reason: str) -> dict:
+        return {"status": "stopped", "reason": reason,
+                "buyers_fetched": len(buyers), "buyers_written": written}
+
+    def held_by(batch: k2_executor.BatchWaits) -> dict:
+        what = "this portion" if batch.journalled else "an earlier batch of buyers"
+        return stopped(f"{what} is left with the Rust worker, which has not answered "
+                       f"batch {batch.entry} and writes it when it is back")
+
+    waits = await k2_executor.waiting("buyers")
+    if waits is not None:
+        return held_by(waits)
 
     # The portions below land in Postgres alone (chain 4), so the count is
     # Postgres's: DuckDB's stands still. Until step 14's S14-11 DuckDB's was
@@ -306,17 +336,28 @@ async def _sync_all_buyers(store) -> dict:
         return await pg_buyer_sync_read.count_buyers()
 
     before = await count()
+    # KeyCRM's payload beside each buyer read from it: what the worker reads.
+    payloads: list = []
     async with KeyCRMClient() as client:
-        buyers = await client.fetch_all_buyers() or []
+        buyers = await client.fetch_all_buyers(raw_out=payloads) or []
 
-    portion, written = store.BUYER_WRITE_PORTION, 0
+    portion, skipped = store.BUYER_WRITE_PORTION, []
     for start in range(0, len(buyers), portion):
         async with _heavy_lock(SYNC_ALL_LOCK_WAIT_S) as held:
             if not held:
-                return {"status": "stopped", "reason": "the heavy-job lock stayed busy",
-                        "buyers_fetched": len(buyers), "buyers_written": written}
-            written += await store.upsert_buyers(buyers[start:start + portion])
+                return stopped("the heavy-job lock stayed busy")
+            try:
+                written += await land_buyers(
+                    store, payloads[start:start + portion], buyers[start:start + portion],
+                    skipped_out=skipped)
+            except k2_executor.BatchWaits as batch:
+                return held_by(batch)
 
+    if skipped:
+        # The ids alone, as the payloads gave them: the worker says why, in
+        # its own log.
+        logger.warning("Full buyer sync: %d buyer(s) Postgres would refuse were "
+                       "skipped, ids %s", len(skipped), skipped[:20])
     after = await count()
     return {"status": "done", "buyers_fetched": len(buyers), "buyers_written": written,
             "before_count": before, "after_count": after, "new_buyers": after - before}

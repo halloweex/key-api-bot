@@ -2726,9 +2726,9 @@ to a Rust worker on its own, and no job runs in two processes at once.
   shadows under the writers' leases; nothing is replayed before it.
   `rust_k2_shadow_check` holds the same leases, lets the worker catch up and
   compares every pair and the movements since the seed; after a judged night
-  it deletes what the previous night compared. The admin's sync of every
-  buyer and the UTM comment restore write outside the journal: a run of
-  either during the shadow shows up as a difference, and is cured by a seed.
+  it deletes what the previous night compared. The UTM comment restore writes
+  outside the journal: a run of it during the shadow shows up as a
+  difference, and is cured by a seed.
 - **К2's live write** (revision 0042, К2 step 4). Fetching from KeyCRM and
   the sync's schedule stay Python's until К5; what moves is the write, one
   landing at a time. A landing is switched by a person, live, with nothing
@@ -2797,10 +2797,13 @@ to a Rust worker on its own, and no job runs in two processes at once.
   raises on, which since step 5b nobody writes (below). Revision 0042's grants
   cover it; nothing is added. Orders are switched only after seven clean
   nights of their shadow, and never before the owner's yes.
-  The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the
-  buyers step's write, `core.sync_service.land_buyers`, and only there: the
-  admin's sync of every buyer is not journalled and stays Python's. The
-  worker runs `upsert_buyers`' transaction for each portion of 500: the 30 s
+  The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the one
+  call that writes them, `core.sync_service.land_buyers`: the buyers step's,
+  and since step 5c the admin's sync of every buyer's
+  (`POST /api/sync/sync-all-buyers`), a portion of 1 000 at a time under the
+  heavy-job lock. A portion the worker does not answer in time is left with it
+  and stops that run, one it refuses fails it, and `Full buyer sync:` in web's
+  log says which. The worker runs `upsert_buyers`' transaction for each portion of 500: the 30 s
   statement timeout, chain 4's three owner rows checked, the buyers upserted
   in id order and each one's contacts deleted and written again, the
   derivation's mark in a savepoint inside a savepoint, then the verdicts in

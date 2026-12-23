@@ -225,11 +225,11 @@ def late_changed_ids(answer: dict, changed_ids: list) -> list:
 
 
 async def land_buyers(store, answers: list, buyers: list, *, skipped_out: list) -> int:
-    """Chain 4's write of the buyers step's batch: how many buyers were
-    written, the ids it skipped appended to `skipped_out` — what
-    `AnalyticsStore.upsert_buyers` returns and fills, whoever wrote.
+    """Chain 4's write of one batch of buyers: how many were written, the ids
+    it skipped appended to `skipped_out` — what `AnalyticsStore.upsert_buyers`
+    returns and fills, whoever wrote.
 
-    `answers` are KeyCRM's answers as they came, `buyers` the step's reading
+    `answers` are KeyCRM's answers as they came, `buyers` the caller's reading
     of them. К2 step 4: while `executor:k2:buyers` says rust, the Rust worker
     writes the answers live — the buyers, their contacts, the derivation's
     mark, and each buyer's gender verdict decided in the same transaction by
@@ -243,9 +243,10 @@ async def land_buyers(store, answers: list, buyers: list, *, skipped_out: list) 
     and `k2_executor.BatchRefused` (`land_orders`). A late answer is said: the
     buyers it wrote are in the table, which is all the step's selection reads.
 
-    Only the buyers step comes here. The admin's sync of every buyer writes
-    through the store in portions of its own, is not journalled, and stays
-    Python's.
+    The one write of buyers, with two callers: the buyers step, and since
+    step 5c the admin's sync of every buyer, a portion at a time
+    (`web.routes.api.admin._sync_all_buyers`). Both hold the heavy-job lock.
+    `tests/unit/test_sync_all_buyers_hands_over.py` walks for a third way in.
     """
     from core import k2_journal, pg_buyers_write
 

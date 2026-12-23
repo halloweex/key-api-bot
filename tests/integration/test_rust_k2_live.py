@@ -1542,11 +1542,11 @@ async def _seed_buyers(pool, *, owned: bool = True) -> None:
                 [(owner,) for owner in BUYERS_OWNERS])
 
 
-async def _chain4(pool) -> Dict[str, Any]:
-    """Chain 4 as a batch leaves it: the buyers, their contacts and the rows
-    each batch stamped, every instant a transaction stamped named by its rank;
-    the verdicts, the instant they were decided at named, and one; the state
-    rows and the owner rows."""
+async def _chain4(pool, batches: int = 1) -> Dict[str, Any]:
+    """Chain 4 as `batches` batches leave it: the buyers, their contacts and
+    the rows each batch stamped, every instant a transaction stamped named by
+    its rank; the verdicts, the instant they were decided at named, and one a
+    batch; the state rows and the owner rows."""
     clocks: Set[datetime] = set()
     decided: Set[datetime] = set()
 
@@ -1586,7 +1586,8 @@ async def _chain4(pool) -> Dict[str, Any]:
         owners = [tuple(r) for r in await conn.fetch(
             "SELECT key, value FROM meta.chain_watermarks WHERE key = ANY($1::text[]) "
             "ORDER BY key", list(BUYERS_OWNERS))]
-    assert len(decided) <= 1, f"the verdicts carry {len(decided)} instants: one a batch"
+    assert len(decided) <= batches, (
+        f"the verdicts carry {len(decided)} instants: one a batch")
     names = {at: f"<instant {rank}>" for rank, at in enumerate(sorted(clocks))}
     return _ranked({
         "buyers": _comparable(buyers), "contacts": contacts, "stamped": stamped,
@@ -1853,6 +1854,63 @@ async def test_a_buyers_chain_missing_an_owner_row_is_left_to_python_which_claim
     assert [key for key, _ in chain["owners"]] == sorted(BUYERS_OWNERS), (
         "Python's write claims the row the worker found missing")
     assert 1005 in [row[0] for row in chain["buyers"]]
+
+
+def _as_listed(i: int) -> Dict[str, Any]:
+    """A buyer as `GET /buyer` lists it for the admin's sync, which alone asks
+    for `include=loyalty,shipping`: the step's answer, with its addresses and
+    programmes beside it. Every third has neither, as KeyCRM serves none."""
+    listed = {**customers.buyer_payload(i), "shipping": [], "loyalty": []}
+    if i % 3:
+        listed["shipping"] = [{"city": f"Місто {i}", "region": "Область"},
+                              {"city": "Друга адреса", "region": None}]
+        listed["loyalty"] = [{"loyalty_program_name": "Клуб", "discount": 5.5,
+                              "loyalty_program_level_name": f"Рівень {i}", "amount": 100 * i}]
+    return listed
+
+
+@pytest.mark.asyncio
+async def test_the_admins_sync_of_every_buyer_is_written_as_python_writes_it(live, monkeypatch):
+    """Step 5c: the admin's sync hands its portions over by the step's own
+    call. Its payloads are KeyCRM's listing, not the step's answers, and carry
+    what only this path writes: the city, the region and the loyalty columns.
+    Kills: a worker that reads the listing otherwise than Python, a portion
+    that leaves the worker without its payload, and a run whose count or
+    outcome depends on who wrote."""
+    from core.store import AnalyticsStore
+    from tests.helpers.buyers_fixture import keycrm_serving_buyers
+    from web.routes.api import admin
+
+    pool, _ = live
+    listed = [_as_listed(i) for i in range(7)]
+    # One Postgres would refuse, skipped by either writer and named.
+    listed.insert(3, {**customers.buyer_payload(40), "loyalty": [{"discount": 5000}]})
+    keycrm_serving_buyers(monkeypatch, [listed[:5], listed[5:]])
+    store = AnalyticsStore()
+    store.BUYER_WRITE_PORTION = 3
+    runs = []
+    for switch in ("python", "rust"):
+        await _seed_buyers(pool)
+        await _switch(pool, switch, BUYERS)
+        before = await _signal(pool)
+        outcome = await admin._sync_all_buyers(store)
+        runs.append((outcome, await _chain4(pool, batches=3),
+                     (await _signal(pool) or 0) - (before or 0)))
+    assert runs[1] == runs[0]
+    outcome, chain, marks = runs[1]
+    # 1003 is seeded: six of the seven written are new.
+    assert outcome == {"status": "done", "buyers_fetched": 8, "buyers_written": 7,
+                       "before_count": 2, "after_count": 8, "new_buyers": 6}
+    assert marks == 3, "a mark a portion"
+    assert await _live_answers(pool) == [
+        ("buyers", {"buyers": 3, "skipped": []}), ("buyers", {"buyers": 2, "skipped": [1040]}),
+        ("buyers", {"buyers": 2, "skipped": []})]
+    city, region, level = (customers.COLUMNS.index(column)
+                           for column in ("city", "region", "loyalty_level_name"))
+    rows = {row[0]: row for row in chain["buyers"]}
+    assert (rows[1001][city], rows[1001][region], rows[1001][level]) == (
+        "Місто 1", "Область", "Рівень 1")
+    assert (rows[1003][city], rows[1003][region], rows[1003][level]) == (None, None, None)
 
 
 # ─── Step 5b: a batch left with the worker ──────────────────────────────────

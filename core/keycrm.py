@@ -602,6 +602,7 @@ class KeyCRMClient:
         self,
         limit: int = 50,
         include: str = "loyalty,shipping",
+        raw_out: Optional[List[Any]] = None,
     ) -> List[Buyer]:
         """
         Fetch ALL buyers from KeyCRM (paginated).
@@ -609,6 +610,10 @@ class KeyCRMClient:
         Args:
             limit: Items per page (max 50)
             include: Related data to include
+            raw_out: Collects the payload each returned Buyer was read from,
+                as it came: index for index with the list returned, so a
+                slice of one is the same buyers as that slice of the other
+                (`fetch_buyers_by_ids`' argument, for `land_buyers`)
 
         Returns:
             List of all Buyer objects
@@ -633,6 +638,8 @@ class KeyCRMClient:
                 buyer = Buyer.from_api(item)
                 if buyer:
                     buyers.append(buyer)
+                    if raw_out is not None:
+                        raw_out.append(item)
 
             if page % 50 == 0:
                 logger.info(f"Fetched {len(buyers)} buyers (page {page})...")
