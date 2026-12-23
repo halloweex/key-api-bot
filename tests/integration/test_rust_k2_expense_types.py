@@ -42,13 +42,12 @@ DSN = os.getenv("KS_PG_DSN")
 # Two markers, as К1's harness has: CI's suite has a Postgres and no worker,
 # so the store's skip says "needs a live PostgreSQL" (the CI step that refuses
 # store skips reads that phrase) and the worker's must not name Postgres.
-pytestmark = [
-    pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL (KS_PG_DSN)"),
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL (KS_PG_DSN)"),
     pytest.mark.skipif(
         not os.getenv("KS_RUST_WORKER_BIN"),
         reason="needs the Rust worker (KS_RUST_WORKER_BIN): rust/harness/k2.sh runs it",
-    ),
-]
+    )]
 
 LIVE = "bronze.expense_types"
 SHADOW = "bronze.expense_types_rust"

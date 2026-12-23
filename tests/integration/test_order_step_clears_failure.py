@@ -23,7 +23,8 @@ from core import pg_orders_write as chain
 from core.pg_landing import ORDERS_TABLE
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 IDS = [990_881, 990_882]
 

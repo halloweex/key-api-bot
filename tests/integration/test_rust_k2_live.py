@@ -67,6 +67,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import AsyncMock, patch
 
@@ -74,7 +75,9 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
+from core import job_lease, k2_executor
 from tests import migration_replay as replay
+from tests.helpers import worker_stand_in
 from tests.integration import test_rust_k2_buyers as customers
 from tests.integration import test_rust_k2_categories as tree
 from tests.integration import test_rust_k2_expense_types as dictionary
@@ -83,6 +86,9 @@ from tests.integration import test_rust_k2_offers as variants
 from tests.integration import test_rust_k2_orders as sales
 from tests.integration import test_rust_k2_products as catalogue
 from tests.integration import test_rust_k2_stocks as stockroom
+
+HAND_OVER = k2_executor.hand_over
+ROOT = Path(__file__).resolve().parents[2]
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [
@@ -346,11 +352,24 @@ def _stop(worker: subprocess.Popen) -> str:
     return err or ""
 
 
-async def _switch(pool, value: str, landing: str = LANDING) -> None:
-    from core import job_lease, k2_executor
-
+async def _row(pool, value: Optional[str], landing: str = LANDING) -> None:
+    """The landing's row as the worker reads it; None, no row at all."""
     async with pool.acquire() as conn:
-        await conn.execute(job_lease.WRITE_SWITCH_SQL, k2_executor.switch_key(landing), value)
+        if value is None:
+            await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
+                               k2_executor.switch_key(landing))
+        else:
+            await conn.execute(job_lease.WRITE_SWITCH_SQL, k2_executor.switch_key(landing),
+                               value)
+
+
+async def _switch(pool, value: str, landing: str = LANDING) -> None:
+    """Who writes `landing` in the run that follows. `rust`: the worker, by the
+    app's own hand-over. `python`: Python's writers, this harness's oracle,
+    called where the hand-over is (`tests/helpers/worker_stand_in.py`): the
+    app has no path to them since step 5c."""
+    k2_executor.hand_over = HAND_OVER if value == "rust" else worker_stand_in.hand_over
+    await _row(pool, "rust", landing)
 
 
 async def _seed(pool, *, owned: bool = True, case: Case = CASES[0]) -> None:
@@ -380,8 +399,6 @@ async def _signal(pool) -> Optional[int]:
 async def _last_live(pool) -> Optional[Dict[str, Any]]:
     """The last live row: its answer without the marks Python puts on a batch
     it leaves with the worker (step 5b), which are under `marks`."""
-    from core import k2_executor
-
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT id, answer, claimed_at IS NOT NULL AS claimed, "
@@ -397,12 +414,8 @@ async def _last_live(pool) -> Optional[Dict[str, Any]]:
             "answer": answer, "marks": marks}
 
 
-def _waits(landing: str) -> Dict[str, Any]:
-    """The marks a batch carries once written: `waits` on a landing the
-    worker writes alone (step 5b), none on one Python takes back."""
-    from core import k2_executor
-
-    return {} if landing in k2_executor.TAKES_BACK else {k2_executor.WAITS: "worker"}
+# The marks a batch carries once written.
+WRITTEN = {k2_executor.WAITS: "worker"}
 
 
 # What a snapshot holds besides the data: state rows a refusal may stamp,
@@ -419,8 +432,6 @@ def _data(snapshot: Any) -> Any:
 def _refused_alone(state: Dict[str, Any], handed: Dict[str, Any], label: str) -> None:
     """Step 5b: a batch the worker refuses is nobody's write. The write call
     raised `BatchRefused`, and the refusal was raised as an alert."""
-    from core import k2_executor
-
     assert str(handed.get("error", "")).startswith("BatchRefused"), (label, handed)
     raised = state["alerts"].await_args
     assert raised is not None, f"{label}: the refusal was not raised"
@@ -461,11 +472,7 @@ async def live(monkeypatch):
             # The orders' harness's grants carry the bronze schema's USAGE.
             for grant in (*_grants(), *sales.SHADOW_GRANTS):
                 await conn.execute(grant)
-    from core import k2_executor
-
-    monkeypatch.setattr(k2_executor, "LIVE_LANDINGS",
-                        tuple(c.landing for c in CASES) + (ORDERS, BUYERS))
-    monkeypatch.setattr(k2_executor, "_down_until", 0.0)
+    monkeypatch.setattr(k2_executor, "hand_over", HAND_OVER)
     monkeypatch.setattr(k2_executor, "_seen_waiting", set())
     await _forget_live(pool)
     await _forget_refusals(pool)
@@ -528,8 +535,6 @@ def test_the_gaps_the_journal_closes_are_the_harnesses():
 async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, label, text,
                                                          expected):
     pool, state = live
-    from core import k2_executor
-
     path = tmp_path / "payloads.json"
     path.write_text(text, encoding="utf-8")
 
@@ -551,7 +556,7 @@ async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, l
     entry = await _last_live(pool)
 
     written = expected in ("writes", "skips") or (case.landing, label) in JOURNAL_CLOSES
-    if written or text == "[]" or case.landing in k2_executor.TAKES_BACK:
+    if written or text == "[]":
         assert _answered(handed) == _answered(python), (
             f"{label}: the writer answered otherwise through the worker")
         assert by_rust == by_python, f"{label}: the live tables differ"
@@ -563,69 +568,126 @@ async def test_the_worker_writes_live_what_python_writes(live, tmp_path, case, l
     if written:
         assert "refused" not in entry["answer"], entry
         assert entry["answer"] == {case.harness.ANSWER: python["written"]}
-        assert entry["marks"] == _waits(case.landing), entry
+        assert entry["marks"] == WRITTEN, entry
         assert await case.stamps(pool) <= 1, "a batch is one transaction"
         return
     # Refused by Python too, or one of the named gaps Python writes: either
-    # way the worker wrote nothing. Python writes it for a landing it still
-    # takes back; for any other nobody does (step 5b).
+    # way the worker wrote nothing, and nobody else does (step 5b).
     assert entry["answer"]["reason"] == "write", entry
-    if case.landing not in k2_executor.TAKES_BACK:
-        _refused_alone(state, handed, label)
-        assert _data(by_rust) == _data(seeded), f"{label}: written by somebody"
-        assert rust_marks == 0, f"{label}: the derivation marked for nothing written"
+    _refused_alone(state, handed, label)
+    assert _data(by_rust) == _data(seeded), f"{label}: written by somebody"
+    assert rust_marks == 0, f"{label}: the derivation marked for nothing written"
 
 
-@pytest.mark.asyncio
-async def test_a_chain_without_its_owner_rows_is_left_to_python_which_claims_them(live):
-    pool, _ = live
-    await _seed(pool, owned=False)
-    await _switch(pool, "rust")
+async def _set_rust(landing: str) -> int:
+    """`scripts/job_executor.py set k2:<landing> rust`, as a person runs it."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_job_executor_cli", ROOT / "scripts" / "job_executor.py")
+    assert spec is not None and spec.loader is not None
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    return await cli.run(["set", k2_executor.switch_name(landing), "rust"])
+
+
+def _one(landing: str) -> Any:
+    """One batch of `landing` through its door: the call, not yet made."""
     from core.store import AnalyticsStore
+    from core.sync_service import land_buyers, land_orders
 
-    assert await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Нова"}]) == 1
+    store = AnalyticsStore()
+    return {
+        "expense-types": lambda: store.upsert_expense_types([{"id": 1, "name": "Нова"}]),
+        "managers": lambda: store.upsert_managers([{"id": 1, "name": "Нова"}]),
+        "categories": lambda: store.upsert_categories([{"id": 1, "name": "Нова"}]),
+        "products": lambda: store.upsert_products([{"id": 1, "name": "Нова"}]),
+        "offers": lambda: store.upsert_offers([{"id": 70, "product_id": 7}]),
+        "stocks": lambda: store.upsert_stocks([{"id": 1, "quantity": 9}]),
+        ORDERS: lambda: land_orders([sales._order(70)]),
+        BUYERS: lambda: land_buyers([customers.buyer_payload(5)], skipped_out=[]),
+    }[landing]
+
+
+async def _refusal(pool, landing: str) -> Tuple[str, str]:
+    """The reason and the words of the refusal `landing`'s next batch meets."""
+    with pytest.raises(k2_executor.BatchRefused):
+        await _one(landing)()
     entry = await _last_live(pool)
-    assert entry is not None and entry["answer"]["reason"] == "owner", entry
+    assert entry is not None and entry["claimed"], entry
+    return entry["answer"]["reason"], entry["answer"]["refused"]
+
+
+async def _owner_rows(pool, owners: List[str]) -> Dict[str, str]:
     async with pool.acquire() as conn:
-        assert await conn.fetchval(
-            "SELECT count(*) FROM meta.chain_watermarks WHERE key = $1", OWNER) == 1
-        assert await conn.fetchval(f"SELECT name FROM {LIVE} WHERE id = 1") == "Нова"
+        return {r["key"]: r["value"] for r in await conn.fetch(
+            "SELECT key, value FROM meta.chain_watermarks WHERE key = ANY($1::text[])", owners)}
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_is_down_costs_the_wait_and_python_writes(live, monkeypatch):
-    """The reserve's protocol (`k2_executor.TAKES_BACK`). No landing has been
-    in it since categories and expense types wrote live on 2026-12-13, and its
-    code stays until step 5c, so expense types stand in for a landing in it."""
+@pytest.mark.parametrize("landing, table", [
+    ("expense-types", LIVE), ("managers", staff.LIVE), ("categories", tree.LIVE),
+    ("products", catalogue.LIVE), ("offers", variants.LIVE), ("stocks", stockroom.LIVE),
+    (ORDERS, sales.LIVE), (BUYERS, customers.LIVE)])
+async def test_a_database_nobody_has_loaded_is_the_workers_after_one_command(
+        live, landing, table):
+    """No row says rust and no chain owns its tables, as on a new database:
+    the batch is refused `switch`, then, with the row alone, `owner`, and each
+    is nobody's write. `job_executor.py set k2:<landing> rust` sets the row
+    and claims the chain's owner rows, and the next batch lands. Kills: a new
+    database К2 can never be loaded into, now that no Python write claims the
+    owner rows, a refusal that writes, and a command that does half of it."""
+    from core.write_chains import LANDING_CHAINS
+
     pool, state = live
-    from core import k2_executor
-    from core.store import AnalyticsStore
-
-    _stop(state["worker"])
-    monkeypatch.setattr(k2_executor, "TAKES_BACK", (LANDING,))
-    monkeypatch.setattr(k2_executor, "WAIT_S", 1.0)
-    await _seed(pool)
-    await _switch(pool, "rust")
-
-    assert await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Нова"}]) == 1
-    entry = await _last_live(pool)
-    assert entry is not None and not entry["claimed"]
-    assert entry["answer"].get("fallback") == "python", entry
+    owners = [f"owner:{t}" for t in LANDING_CHAINS[landing].CHAIN_TABLES]
     async with pool.acquire() as conn:
-        assert await conn.fetchval(f"SELECT name FROM {LIVE} WHERE id = 1") == "Нова"
-        failures = await conn.fetchval(
-            "SELECT failures_since_ok FROM meta.mirror_state WHERE table_name = $1",
-            k2_executor.STATE)
-    assert failures == 1
-    # Taken for down: the next batch is Python's without a wait or a row.
-    assert await AnalyticsStore().upsert_expense_types([{"id": 2, "name": "Друга"}]) == 1
-    assert (await _last_live(pool))["id"] == entry["id"]
+        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
+                           owners)
+    await _row(pool, None, landing)
+    assert (await _refusal(pool, landing))[0] == "switch"
+    assert f"set k2:{landing} rust" in state["alerts"].await_args.args[0]
+    await _row(pool, "rust", landing)
+    reason, why = await _refusal(pool, landing)
+    assert reason == "owner" and why.startswith("0 of the owner rows "), why
+    assert f"set k2:{landing} rust" in state["alerts"].await_args.args[0]
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(f"SELECT count(*) FROM {table}") == 0, "a refusal wrote"
+    await _row(pool, None, landing)
 
-    # The worker back never writes the batch Python took back.
-    state["worker"] = _start_worker()
-    await asyncio.sleep(6)
-    after = await _last_live(pool)
-    assert after["answer"] == entry["answer"] and not after["claimed"]
+    assert await _set_rust(landing) == 0
+    await _one(landing)()
+    entry = await _last_live(pool)
+    assert entry is not None and "refused" not in entry["answer"], entry
+    async with pool.acquire() as conn:
+        assert await conn.fetchval(f"SELECT count(*) FROM {table}") == 1
+    claimed = await _owner_rows(pool, owners)
+    assert sorted(claimed) == sorted(owners)
+    assert await _set_rust(landing) == 0
+    assert await _owner_rows(pool, owners) == claimed, "run again, it changes nothing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landing, missing, stand", [
+    ("categories", CATALOGUE_OWNERS[0], 1), ("offers", "owner:app.inventory_history", 5),
+    ("stocks", "owner:bronze.offers", 5), (ORDERS, "owner:app.order_backfill_misses", 3),
+    (BUYERS, f"owner:{VERDICTS}", 2)])
+async def test_the_worker_checks_every_owner_row_of_the_chain(live, landing, missing, stand):
+    """A table the landing never writes included. Kills: a live write of a
+    chain that has not latched whole, or one that checks only the tables its
+    own landing writes."""
+    from core.write_chains import LANDING_CHAINS
+
+    pool, _ = live
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            "INSERT INTO meta.chain_watermarks (key, value, updated_at) "
+            "VALUES ($1, '2001-01-01T00:00:00+00:00', now()) ON CONFLICT (key) DO NOTHING",
+            [(f"owner:{t}",) for t in LANDING_CHAINS[landing].CHAIN_TABLES])
+        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1", missing)
+    await _row(pool, "rust", landing)
+    reason, why = await _refusal(pool, landing)
+    assert reason == "owner" and why.startswith(f"{stand} of the owner rows "), why
 
 
 @pytest.mark.asyncio
@@ -637,7 +699,6 @@ async def test_a_database_at_another_revision_is_waited_out_never_refused(live, 
     a worker that answers `revision` (a refusal, which nobody writes since
     5b), or claims a batch it then cannot answer as its build was proven to."""
     pool, _ = live
-    from core import k2_executor
     from core.store import AnalyticsStore
 
     monkeypatch.setattr(k2_executor, "WAIT_S", 2.0)
@@ -714,8 +775,8 @@ async def test_a_failure_that_passes_is_written_again_by_the_worker_never_refuse
 @pytest.mark.asyncio
 async def test_a_batch_older_than_the_wait_is_never_the_workers(live):
     """Kills: a worker back from a stop writing an old batch over a newer one,
-    when the batch was not left with it (no `waits`: one Python took back, or
-    journalled before step 5b)."""
+    when the batch was not left with it (no `waits`: one journalled before step
+    5b)."""
     pool, _ = live
     await _seed(pool)
     await _switch(pool, "rust")
@@ -739,21 +800,21 @@ async def test_a_batch_older_than_the_wait_is_never_the_workers(live):
 
 
 @pytest.mark.asyncio
-async def test_a_switch_set_back_is_pythons_write_again(live):
-    pool, _ = live
+async def test_a_row_that_says_python_is_refused_and_nothing_is_written(live):
+    """Only a web from before step 5c can mean it, and it writes the batch
+    itself: the worker must not write beside it. Kills: a worker that writes
+    whatever its row says, and a refusal of this build's batch in silence."""
     from core.store import AnalyticsStore
 
+    pool, state = live
     await _seed(pool)
-    await _switch(pool, "rust")
-    assert await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Нова"}]) == 1
-    first = await _last_live(pool)
-    assert first is not None and "refused" not in first["answer"]
-
-    await _switch(pool, "python")
+    await _row(pool, "python")
+    before = await dictionary._rows(pool, LIVE)
+    assert (await _refusal(pool, LANDING))[0] == "switch"
+    assert await dictionary._rows(pool, LIVE) == before
+    assert state["alerts"].await_args.kwargs["conditions"] == [k2_executor.REFUSED_CONDITION]
+    await _row(pool, "rust")
     assert await AnalyticsStore().upsert_expense_types([{"id": 1, "name": "Ще новіша"}]) == 1
-    assert (await _last_live(pool))["id"] == first["id"], "handed over after the way back"
-    async with pool.acquire() as conn:
-        assert await conn.fetchval(f"SELECT name FROM {LIVE} WHERE id = 1") == "Ще новіша"
 
 
 @pytest.mark.asyncio
@@ -871,7 +932,6 @@ async def test_a_record_nobody_can_read_is_refused_and_written_by_nobody(live):
     reserve (2026-12-13) the refusal is nobody's write: `BatchRefused`, the
     chain as it was. Python's writer refused the same record the same way."""
     pool, _ = live
-    from core import k2_executor
     from core.store import AnalyticsStore
 
     await _seed(pool, case=CATEGORIES)
@@ -886,28 +946,6 @@ async def test_a_record_nobody_can_read_is_refused_and_written_by_nobody(live):
     assert entry is not None and entry["answer"]["reason"] == "write", entry
     assert entry["answer"]["refused"].startswith("WriteRecordUnreadable: not JSON"), entry
     assert await _chain6(pool, tree) == before
-
-
-@pytest.mark.asyncio
-async def test_a_catalogue_missing_an_owner_row_is_left_to_python_which_claims_it(live):
-    """The worker checks both of the chain's owner rows, as Python's claim
-    writes both. Kills: a live write of a chain that has not latched."""
-    pool, _ = live
-    from core.store import AnalyticsStore
-
-    await _seed(pool, case=CATEGORIES)
-    async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
-                           CATALOGUE_OWNERS[0])
-    await _switch(pool, "rust", "categories")
-    assert await AnalyticsStore().upsert_categories([{"id": 1, "name": "Нова"}]) == 1
-    entry = await _last_live(pool)
-    assert entry is not None and entry["answer"]["reason"] == "owner", entry
-    async with pool.acquire() as conn:
-        assert await conn.fetchval(
-            "SELECT count(*) FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
-            list(CATALOGUE_OWNERS)) == 2
-        assert await conn.fetchval(f"SELECT name FROM {tree.LIVE} WHERE id = 1") == "Нова"
 
 
 @pytest.mark.asyncio
@@ -956,8 +994,6 @@ async def test_the_worker_reaches_the_chains_watermarks_through_two_functions_al
 async def _live_answers(pool) -> List[Tuple[str, Any]]:
     """Every live row's landing and answer, the marks of a batch left with the
     worker (step 5b) taken out, as `_last_live` takes them."""
-    from core import k2_executor
-
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT landing, answer FROM meta.k2_journal WHERE live ORDER BY id")
@@ -969,39 +1005,6 @@ async def _live_answers(pool) -> List[Tuple[str, Any]]:
                       if key not in (k2_executor.WAITS, k2_executor.LEFT)}
         answers.append((r["landing"], answer))
     return answers
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case, missing, payloads", [
-    (OFFERS, "owner:app.inventory_history", [{"id": 70, "product_id": 7}]),
-    (STOCKS, "owner:bronze.offers", [{"id": 1, "quantity": 9}]),
-], ids=["offers", "stocks"])
-async def test_an_inventory_chain_missing_an_owner_row_is_left_to_python_which_claims_it(
-        live, case, missing, payloads):
-    """The worker checks all six of the chain's owner rows, as each of
-    Python's two writes claims all six, a table the landing never writes
-    included. Kills: a live write of a chain that has not latched, or one
-    that checks only its own landing's tables."""
-    pool, _ = live
-    from core.store import AnalyticsStore
-
-    await _seed(pool, case=case)
-    async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1", missing)
-    await _switch(pool, "rust", case.landing)
-    store = AnalyticsStore()
-    write = store.upsert_offers if case is OFFERS else store.upsert_stocks
-    assert await write(payloads) == 1
-    entry = await _last_live(pool)
-    assert entry is not None and entry["answer"]["reason"] == "owner", entry
-    assert entry["answer"]["refused"].startswith("5 of the owner rows "), entry
-    chain = await case.rows(pool)
-    assert [key for key, _ in chain["owners"]] == sorted(INVENTORY_OWNERS), (
-        "Python's write claims the row the worker found missing")
-    if case is OFFERS:
-        assert (70, 7, None) in chain["offers"]
-    else:
-        assert [m[1:4] for m in chain["movements"]] == [(1, 10, "stock_in")]
 
 
 @pytest.mark.asyncio
@@ -1277,7 +1280,7 @@ async def test_the_worker_writes_the_orders_live_as_python_writes_them(
         return
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
     if workers:
-        assert entry["marks"] == _waits(ORDERS), entry
+        assert entry["marks"] == WRITTEN, entry
         answered = _as_the_worker_answers(python)
         assert _compared(entry["answer"], "refused_orders") == _compared(
             answered, "refused_orders"), entry
@@ -1332,35 +1335,10 @@ async def test_a_header_rewritten_as_it_stands_archives_nothing(live):
 
 
 @pytest.mark.asyncio
-async def test_an_orders_chain_missing_an_owner_row_is_left_to_python_which_claims_it(live):
-    """The worker checks all four of chain 3's owner rows, as Python's
-    transaction claims all four, the misses' ledger included, which this
-    landing never writes. Kills: a live write of a chain that has not
-    latched, or one that checks only the tables it writes."""
-    pool, _ = live
-    from core.sync_service import land_orders
-
-    await _seed_orders(pool)
-    async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
-                           "owner:app.order_backfill_misses")
-    await _switch(pool, "rust", ORDERS)
-    result, _ = await land_orders([sales._order(70)])
-    assert result.changed_ids == [70]
-    entry = await _last_live(pool)
-    assert entry is not None and entry["answer"]["reason"] == "owner", entry
-    assert entry["answer"]["refused"].startswith("3 of the owner rows "), entry
-    chain = await _chain3(pool)
-    assert [key for key, _ in chain["owners"]] == sorted(ORDERS_OWNERS), (
-        "Python's write claims the row the worker found missing")
-    assert 70 in [row[0] for row in chain["headers"]]
-
-
-@pytest.mark.asyncio
 async def test_an_orders_batch_older_than_the_wait_is_never_the_workers(live):
     """Kills: a worker back from a stop writing an old batch of orders over a
-    newer one, when the batch was not left with it (no `waits`: one Python
-    took back, or journalled before step 5b)."""
+    newer one, when the batch was not left with it (no `waits`: one
+    journalled before step 5b)."""
     pool, _ = live
     await _seed_orders(pool)
     await _switch(pool, "rust", ORDERS)
@@ -1613,9 +1591,9 @@ async def _buyers_step(payloads: List[Any]) -> Dict[str, Any]:
     write = sync_service.land_buyers
     landed: List[List[Any]] = []
 
-    async def land(store, answers, buyers, *, skipped_out):
+    async def land(answers, *, skipped_out):
         try:
-            return await write(store, answers, buyers, skipped_out=skipped_out)
+            return await write(answers, skipped_out=skipped_out)
         finally:
             landed.append(list(skipped_out))
 
@@ -1752,7 +1730,7 @@ async def test_the_worker_writes_the_buyers_live_as_python_writes_them(live, lab
     assert entry is not None and entry["claimed"], f"{label}: the worker never took it"
     assert entry["answer"] == {"buyers": python["written"],
                                "skipped": python["skipped"]}, entry
-    assert entry["marks"] == _waits(BUYERS), entry
+    assert entry["marks"] == WRITTEN, entry
 
 
 @pytest.mark.asyncio
@@ -1833,29 +1811,6 @@ async def test_a_portion_postgres_refuses_a_value_of_is_written_buyer_by_buyer(l
     assert entry is not None and entry["answer"] == {"buyers": 3, "skipped": [1001]}, entry
 
 
-@pytest.mark.asyncio
-async def test_a_buyers_chain_missing_an_owner_row_is_left_to_python_which_claims_it(live):
-    """The worker checks all three of chain 4's owner rows, as Python's
-    transaction claims all three, the verdicts' included. Kills: a live write
-    of a chain that has not latched, or one that checks only its bronze
-    tables."""
-    pool, _ = live
-    await _seed_buyers(pool)
-    async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM meta.chain_watermarks WHERE key = $1",
-                           f"owner:{VERDICTS}")
-    await _switch(pool, "rust", BUYERS)
-    answered = await _buyers_step([customers.buyer_payload(5)])
-    assert (answered["written"], answered["error"]) == (1, None)
-    entry = await _last_live(pool)
-    assert entry is not None and entry["answer"]["reason"] == "owner", entry
-    assert entry["answer"]["refused"].startswith("2 of the owner rows "), entry
-    chain = await _chain4(pool)
-    assert [key for key, _ in chain["owners"]] == sorted(BUYERS_OWNERS), (
-        "Python's write claims the row the worker found missing")
-    assert 1005 in [row[0] for row in chain["buyers"]]
-
-
 def _as_listed(i: int) -> Dict[str, Any]:
     """A buyer as `GET /buyer` lists it for the admin's sync, which alone asks
     for `include=loyalty,shipping`: the step's answer, with its addresses and
@@ -1932,8 +1887,6 @@ async def _wait_answered(pool, entry: int, budget_s: float = 30.0) -> None:
 async def _left_with_a_stopped_worker(pool, state, monkeypatch, write) -> Dict[str, Any]:
     """`write` once the worker is stopped and the wait a second: what it
     answered, and the live row it left."""
-    from core import k2_executor
-
     _stop(state["worker"])
     monkeypatch.setattr(k2_executor, "WAIT_S", 1.0)
     left = await write()
@@ -1949,7 +1902,7 @@ async def test_a_batch_left_with_the_worker_holds_its_step_and_is_written_late_a
     one waits, a worker that leaves an old batch left with it unwritten, and
     a late answer never collected."""
     pool, state = live
-    from core import k2_executor, sync_service
+    from core import sync_service
     from core.store import AnalyticsStore
 
     path = tmp_path / "payloads.json"
@@ -1997,52 +1950,6 @@ async def test_a_batch_left_with_the_worker_holds_its_step_and_is_written_late_a
     state["alerts"].assert_not_awaited()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("claimed", [False, True], ids=["unclaimed", "claimed"])
-async def test_a_batch_left_with_the_worker_stands_aside_once_the_switch_is_set_back(
-        live, tmp_path, monkeypatch, claimed):
-    """Kills: an old batch the worker writes over what Python wrote with the
-    switch at python — one the stopped worker had claimed included, which
-    the next worker would otherwise claim again — and a step it holds once
-    the switch says rust again."""
-    pool, state = live
-    from core import k2_executor
-
-    path = tmp_path / "payloads.json"
-    path.write_text(staff.BATCHES[0][1], encoding="utf-8")
-    await _seed(pool, case=MANAGERS)
-    await _switch(pool, "rust", MANAGERS.landing)
-    old = await _left_with_a_stopped_worker(
-        pool, state, monkeypatch, lambda: staff._python(path))
-    async with pool.acquire() as conn:
-        if claimed:
-            # Past Python's `CLAIM_WAIT_S`, by the worker that stopped.
-            await conn.execute("UPDATE meta.k2_journal SET claimed_at = now() "
-                               "- interval '3 minutes' WHERE id = $1", old["id"])
-        claimed_at = await conn.fetchval(
-            "SELECT claimed_at FROM meta.k2_journal WHERE id = $1", old["id"])
-
-    await _switch(pool, "python", MANAGERS.landing)
-    assert "written" in await staff._python(path)
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT replayed_at IS NOT NULL AS answered, claimed_at, answer "
-            "FROM meta.k2_journal WHERE id = $1", old["id"])
-    answer = json.loads(row["answer"]) if isinstance(row["answer"], str) else row["answer"]
-    assert row["answered"] and row["claimed_at"] == claimed_at, dict(row)
-    assert (answer[k2_executor.REASON], answer["by"]) == (k2_executor.SWITCH_SET_BACK,
-                                                          "python"), answer
-
-    await _switch(pool, "rust", MANAGERS.landing)
-    monkeypatch.setattr(k2_executor, "WAIT_S", 30.0)
-    state["worker"] = _start_worker()
-    assert "written" in await staff._python(path), "held by the batch stood aside"
-    async with pool.acquire() as conn:
-        assert await conn.fetchval(
-            "SELECT claimed_at FROM meta.k2_journal WHERE id = $1", old["id"]) == claimed_at, (
-            "a batch stood aside claimed again")
-
-
 async def _wait_claimed(pool, budget_s: float = 30.0) -> Dict[str, Any]:
     deadline = asyncio.get_running_loop().time() + budget_s
     while asyncio.get_running_loop().time() < deadline:
@@ -2061,8 +1968,6 @@ async def test_a_claim_a_stopped_worker_left_is_claimed_again_and_written_after_
     acts, a worker that takes over a claim without `waits`, and the late
     answer never collected."""
     pool, state = live
-    from core import k2_executor
-
     path = tmp_path / "payloads.json"
     path.write_text(staff.BATCHES[0][1], encoding="utf-8")
     await _seed(pool, case=MANAGERS)
@@ -2147,8 +2052,6 @@ async def test_the_orders_a_late_answer_wrote_count_with_the_next_batch(
     """Kills: what the late write changed lost to the adaptive backoff, which
     reads the step's `changed_ids`."""
     pool, state = live
-    from core import k2_executor
-
     _, text, flags, _ = next(b for b in ORDER_BATCHES
                              if b[3] == sales.WRITES and b[2] == sales.PLAIN and b[1] != "[]")
     path = tmp_path / "payloads.json"

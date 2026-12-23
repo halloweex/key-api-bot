@@ -24,6 +24,8 @@ from tests.helpers.buyers_fixture import (
     buyer_payload, buyers_in_postgres, keycrm_serving_buyers)
 from tests.integration.pg_tab_seed import needs_postgres
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 
 class _FakeLock:
     """A heavy-job lock that is always taken: acquire waits forever."""

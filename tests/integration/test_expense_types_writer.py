@@ -22,7 +22,8 @@ from core import chain_latch, pg_expense_types_write as chain
 from core import write_chains
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 TABLE = "bronze.expense_types"
 KEY = "last_sync_expense_types"

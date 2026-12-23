@@ -20,10 +20,13 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
+from core import pg_buyers_write
+
 from core import chain_latch, pg_buyers_write as chain, write_chains
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 READERS = ("KS_SMS_STORE", "KS_READ_SEARCH_INDEX", "KS_READ_DASHBOARD")
 TABLES = ("bronze.buyer_contacts", "app.buyer_gender", "bronze.buyers")
@@ -82,7 +85,7 @@ class TestABuyerLandsWithItsContactsAndItsVerdict:
     @pytest.mark.asyncio
     async def test_one_transaction_three_tables_and_duckdb_untouched(self, stores):
         store, pool, _env = stores
-        written = await store.upsert_buyers([_buyer(1), _buyer(2, "Іван Коваль")])
+        written = await pg_buyers_write.upsert_buyers([_buyer(1), _buyer(2, "Іван Коваль")])
         assert written == 2
         async with pool.acquire() as conn:
             buyers = await conn.fetch(
@@ -101,7 +104,7 @@ class TestABuyerLandsWithItsContactsAndItsVerdict:
         store, pool, _env = stores
         stamp = datetime(2026, 9, 30, 12, 0, tzinfo=timezone.utc)
         with patch.object(chain, "_now_utc", return_value=stamp):
-            await store.upsert_buyers([_buyer(1)])
+            await pg_buyers_write.upsert_buyers([_buyer(1)])
         assert (await _verdicts(pool))[1]["decided_at"] == stamp
 
     @pytest.mark.asyncio
@@ -111,27 +114,27 @@ class TestABuyerLandsWithItsContactsAndItsVerdict:
         store, pool, _env = stores
         first = datetime(2026, 9, 1, tzinfo=timezone.utc)
         with patch.object(chain, "_now_utc", return_value=first):
-            await store.upsert_buyers([_buyer(1)])
+            await pg_buyers_write.upsert_buyers([_buyer(1)])
         with patch.object(chain, "_now_utc", return_value=first + timedelta(days=1)):
-            await store.upsert_buyers([_buyer(1)])
+            await pg_buyers_write.upsert_buyers([_buyer(1)])
         assert (await _verdicts(pool))[1]["decided_at"] == first
 
     @pytest.mark.asyncio
     async def test_a_rename_is_decided_again(self, stores):
         store, pool, _env = stores
-        await store.upsert_buyers([_buyer(1, "Олена Петренко")])
-        await store.upsert_buyers([_buyer(1, "Іван Петренко")])
+        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко")])
+        await pg_buyers_write.upsert_buyers([_buyer(1, "Іван Петренко")])
         assert (await _verdicts(pool))[1]["gender"] == "m"
 
     @pytest.mark.asyncio
     async def test_a_humans_decision_is_never_overwritten(self, stores):
         store, pool, _env = stores
-        await store.upsert_buyers([_buyer(1, "Олена Петренко")])
+        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко")])
         async with pool.acquire() as conn:
             await conn.execute(
                 "UPDATE app.buyer_gender SET gender = 'm', override_by_human = TRUE "
                 "WHERE buyer_id = 1")
-        await store.upsert_buyers([_buyer(1, "Олена Коваль")])
+        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Коваль")])
         verdict = (await _verdicts(pool))[1]
         assert verdict["gender"] == "m" and verdict["override_by_human"] is True
         assert (await chain.derive_gender_pg(rebuild_all=True))["error"] is None
@@ -142,7 +145,7 @@ class TestABuyerLandsWithItsContactsAndItsVerdict:
         """Twice in one statement, Postgres refuses the verdicts' ON CONFLICT
         DO UPDATE outright; DuckDB's INSERT OR REPLACE keeps the last."""
         store, pool, _env = stores
-        await store.upsert_buyers([_buyer(1, "Олена Петренко"),
+        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко"),
                                    _buyer(1, "Іван Петренко")])
         async with pool.acquire() as conn:
             assert await conn.fetchval(
@@ -156,7 +159,7 @@ class TestAVerdictLandsOnlyBesideItsName:
         from core.gender import classify
 
         store, pool, _env = stores
-        await store.upsert_buyers([_buyer(1, "Іван Петренко")])
+        await pg_buyers_write.upsert_buyers([_buyer(1, "Іван Петренко")])
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM app.buyer_gender")
             written = await chain._write_gender_rows(
@@ -173,7 +176,7 @@ class TestAVerdictLandsOnlyBesideItsName:
         buyer again. With it, the derivation waits for the rename and drops
         the verdict."""
         store, pool, _env = stores
-        await store.upsert_buyers([_buyer(1, "Олена Петренко")])
+        await pg_buyers_write.upsert_buyers([_buyer(1, "Олена Петренко")])
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM app.buyer_gender")
 
@@ -197,7 +200,7 @@ class TestAVerdictLandsOnlyBesideItsName:
     @pytest.mark.asyncio
     async def test_two_derivations_over_one_set_agree(self, stores):
         store, pool, _env = stores
-        await store.upsert_buyers([_buyer(i, "Олена Петренко") for i in range(1, 40)])
+        await pg_buyers_write.upsert_buyers([_buyer(i, "Олена Петренко") for i in range(1, 40)])
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM app.buyer_gender")
         a, b = await asyncio.wait_for(asyncio.gather(
@@ -223,7 +226,7 @@ class TestABuyerPostgresRefuses:
         skipped = []
         poisoned = _buyer(2, "Олена \ud800 Петренко")
         with caplog.at_level(logging.ERROR, logger=chain.__name__):
-            written = await store.upsert_buyers(
+            written = await pg_buyers_write.upsert_buyers(
                 [_buyer(1), poisoned, _buyer(3)], skipped_out=skipped)
         assert written == 2 and skipped == [2]
         async with pool.acquire() as conn:
@@ -243,7 +246,7 @@ class TestABuyerPostgresRefuses:
         skipped = []
         bad = (_buyer(1, loyalty=[{"discount": 5000}]) if poison == "numeric"
                else _buyer(1, "Олена \ud800"))
-        assert await store.upsert_buyers([bad], skipped_out=skipped) == 0
+        assert await pg_buyers_write.upsert_buyers([bad], skipped_out=skipped) == 0
         assert skipped == [1]
         assert not chain_latch.marker_path(chain.CHAIN).exists()
 
@@ -264,7 +267,7 @@ class TestABuyerPostgresRefuses:
 
         skipped = []
         with patch("core.pg_buyer_rows._write_buyer_rows", new=refusing_666):
-            written = await store.upsert_buyers(
+            written = await pg_buyers_write.upsert_buyers(
                 [_buyer(1), _buyer(666), _buyer(3)], skipped_out=skipped)
         assert written == 2 and skipped == [666]
         async with pool.acquire() as conn:
@@ -286,7 +289,7 @@ class TestABuyerPostgresRefuses:
 
         with patch("core.pg_buyer_rows._write_buyer_rows", new=cancelled):
             with pytest.raises(asyncpg.QueryCanceledError):
-                await store.upsert_buyers([_buyer(1), _buyer(2)])
+                await pg_buyers_write.upsert_buyers([_buyer(1), _buyer(2)])
         assert calls == [2]
 
 
@@ -299,7 +302,7 @@ class TestAVerdictThatFailsCostsNoBuyer:
             await conn.execute("SELECT 1/0")
 
         with patch.object(chain, "_write_gender_rows", new=broken):
-            assert await store.upsert_buyers([_buyer(1)]) == 1
+            assert await pg_buyers_write.upsert_buyers([_buyer(1)]) == 1
         assert await _verdicts(pool) == {}
         out = await chain.derive_gender_pg()
         assert out["written"] == 1 and set(await _verdicts(pool)) == {1}

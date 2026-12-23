@@ -14,7 +14,6 @@ from core import purchase_stops
 from core import read_fallback
 from core import restock
 from core import stock_cost
-from core.landing_rows import offer_rows
 
 logger = logging.getLogger(__name__)
 
@@ -284,7 +283,7 @@ class InventoryMixin:
         return batch[0]
 
     async def upsert_offers(self, offers: List[Dict[str, Any]]) -> int:
-        """Insert or update offers from KeyCRM API response.
+        """Hand the offers to the Rust worker, which writes them.
 
         Offers link offer_id to product_id, enabling proper joins between
         offer_stocks and products tables.
@@ -298,25 +297,13 @@ class InventoryMixin:
         if not offers:
             return 0
 
-        # К2 step 4: switched to Rust, the worker writes the batch live, the
-        # chain's owner rows checked where this writer claims them, and
-        # answers the step's count (`core/k2_executor.py`); None is Python's
-        # write, below.
-        from core import k2_executor, k2_journal
+        from core import k2_executor
 
-        answer = await k2_executor.hand_over("offers", offers)
-        if answer is not None:
-            return int(answer["offers"])
-
-        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-        await k2_journal.record("offers", offers)
-        rows = offer_rows(offers)
-        return await pg_inventory_write.upsert_offers(rows)
+        return int((await k2_executor.hand_over("offers", offers))["offers"])
 
     async def upsert_stocks(self, stocks: List[Dict[str, Any]]) -> int:
-        """Insert or update offer stocks from KeyCRM API response.
-
-        Detects stock changes and records movements for audit trail.
+        """Hand the stock levels to the Rust worker, which writes them and the
+        movements they imply (`app.stock_movements`, the only record of one).
 
         Args:
             stocks: List of stock dicts from KeyCRM API (offers/stocks endpoint)
@@ -327,19 +314,9 @@ class InventoryMixin:
         if not stocks:
             return 0
 
-        # К2 step 4: switched to Rust, the worker writes the levels and the
-        # movements they imply live, its ids from the same allocator, and
-        # answers the step's count (`core/k2_executor.py`); None is Python's
-        # write, below.
-        from core import k2_executor, k2_journal
+        from core import k2_executor
 
-        answer = await k2_executor.hand_over("stocks", stocks)
-        if answer is not None:
-            return int(answer["stocks"])
-
-        await k2_journal.record("stocks", stocks)
-        written, _movements = await pg_inventory_write.upsert_stocks(stocks)
-        return written
+        return int((await k2_executor.hand_over("stocks", stocks))["stocks"])
 
     async def refresh_sku_inventory_status(self) -> int:
         """Refresh Layer 1: sku_inventory_status from source tables.

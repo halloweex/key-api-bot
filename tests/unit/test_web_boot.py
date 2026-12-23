@@ -23,6 +23,8 @@ import pytest
 from tests.helpers.access_api_startup import BOOT_SYNC, SCHEDULER, run_startup
 from tests.integration.pg_sms_seed import needs_postgres
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 
 class TestTheStartup:
     @pytest.mark.parametrize("failure", [None, OSError("KeyCRM is down"),

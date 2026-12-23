@@ -55,46 +55,21 @@ class ExpensesMixin:
         return (rows[0] if rows else None) if mode == "one" else rows
 
     async def upsert_expense_types(self, expense_types: List[Dict[str, Any]]) -> int:
-        """Insert or update expense types from API response."""
+        """Hand the expense-type dictionary to the Rust worker, which writes
+        it (chain 6a) with the names KeyCRM serves as localisation keys made
+        human."""
         if not expense_types:
             return 0
+        from core import k2_executor
 
-        # Parsed once, in `core/landing_rows.py`, because Postgres receives the
-        # same rows. The name cleanup — KeyCRM serves some names as
-        # localisation keys — is a real transformation, and a second copy of it
-        # would have the two stores disagreeing about what an expense is
-        # *called*.
-        # К2 step 4: a landing switched to Rust is written live by the worker,
-        # which answers `full_sync`'s count (`core/k2_executor.py`); None is
-        # Python's write, below.
-        from core import k2_executor, k2_journal
-
-        answer = await k2_executor.hand_over("expense-types", expense_types)
-        if answer is not None:
-            written = int(answer["expense_types"])
-            logger.info(f"Upserted {written} expense types to Postgres (Rust)")
-            return written
-
-        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-        await k2_journal.record("expense-types", expense_types)
-
-        from core.landing_rows import expense_type_rows
-
-        rows = expense_type_rows(expense_types)
-
-        # Chain 6a: the parsed rows are the Postgres write — after the parse,
-        # so a type is called one thing (`core/pg_expense_types_write.py`).
-        # Raises. DuckDB's copy stopped at the chain's flip, and its writer
-        # went with step 14's S14-09.
-        from core import pg_expense_types_write
-
-        written = await pg_expense_types_write.upsert_expense_types(rows)
-        logger.info(f"Upserted {written} expense types to Postgres")
+        written = int((await k2_executor.hand_over(
+            "expense-types", expense_types))["expense_types"])
+        logger.info(f"Upserted {written} expense types to Postgres (Rust)")
         return written
 
     # `upsert_expenses_batch` stood here until step 14's S14-09: DuckDB's
-    # writer of the order-level expenses. Chain 3 writes them with their
-    # orders, in one Postgres transaction (`core/pg_orders_write.py`), and
+    # writer of the order-level expenses. They are written with their orders,
+    # in one Postgres transaction (`core.sync_service.land_orders`), and
     # since S14-00 this writer only refused.
 
     async def get_expense_types(self) -> List[Dict[str, Any]]:

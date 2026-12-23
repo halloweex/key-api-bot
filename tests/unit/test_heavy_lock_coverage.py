@@ -25,6 +25,8 @@ from tests.helpers.orders_sync import (
     keycrm_serving_orders, order_payload, orders_held, orders_in_postgres)
 from tests.integration.pg_tab_seed import DSN, needs_postgres
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 OID = 991_401
 
 

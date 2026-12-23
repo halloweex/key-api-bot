@@ -60,7 +60,8 @@ from core import pg_forecast_write
 from core.pg import SchemaVersionError
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 # What the tests below write when a write is meant to land. Emptied before and
 # after each test, with the owner rows — left behind, an owner row reads in the
@@ -368,7 +369,7 @@ WRITERS = {
     "set_goal": (pg_goals_write, lambda s: s.set_goal("daily", 60_000.0)),
     "upsert_expense_types": (pg_expense_types_write, lambda s: s.upsert_expense_types(
         [{"id": 1, "name": "Delivery"}])),
-    "upsert_buyers": (pg_buyers_write, lambda s: s.upsert_buyers([_buyer()])),
+    "upsert_buyers": (pg_buyers_write, lambda s: pg_buyers_write.upsert_buyers([_buyer()])),
     "derive_gender_pg": (pg_buyers_write, _derive),
     "upsert_orders_with_expenses": (pg_orders_write, _sync_orders),
     "record_backfill_misses": (pg_orders_write, lambda s: s.record_backfill_misses(

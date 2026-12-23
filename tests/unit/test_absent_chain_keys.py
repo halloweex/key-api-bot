@@ -35,6 +35,8 @@ import pytest
 from tests.helpers.orders_sync import keycrm_serving_orders, orders_in_postgres
 from tests.integration.pg_tab_seed import needs_postgres
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 ROOT = Path(__file__).resolve().parents[2]
 UTC = timezone.utc
 DSN = os.getenv("KS_PG_DSN")

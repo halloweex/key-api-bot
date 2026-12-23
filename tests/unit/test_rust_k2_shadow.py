@@ -101,39 +101,26 @@ async def test_a_name_that_is_no_landing_is_the_callers_bug(monkeypatch):
         await k2_journal.record("order", [])
 
 
-def test_every_landing_is_journalled_at_exactly_one_writer_call():
-    """The eight writers' calls, one each, by the worker's command name.
-    Kills: a writer the journal misses (its shadow would lag the live table
-    and the night find it every time), or a second call journalling a batch
-    twice."""
-    found = {}
-    for site in CALL_SITES:
-        for node in _records(REPO / site):
-            found.setdefault(node.args[0].value, []).append(site)
-    assert set(found) == set(k2_journal.LANDINGS)
-    assert all(len(sites) == 1 for sites in found.values()), found
-
-
-def test_nothing_else_journals():
-    """Kills: a path journalling what the worker's port does not model."""
-    stray = []
+def test_every_landing_is_handed_over_at_exactly_one_call():
+    """The eight landings' doors, one each, by the worker's command name.
+    Kills: a second path that hands a landing over beside its door, one that
+    writes it without, and a door that still journals for the shadow: Python
+    has no К2 writer whose batches a replay could follow."""
+    handed: dict = {}
     for tree in ("core", "web", "bot", "scripts", "deploy"):
-        for path in (REPO / tree).rglob("*.py"):
-            if str(path.relative_to(REPO)) in CALL_SITES:
-                continue
-            if any(True for _ in _records(path)):
-                stray.append(str(path.relative_to(REPO)))
-    assert stray == []
-
-
-def test_the_orders_carry_their_two_flags_and_the_buyers_the_answers():
-    sync = REPO / "core/sync_service.py"
-    calls = {node.args[0].value: node for node in _records(sync)}
-    assert {k.arg for k in calls["orders"].keywords} == {"force_update", "skip_products"}
-    assert ast.unparse(calls["buyers"].args[1]) == "answers"
-    source = sync.read_text()
-    assert "fetch_buyers_by_ids(\n                missing_ids, errors_out=fetch_errors, " \
-           "raw_out=answers)" in source
+        for path in sorted((REPO / tree).rglob("*.py")):
+            site = path.relative_to(REPO).as_posix()
+            assert not list(_records(path)), f"{site} journals for the shadow"
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "hand_over":
+                    handed.setdefault(node.args[0].value, []).append(site)
+    assert handed == {
+        "products": ["core/store.py"], "categories": ["core/store.py"],
+        "managers": ["core/store.py"], "offers": ["core/repositories/inventory.py"],
+        "stocks": ["core/repositories/inventory.py"],
+        "expense-types": ["core/repositories/expenses.py"],
+        "orders": ["core/sync_service.py"], "buyers": ["core/sync_service.py"]}
+    assert set(handed) == set(k2_journal.LANDINGS)
 
 
 # ─── The judge ──────────────────────────────────────────────────────────────
@@ -205,14 +192,10 @@ def test_a_night_files_only_the_modules_conditions():
         lost={"failures_since_ok": 2, "last_error": "orders: TimeoutError"},
         unwatched=["the worker left 3 batches unreplayed after 240 s"],
         refused=[(11, "orders", '{"orders_error": "x"}')],
-        live={"written": 40, "taken_back": 1, "refused": 2, "stood_aside": 5, "first": 12,
-              "refused_unwritten": 4, "first_unwritten": 30, "waiting": 2,
-              "oldest_waiting": 31, "oldest_waiting_min": 14,
-              "fallbacks_since_ok": 0, "last_error": None})
+        live={"written": 40, "refused_unwritten": 4, "first_unwritten": 30, "waiting": 2,
+              "oldest_waiting": 31, "oldest_waiting_min": 14})
     issues = shadow.findings(night)
     assert {i.check_name for i in issues} == set(shadow.CONDITIONS)
-    fell_back = next(i for i in issues if i.check_name == shadow.LIVE_FALLBACK)
-    assert fell_back.count == 3, "the batches the worker should have written, not the others"
     unwritten = next(i for i in issues if i.check_name == shadow.LIVE_REFUSED)
     assert unwritten.count == 4 and "#30" in unwritten.description
     waits = next(i for i in issues if i.check_name == shadow.LIVE_WAITS)
@@ -296,20 +279,12 @@ def test_every_landing_names_its_pairs_and_every_pair_has_a_landing():
     assert sorted(tables) == sorted([p.live for p in shadow.PAIRS] + [shadow.MOVEMENTS])
 
 
-def test_the_expected_live_refusals_are_not_named():
-    night = _night(live={"written": 3, "taken_back": 0, "refused": 0, "stood_aside": 9,
-                         "first": None, "fallbacks_since_ok": 0, "last_error": None})
-    assert not [i for i in shadow.findings(night) if i.check_name == shadow.LIVE_FALLBACK]
-
-
 # ─── Step 5b: every landing switched ────────────────────────────────────────
 
 def _all_switched(**live):
     return _night(switched=list(shadow.LANDING_TABLES), live={
-        "written": 5, "taken_back": 0, "refused": 0, "stood_aside": 0, "first": None,
-        "refused_unwritten": 0, "first_unwritten": None, "waiting": 0,
-        "oldest_waiting": None, "oldest_waiting_min": None,
-        "fallbacks_since_ok": 0, "last_error": None, **live})
+        "written": 5, "refused_unwritten": 0, "first_unwritten": None, "waiting": 0,
+        "oldest_waiting": None, "oldest_waiting_min": None, **live})
 
 
 def test_a_night_with_every_landing_switched_expects_nothing_and_is_whole():

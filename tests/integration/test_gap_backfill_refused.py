@@ -17,7 +17,8 @@ import pytest
 
 from tests.integration.repair_fixture import DSN, misses, payload, pool_fixture
 
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 IDS = [990_961, 990_962]
 pool = pool_fixture(IDS)

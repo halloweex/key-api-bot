@@ -1,5 +1,14 @@
-"""What Python's К2 writers are handed, journalled for the Rust worker to
-replay into its shadow (the Rust plan, revision 4, К2 step 3).
+"""The journal between Python's К2 steps and the Rust worker.
+
+`core/k2_executor.py` hands every batch over through it: its tables, a
+payload's text and hash (`encode`), and the landings' names are here.
+
+`record` was its first use, and nothing in the app calls it since step 5c:
+what Python's К2 writers were handed, journalled for the worker to replay
+into its shadow (the Rust plan, revision 4, К2 step 3). Python has no К2
+writer left to journal. It stays with the shadow, whose harness drives it,
+until the shadow is dropped (`core/rust_k2_shadow.py`). The rest of this text
+is about `record`.
 
 WHAT IS JOURNALLED
 
