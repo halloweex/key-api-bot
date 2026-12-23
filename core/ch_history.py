@@ -236,7 +236,7 @@ async def reconcile_ch_history(*, max_samples: int = 10) -> List[IntegrityIssue]
             f"{len(bad)} id-bucket(s) below the archive copy's own MAX(id) "
             f"disagree on row count. Both sides are append-only, so below the "
             f"watermark the sets must match exactly — a short bucket is loss, "
-            f"a long one is a writer that is not this module"
+            f"a long one is a writer that is not the Rust worker"
         ),
     ))
     return issues
