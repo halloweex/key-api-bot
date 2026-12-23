@@ -5760,16 +5760,6 @@
                 }
             }
         ],
-        "./web/routes/api/admin.py": [
-            {
-                "code": "reportOperatorIssue",
-                "range": {
-                    "startColumn": 35,
-                    "endColumn": 75,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./web/routes/api/customers.py": [
             {
                 "code": "reportArgumentType",

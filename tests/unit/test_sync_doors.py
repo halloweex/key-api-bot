@@ -108,6 +108,7 @@ def _levers(monkeypatch) -> dict:
     it hands to the run."""
     from types import SimpleNamespace
 
+    from core.sync_service import BuyerSyncState
     from web.routes.api import admin
 
     runs = dict.fromkeys(DOORS, 0)
@@ -128,7 +129,7 @@ def _levers(monkeypatch) -> dict:
     service = SimpleNamespace(
         refresh_order_statuses=refresh_order_statuses,
         sync_missing_buyers=sync_missing_buyers,
-        buyer_sync_state=SimpleNamespace(last_ok_at=stamp, last_attempt_at=stamp))
+        buyer_sync_state=BuyerSyncState(last_ok_at=stamp, last_attempt_at=stamp))
 
     async def get_sync_service():
         return service

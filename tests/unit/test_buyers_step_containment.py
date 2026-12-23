@@ -20,6 +20,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from core.k2_executor import BatchRefused, BatchWaits
+
 from bot.config import DEFAULT_TIMEZONE
 from zoneinfo import ZoneInfo
 
@@ -473,6 +475,76 @@ class TestTheManualEndpoint:
 
         assert r.status_code == 200, r.text
         assert r.json()["buyers_synced"] == 3
+
+    def test_a_batch_that_waits_for_the_worker_is_no_failure(self, monkeypatch):
+        """Kills: a 500 "Buyer sync failed: None" for buyers the worker writes
+        when it is back, a wait that opens the retry window, and an answer
+        that does not say which batch."""
+        from core import sync_service as mod
+
+        svc, store, _ = _service(monkeypatch, upsert=AsyncMock(
+            side_effect=BatchWaits("buyers", 41, journalled=True, waited_s=30.0)))
+        monkeypatch.setattr(mod, "_sync_service", svc)
+
+        r = self._client().post("/api/sync/sync-buyers")
+
+        assert r.status_code == 200, r.text
+        answer = r.json()
+        assert (answer["status"], answer["buyers_synced"]) == ("stopped", 0)
+        assert answer["reason"] == (
+            "this portion is left with the Rust worker, which has not answered batch 41 and "
+            "writes it when it is back")
+        assert not _buyers_stamped(store) and svc._buyers_retry_in() is None
+
+    def test_an_earlier_batch_stops_it_before_keycrm_is_asked(self, monkeypatch):
+        """Kills: the same 500 on every try while one batch waits."""
+        from core import k2_executor
+        from core import sync_service as mod
+
+        svc, _, client = _service(monkeypatch)
+        monkeypatch.setattr(mod, "_sync_service", svc)
+        monkeypatch.setattr(k2_executor, "waiting", AsyncMock(
+            return_value=BatchWaits("buyers", 40, journalled=False, waited_s=90.0)))
+
+        r = self._client().post("/api/sync/sync-buyers")
+
+        assert r.status_code == 200, r.text
+        assert r.json()["reason"].startswith("an earlier batch of buyers is left with the Rust ")
+        assert "batch 40" in r.json()["reason"]
+        client.fetch_buyers_by_ids.assert_not_awaited()
+
+    def test_a_refusal_is_an_error_that_names_the_batch(self, monkeypatch):
+        """Its number, never the worker's words: they can quote a buyer.
+        Kills: a refusal answered as a wait, or one nobody can look up."""
+        from core import sync_service as mod
+
+        svc, _, _ = _service(monkeypatch, upsert=AsyncMock(
+            side_effect=BatchRefused("buyers", 42, "a buyer's name")))
+        monkeypatch.setattr(mod, "_sync_service", svc)
+
+        r = self._client().post("/api/sync/sync-buyers")
+
+        assert r.status_code == 500
+        assert "BatchRefused, batch 42 of buyers;" in r.json()["detail"]
+        assert "a buyer's name" not in r.text
+
+    def test_what_stopped_one_attempt_is_not_said_of_the_next(self, monkeypatch):
+        """Kills: a batch long written still named by a later failure or a
+        later success."""
+        from core import sync_service as mod
+
+        ends = AsyncMock(side_effect=[
+            BatchWaits("buyers", 41, journalled=True, waited_s=30.0),
+            BatchRefused("buyers", 42, "x"), RuntimeError("store gone"), 3])
+        svc, _, _ = _service(monkeypatch, upsert=ends)
+        monkeypatch.setattr(mod, "_sync_service", svc)
+        client = self._client()
+
+        answers = [client.post("/api/sync/sync-buyers") for _ in range(4)]
+
+        assert [a.status_code for a in answers] == [200, 500, 500, 200]
+        assert "batch" not in answers[2].json()["detail"]
+        assert answers[3].json()["status"] == "success"
 
 
 class TestARefusedReadIsAnsweredByTheCaller:
