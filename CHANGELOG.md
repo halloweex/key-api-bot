@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.418
+
+- fix(checkout): cart check threshold 140, replayed on 74 days instead of scaled from one
+- fix(checkout): cart check alerts at 115 product views since the GTM pixel was disconnected
+- fix(rust): К2's fromisoformat refuses day 0 at 24:00, as CPython now does
+- fix(rust): К3's derive contract follows the rules r3
+
+
 ## 3.0.417
 
 - fix(checkout): cart check alerts at 230 product views since the page GTM left (owner approved)
