@@ -55,7 +55,6 @@ Skipped without the pilot or without a Postgres; the pilot's own workflow
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import secrets
@@ -468,10 +467,8 @@ async def _ask(python, rust, query: str, now: Optional[str], switch: Optional[st
     return py, rs
 
 
-# The comparison is the daily shadow's (core/rust_trend_shadow.py): the
-# harness and the shadow on production hold Rust to one rule. The status, the
-# content type, `Vary`, and the JSON once keys are sorted.
-from core.rust_trend_shadow import differs as _differs  # noqa: E402
+# The status, the content type, `Vary`, and the JSON once keys are sorted.
+from tests.helpers.trend_golden import differs as _differs  # noqa: E402
 
 
 def test_the_seed_puts_each_midnight_order_on_its_kyiv_day(seeded):
@@ -713,19 +710,17 @@ PAGE_RANGES = (("2026-10-01", "2026-10-15"), ("2026-10-15", "2026-11-30"))
 PAGE_FILTERS = (("category_id", 1), ("brand", "BrandA"), ("promocode", "SALE"))
 
 
-@pytest.mark.asyncio
-async def test_what_the_page_sends(services):
+def _page_cases() -> List[Tuple[str, str]]:
     """Every query `useRevenueTrend` builds on `/`, from the page's own code,
-    its filters among them, compared like the matrix."""
+    its filters among them, at each of the page's instants."""
     from tests import frontend_contract as fc
 
-    python, rust = services
     fc.check_shapes()
     views = ([{"period": p} for p in fc.periods()]
              + [{"period": "custom", "start_date": s, "end_date": e} for s, e in PAGE_RANGES])
     filters = ([{}] + [{"source_id": s} for s in fc.sources()]
                + [{name: value} for name, value in PAGE_FILTERS])
-    requests, mismatches = 0, []
+    cases = []
     for now in PAGE_INSTANTS:
         # The hook asks for a custom range's forecast by the browser's UTC day.
         today_utc = datetime.fromisoformat(now).astimezone(timezone.utc).date()
@@ -733,102 +728,120 @@ async def test_what_the_page_sends(services):
             for sales_type in fc.sales_types():
                 for compare in fc.compare_types():
                     for chosen in filters:
-                        query = fc.trend_query(today_utc=today_utc, sales_type=sales_type,
-                                               compare_type=compare, **view, **chosen)
-                        py, rs = await _ask(python, rust, query, now)
-                        requests += 1
-                        found = _differs(py, rs)
-                        if found:
-                            mismatches.append({"query": query, "now": now, "difference": found})
+                        cases.append((fc.trend_query(today_utc=today_utc, sales_type=sales_type,
+                                                     compare_type=compare, **view, **chosen), now))
+    assert len(cases) == (len(PAGE_INSTANTS) * len(views) * len(fc.sales_types())
+                          * len(fc.compare_types()) * len(filters)), len(cases)
+    return cases
 
-    _REPORT["page"] = {"requests": requests, "mismatches": mismatches[:50]}
+
+@pytest.mark.asyncio
+async def test_what_the_page_sends(services):
+    """The page's own requests, compared like the matrix."""
+    python, rust = services
+    cases, mismatches = _page_cases(), []
+    for query, now in cases:
+        py, rs = await _ask(python, rust, query, now)
+        found = _differs(py, rs)
+        if found:
+            mismatches.append({"query": query, "now": now, "difference": found})
+    _REPORT["page"] = {"requests": len(cases), "mismatches": mismatches[:50]}
     assert not mismatches, (
-        f"{len(mismatches)} of {requests} page requests answered differently; first: "
+        f"{len(mismatches)} of {len(cases)} page requests answered differently; first: "
         + json.dumps(mismatches[:5], ensure_ascii=False, indent=1))
-    assert requests == (len(PAGE_INSTANTS) * len(views) * len(fc.sales_types())
-                        * len(fc.compare_types()) * len(filters)), requests
 
 
-# ─── The drift sensor ─────────────────────────────────────────────────────────
+# ─── The recording ────────────────────────────────────────────────────────────
 #
-# The drift sensor (the Rust plan, revision 3, step 2): a Python change that
-# moves the trend's answer fails CI, in the pull request that made it.
-#
-# The Rust pilot answers `GET /api/revenue/trend` byte for byte as the Python
-# app does, and its harness proves that on every pull request that builds the
-# pilot. This asks less and needs no Rust: Python's own answers to the
-# harness's matrix, on the harness's seed and frozen instants, against the
-# digests recorded in `golden/rust_trend_answers.json` — one per request, of
-# the status, the content type, `Vary` and the body. A change anywhere in what
-# the trend answers from — the route, `parse_period`, the validators, the Gold
-# reader, the stored forecast, FastAPI's and pydantic's error bodies, the GZip
-# header — that moves one answer fails here, naming the requests it moved.
-#
-# What to do then: port the change to `rust/crates/ks-api` (the pilot's harness
-# proves the port), and record the answers again, on a Postgres nothing else
-# seeded:
+# The Python app's answers to everything above, in full, kept before its copy
+# of the route goes (tests/helpers/trend_golden.py). This holds the app to the
+# recording while it still has the route; what follows it holds the Rust
+# service to the same file. It is how the file was made, too:
 #
 #     KS_TREND_GOLDEN=write KS_PG_DSN=postgresql://... TZ=UTC pytest \\
 #         tests/integration/test_rust_pilot_trend.py::test_python_answers_the_trend_as_recorded
 #
-# It runs in the `drift` job of .github/workflows/rust-pilot.yml, and in the
-# harness job beside the pilot. Its own job, because Silver's
-# sales types read the managers table, and the main suite's tests may leave
-# rows there that would move an answer for no reason of the trend's. Anywhere
-# else it skips.
+# on a Postgres nothing else seeded: Silver's sales types read the managers
+# table, where the main suite's tests may leave rows that would move an answer
+# for no reason of the trend's.
 
-GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden", "rust_trend_answers.json")
 GOLDEN_MODE = os.getenv("KS_TREND_GOLDEN", "")
 
-ABOUT = ("Python's answers to GET /api/revenue/trend, the Rust pilot's matrix "
-         "(tests/integration/test_rust_pilot_trend.py), one sha256 prefix per request "
-         "of its status, content type, Vary and body. Written by "
-         "KS_TREND_GOLDEN=write pytest tests/integration/test_rust_pilot_trend.py::test_python_answers_the_trend_as_recorded; read by "
-         "the drift job in .github/workflows/rust-pilot.yml.")
+SOURCE = (
+    "The Python app's answers to GET /api/revenue/trend: every request of "
+    "tests/integration/test_rust_pilot_trend.py, on the seed of tests/rust_pilot_fixture.py, "
+    "recorded at the commit before the app's copy of the route was deleted, by the app as it "
+    "was on main at f97469eb. Read by tests/helpers/trend_golden.py. Not to be edited by hand, "
+    "and not to be recorded again from the service that is held to it.")
 
 
-def _digest(response) -> str:
-    head = (f"{response.status_code}\n{response.headers.get('content-type')}\n"
-            f"{response.headers.get('vary')}\n")
-    return hashlib.sha256(head.encode() + response.content).hexdigest()[:12]
+def _requests() -> List[Tuple[str, str]]:
+    """Every request the recording answers, each once: (query, instant)."""
+    named = [*FILTERED, *(q for queries in NEEDS.values() for q in queries)]
+    return list(dict.fromkeys([*_cases(), *_page_cases(), *((q, NOW) for q in named)]))
 
 
-def _matrix(cases: List[Tuple[str, str]]) -> str:
-    return hashlib.sha256("\n".join(f"{now} {query}" for query, now in cases).encode()).hexdigest()
+def _write(requests: List[Tuple[str, str]], answers: List[object]) -> None:
+    import lzma
+
+    from tests.helpers import trend_golden
+
+    bodies: Dict[tuple, int] = {}
+    kept: Dict[str, Dict[str, int]] = {}
+    for (query, now), answer in zip(requests, answers):
+        body = (answer.status_code, answer.headers.get("content-type"),
+                answer.headers.get("vary"), answer.content.decode())
+        kept.setdefault(now, {})[query] = bodies.setdefault(body, len(bodies))
+    text = json.dumps({"source": SOURCE, "answers": kept, "bodies": list(bodies)},
+                      ensure_ascii=False, separators=(",", ":"))
+    trend_golden.PATH.write_bytes(
+        lzma.compress(text.encode(), preset=9 | lzma.PRESET_EXTREME))
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(GOLDEN_MODE not in ("check", "write"), reason=(
-    "the drift sensor compares with KS_TREND_GOLDEN=check (the drift and harness "
+    "the recording is held with KS_TREND_GOLDEN=check (the drift and harness "
     "jobs of .github/workflows/rust-pilot.yml)"))
 async def test_python_answers_the_trend_as_recorded(python_app):
-    python, _cookie = python_app
-    cases = _cases()
-    answers = []
-    for query, now in cases:
-        _Clock.pinned = datetime.fromisoformat(now)
-        response = await python.get(f"{ROUTE}?{query}",
-                                    headers={"X-Real-IP": f"drift-{_RUN}-{next(_CLIENTS)}"})
-        answers.append(_digest(response))
+    from tests.helpers import trend_golden
 
+    python, _cookie = python_app
+    requests, answers = _requests(), []
+    for query, now in requests:
+        _Clock.pinned = datetime.fromisoformat(now)
+        answers.append(await python.get(
+            f"{ROUTE}?{query}", headers={"X-Real-IP": f"drift-{_RUN}-{next(_CLIENTS)}"}))
     if GOLDEN_MODE == "write":
-        with open(GOLDEN, "w", encoding="utf-8") as out:
-            out.write(json.dumps({"about": ABOUT, "matrix": _matrix(cases),
-                                      "requests": len(cases), "answers": answers},
-                                 indent=1) + "\n")
+        _write(requests, answers)
         return
 
-    with open(GOLDEN, encoding="utf-8") as recorded:
-        golden = json.load(recorded)
-    assert golden["matrix"] == _matrix(cases), (
-        "The harness's matrix changed, so the recorded answers no longer line up with "
-        "it. Record them again (KS_TREND_GOLDEN=write, see this module's docstring) in "
-        "the same pull request.")
-    moved = [{"query": query, "now": now, "recorded": old, "now_answers": new}
-             for (query, now), old, new in zip(cases, golden["answers"], answers) if old != new]
+    recorded = trend_golden.answers()
+    assert set(recorded) == set(requests), "the harness asks something the recording does not hold"
+    moved = [{"query": query, "now": now, "recorded": old.text[:200], "now_answers": new.text[:200]}
+             for (query, now), new in zip(requests, answers)
+             if (old := recorded[query, now]).content != new.content or _differs(old, new)]
     assert not moved, (
-        f"Python's trend now answers {len(moved)} of {len(cases)} requests differently "
-        "from what the Rust pilot was proven against. Port the change to "
-        "rust/crates/ks-api, then record the answers again (KS_TREND_GOLDEN=write, see "
-        "this module's docstring). First moved: "
-        + json.dumps(moved[:10], ensure_ascii=False, indent=1))
+        f"Python's trend answers {len(moved)} of {len(requests)} requests differently from the "
+        "recording. First: " + json.dumps(moved[:5], ensure_ascii=False, indent=1))
+
+
+@pytest.mark.asyncio
+async def test_rust_answers_the_trend_as_recorded(services):
+    """The service against the recording, with no Python in between."""
+    from tests.helpers import trend_golden
+
+    _python, rust = services
+    recorded = trend_golden.answers()
+    byte_identical, mismatches = 0, []
+    for (query, now), said in recorded.items():
+        rs = await rust.get(f"{ROUTE}?{query}", headers={
+            "X-Real-IP": f"golden-{_RUN}-{next(_CLIENTS)}", "X-Pilot-Now": now})
+        byte_identical += said.content == rs.content
+        found = _differs(said, rs)
+        if found:
+            mismatches.append({"query": query, "now": now, "difference": found})
+    _REPORT["recorded"] = {"requests": len(recorded), "byte_identical": byte_identical,
+                           "mismatches": mismatches[:50]}
+    assert not mismatches, (
+        f"{len(mismatches)} of {len(recorded)} answers differ from the recording; first: "
+        + json.dumps(mismatches[:5], ensure_ascii=False, indent=1))

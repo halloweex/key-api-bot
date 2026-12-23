@@ -269,12 +269,12 @@ that nobody notices.
   dead service was only a line in the 09:00 digest.
 - **The drift sensor**: `test_python_answers_the_trend_as_recorded` in
   `tests/integration/test_rust_pilot_trend.py`, the `drift` job of
-  `.github/workflows/rust-pilot.yml`. Python's answers to the
-  harness's 6 204 requests, the filtered ones included, on the harness's
-  seed, against the digests
-  recorded in `tests/integration/golden/rust_trend_answers.json`; no Rust is
-  built. A Python change that moves the trend's answer fails the pull request
-  that made it. Then: port it to `crates/ks-api` and record again with
+  `.github/workflows/rust-pilot.yml`. Python's answers to the harness's 8 655
+  requests, the page's own and the filtered ones included, on the harness's
+  seed, against the ones kept in full in
+  `tests/integration/golden/rust_trend.json.xz`; no Rust is built. A Python
+  change that moves the trend's answer fails the pull request that made it.
+  Then: port it to `crates/ks-api` and record again with
   `KS_TREND_GOLDEN=write` (the module says how).
 - **Its own role**, `deploy/rust/ks_rust_api.sql`: SELECT on the nine tables
   the pilot reads (`tests/unit/test_rust_api_role.py` holds the list to its

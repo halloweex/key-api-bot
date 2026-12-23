@@ -10,9 +10,9 @@
 # header's filters among it, and the access matrix, each store unreadable in
 # turn: any difference, or a skip, fails the job. Then a short
 # benchmark on the runner, printed and not judged. `drift` is the trend's
-# drift sensor, and needs no Rust: Python's answers to the same matrix
+# drift sensor, and needs no Rust: Python's answers to the same requests
 # against the ones the pilot was proven against
-# (tests/integration/golden/rust_trend_answers.json), so a Python change that
+# (tests/integration/golden/rust_trend.json.xz), so a Python change that
 # moves the trend fails in the pull request that made it. `k1` is the core's
 # first component (the plan, revision 4): Python's ch_sync and the Rust
 # worker's on one Postgres and one ClickHouse, tolerance zero, and the nightly
@@ -249,8 +249,8 @@ jobs:
 
   # The trend's drift sensor (`test_python_answers_the_trend_as_recorded` in
   # tests/integration/test_rust_pilot_trend.py, with its seed check): no Rust,
-  # a Postgres nothing else seeded, the harness's seed and matrix, and Python's
-  # answers against the recorded digests. Its own job so that it is its own
+  # a Postgres nothing else seeded, the harness's seed and requests, and
+  # Python's answers against the recorded ones. Its own job so that it is its own
   # check, quick to read and, if the owner says so, required before a merge.
   drift:
     name: Trend drift, Python against its recorded answers
