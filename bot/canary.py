@@ -1494,8 +1494,9 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
     ("health_status", "/api/health's degraded_by names what degraded; read web's log for it"),
     ("trend_service_down",
      "On the host: docker ps -a and docker logs ks-rust-api. Not running: docker compose "
-     "--profile rust up -d rust-api. 'pool' or 'database': Postgres. 'revision': the "
-     "schema is behind the image, read ks-migrate's log"),
+     "--profile rust up -d rust-api. 'pool' or 'database': Postgres. 'grants': re-run "
+     "deploy/rust/ks_rust_api.sql. 'revision': the schema is behind the image, read "
+     "ks-migrate's log"),
     ("cert_expiring", "Check certbot on the host — auto-renew broke"),
     ("cert_unreachable", "TLS handshake fails: nginx or the network, not the app"),
     ("mirror_",
@@ -1541,7 +1542,8 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
      "names; clears 30 min after the last"),
     ("trend_requests_refused",
      "docker logs ks-rust-api names each: 'read refused', 'unread' or a panic; the word "
-     "in brackets is its reason. Clears 30 min after the last"),
+     "in brackets is its reason. 'grants': re-run deploy/rust/ks_rust_api.sql on the "
+     "host. Clears 30 min after the last"),
     ("trend_service_",
      "The Rust half of the last deploy did not land: open its run on GitHub Actions and "
      "re-run deploy-rust"),

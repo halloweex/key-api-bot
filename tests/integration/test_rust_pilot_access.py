@@ -42,9 +42,10 @@ THE MATRIX
   dashboard's list but in the bot's, approved, pending or without a status;
   nobody anywhere;
 - the role matrix empty with Rust asked first, as Python finds it before its
-  first seed; a customised matrix; each of the three tables unreadable; the
-  schema behind the build, unplaceable and ahead of it; and the bot's canary
-  reading the service through all of it;
+  first seed; a customised matrix; each of the three tables unreadable, and
+  each closed to the service's role alone; the schema behind the build,
+  unplaceable and ahead of it; and the bot's canary reading the service
+  through all of it;
 - routing before the gates: wrong methods, unknown paths, `%2F`, Python's `$`
   before a final newline, a slash redirect;
 - the trend's 30-a-minute limit: the 31st request, a key that strips to
@@ -699,6 +700,70 @@ async def test_when_a_list_cannot_be_read(services, table):
     refused = batch.statuses[refusal] if refusal else 0
     assert await _failed(rust, "session") == before + refused
     assert bool(refused) == (refusal is not None), dict(batch.statuses)
+
+
+@pytest.mark.parametrize("table", ["app.dashboard_users", "app.authorized_users",
+                                   "app.role_permissions", "meta.alembic_version"])
+async def test_a_grant_the_role_lost_is_not_an_answer_about_the_person(services, table):
+    """SELECT taken from the service's role on one table, as a migration that
+    drops and recreates it leaves it. Web reads as another role and answers
+    everybody as ever, so only Rust is asked. Whoever it looks up there gets
+    the 503 of a read that failed, which the page asks again after: not the
+    401 of somebody who is not signed in, not the 500 of the bot's list, and
+    not what the code's own matrix would let them see. Everybody else is
+    answered as before."""
+    from bot import canary
+    from core.read_fallback import ReadUnavailable
+    from web.main import app
+
+    _, rust, pool = services
+    said = await app.exception_handlers[ReadUnavailable](None, ReadUnavailable("dashboard"))
+
+    async def answers():
+        out = {}
+        for name in ["hardcoded admin", *SUBJECTS]:
+            for method, url, template in PERMISSION_ROUTES[:4]:
+                rs = await _ask(rust, method, url, _subject_cookie(name))
+                out[name, template] = (rs.status_code, rs.content)
+        return out
+
+    at_home = await answers()
+
+    def looked_up_there(name: str, template: str) -> bool:
+        if table == "meta.alembic_version":        # every read asks it first
+            return name in SUBJECTS or template == TREND
+        if name not in SUBJECTS:                    # a hardcoded admin is in no list
+            return False
+        return {"app.dashboard_users": True,
+                # Only who the dashboard's own list does not hold.
+                "app.authorized_users": SUBJECTS[name][0] is None,
+                # Only who is signed in: these four routes all ask a permission.
+                "app.role_permissions": at_home[name, template][0] != 401}[table]
+
+    expected = {asked: (503, said.body) if looked_up_there(*asked) else answer
+                for asked, answer in at_home.items()}
+    refused = sum(looked_up_there(*asked) for asked in at_home)
+    before = await _failed(rust, "grants")
+    async with pool.acquire() as conn:
+        await conn.execute(f"REVOKE SELECT ON {table} FROM ks_rust_api")
+    try:
+        closed = await answers()
+        ready = await rust.get("/readyz")
+        told = dict(canary.check_trend_refusals(await canary.probe_trend_service(PILOT)))
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute(f"GRANT SELECT ON {table} TO ks_rust_api")
+    assert {k: v for k, v in closed.items() if v != expected[k]} == {}
+    assert 0 < refused < len(at_home)
+    assert await _failed(rust, "grants") == before + refused
+    if table == "meta.alembic_version":
+        assert ready.json() == {"status": "unavailable", "reason": "grants"}
+    else:
+        assert ready.status_code == 200
+        assert re.search(rf"\bgrants ×{before + refused}\b", told["trend_requests_refused"]), told
+    assert await answers() == at_home
+    _REPORT["phases"][f"no grant: {table}"] = {
+        "requests": 3 * len(at_home), "differences": 0, "refused": refused}
 
 
 @pytest.mark.parametrize("schema", ["0001_mirror_state", "pilot-elsewhere"])

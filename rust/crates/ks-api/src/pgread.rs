@@ -16,7 +16,7 @@ use crate::outage::{ReadError, Reason};
 use crate::schema::{Schema, Standing};
 
 /// `statement` within `timeout`. A failure is `otherwise`, unless it is the
-/// pool's wait or a limit on time (`ReadError::of`).
+/// pool's wait, a limit on time or a missing grant (`ReadError::of`).
 pub async fn within<T>(
     timeout: Duration,
     otherwise: Reason,

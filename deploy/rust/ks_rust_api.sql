@@ -31,13 +31,16 @@
 --   reviewed for exposure has no reason to. A table it starts reading
 --   is a line here, or its harness fails on a missing grant;
 --   tests/unit/test_rust_api_role.py holds this list to the tables its
---   statements name.
+--   statements name. A migration that drops and recreates one of them loses
+--   its grant, and web, which reads as another role, does not notice: until
+--   this file is run again, every request that needs the table is a 503
+--   counted `grants` in the service's `/stats` (the stored forecast's costs
+--   the chart its forecast and no more).
 -- * Limits on every session of the role, whatever the client sets. A
 --   statement past `statement_timeout`, or a lock not had within
 --   `lock_timeout` (behind a migration's DDL, say), is stopped, and that
---   request is a 503 the page asks again after
---   (`outage::stopped_by_own_limit`), counted `timeout` in the service's
---   `/stats`. Its own pool waits 2.5 s for a connection
+--   request is a 503 the page asks again after (`outage::of_the_role`),
+--   counted `timeout` in `/stats`. Its own pool waits 2.5 s for a connection
 --   (`KS_PILOT_POOL_WAIT`), so one slow minute of Postgres is short refusals
 --   here and not a pile of requests holding connections others need. The
 --   trend's Gold statements take milliseconds. A header filter's Silver

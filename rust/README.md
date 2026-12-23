@@ -103,6 +103,7 @@ answers it; what this service could not ask is its own 503.**
 | the bot's list's statement failed | the app's 500 |
 | the role matrix's statement failed | the code's own matrix, as the app |
 | Postgres refused the connection, no pooled connection within `KS_PILOT_POOL_WAIT` (2.5 s), or a statement past the role's `statement_timeout` or `lock_timeout`, the session's reads included | the same 503 naming `dashboard`. The app would say 401 to a session it could not read, and the page asks again after a 503 and never after a 401 |
+| the service's role may not read a table (SQLSTATE 42501): a migration that drops and recreates one loses its grant, and web, which reads as another role, does not notice | the same 503, the session's reads included. Run `deploy/rust/ks_rust_api.sql` again on the host, as its header says |
 | the schema is behind this build | the same 503 |
 
 Each is counted in `/stats` by its reason and written to the log with the
