@@ -8,7 +8,7 @@ from datetime import date
 from fastapi import APIRouter, Query, Request, HTTPException, Depends
 from typing import Optional
 
-from core import read_fallback
+from core import k2_executor, read_fallback
 from core.filters import MAX_RANGE_DAYS
 from web.routes.auth import require_admin
 from web.schemas import JobsResponse
@@ -33,6 +33,20 @@ _BACKGROUND_TASKS: set = set()
 # its path, the form it took while it had two names: one counter per lever,
 # as a plain `limit` gives one per path. `SLOW_ENDPOINTS` and nginx's long
 # timeout name the two slow ones.
+
+
+def _left_with_the_worker(batch: k2_executor.BatchWaits) -> str:
+    """Why a sync started by hand stopped: a batch the Rust worker has not
+    answered holds its landing. No failure: the worker writes it when it is
+    back, and nothing is handed over behind it (`core/k2_executor.py`)."""
+    what = "this portion" if batch.journalled else f"an earlier batch of {batch.landing}"
+    return (f"{what} is left with the Rust worker, which has not answered "
+            f"batch {batch.entry} and writes it when it is back")
+
+
+def _stopped(batch: k2_executor.BatchWaits, message: str) -> dict:
+    """The answer of a route whose sync a waiting batch stopped."""
+    return {"status": "stopped", "reason": _left_with_the_worker(batch), "message": message}
 
 
 @router.post("/sync/resync")
@@ -62,6 +76,9 @@ async def trigger_resync(
             "message": f"Resync complete - synced last {days} days",
             "stats": stats,
         }
+    except k2_executor.BatchWaits as batch:
+        return _stopped(batch, "The rest of the window was not synced: run the resync again "
+                               "once the batch is written")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Resync failed: {str(e)}")
 
@@ -92,6 +109,11 @@ async def refresh_order_statuses(
         except asyncio.CancelledError:
             logger.warning("Background status refresh was cancelled")
             raise
+        except k2_executor.BatchWaits as batch:
+            answer = _stopped(batch, "Run the refresh again once the batch is written, or "
+                                     "leave it to the 05:15 one")
+            logger.warning("Status refresh stopped: %s", answer["reason"])
+            return answer
         except Exception as e:
             logger.error(f"Background status refresh failed: {e}", exc_info=True)
             raise
@@ -116,6 +138,8 @@ async def refresh_order_statuses(
 
     try:
         stats = await run_refresh()
+        if stats.get("status") == "stopped":
+            return stats
         return {
             "status": "success",
             "message": f"Status refresh complete - checked last {days} days",
@@ -311,7 +335,7 @@ async def _sync_all_buyers(store) -> dict:
     - a portion the worker refuses is nobody's write: `BatchRefused` is raised
       and the run fails, as a portion Postgres refused always failed it.
     """
-    from core import k2_executor, pg_buyer_sync_read
+    from core import pg_buyer_sync_read
     from core.keycrm import KeyCRMClient
     from core.sync_service import land_buyers
 
@@ -322,14 +346,9 @@ async def _sync_all_buyers(store) -> dict:
         return {"status": "stopped", "reason": reason,
                 "buyers_fetched": len(buyers), "buyers_written": written}
 
-    def held_by(batch: k2_executor.BatchWaits) -> dict:
-        what = "this portion" if batch.journalled else "an earlier batch of buyers"
-        return stopped(f"{what} is left with the Rust worker, which has not answered "
-                       f"batch {batch.entry} and writes it when it is back")
-
     waits = await k2_executor.waiting("buyers")
     if waits is not None:
-        return held_by(waits)
+        return stopped(_left_with_the_worker(waits))
 
     # The portions below land in Postgres alone (chain 4), so the count is
     # Postgres's: DuckDB's stands still. Until step 14's S14-11 DuckDB's was
@@ -352,7 +371,7 @@ async def _sync_all_buyers(store) -> dict:
                 written += await land_buyers(payloads[start:start + portion],
                                              skipped_out=skipped)
             except k2_executor.BatchWaits as batch:
-                return held_by(batch)
+                return stopped(_left_with_the_worker(batch))
 
     if skipped:
         # The ids alone, as the payloads gave them: the worker says why, in
@@ -376,7 +395,10 @@ async def sync_buyers(
     request: Request,
     limit: int = Query(100, ge=1, le=500, description="Maximum buyers to sync"),
 ):
-    """Manually sync missing buyers from KeyCRM. (Admin enforced at router level.)"""
+    """Manually sync missing buyers from KeyCRM. (Admin enforced at router level.)
+
+    `stopped` when a batch of buyers waits for the Rust worker: nothing failed,
+    and the step asks for the buyers still missing again by itself."""
     from core.sync_service import get_sync_service
 
     async with _heavy_lock_or_409("Buyer sync"):
@@ -390,15 +412,24 @@ async def sync_buyers(
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Buyer sync failed: {str(e)}")
 
-    # The step never raises any more — it records a failure and returns 0 — so
-    # "0 synced" and "failed" would read the same here without this. The class
-    # only, as on /api/health: the text of a write error can carry a buyer's data.
-    state = sync_service.buyer_sync_state
-    if state.last_ok_at is None or state.last_ok_at < state.last_attempt_at:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Buyer sync failed: {state.last_error_class}; "
-                   f"the watermark was not moved. See web's log.")
+        # The step never raises any more — it records how it ended and returns
+        # 0 — so "0 synced" and "failed" would read the same here without this.
+        # Read under the lock, before the tick's own step says otherwise.
+        state = sync_service.buyer_sync_state
+        if state.waits_for is not None:
+            return {**_stopped(state.waits_for, "The buyers still missing are asked for again "
+                                                "by the next sync"),
+                    "buyers_synced": 0}
+        # The class only, as on /api/health: the text of a write error can carry
+        # a buyer's data. A batch the worker refused is named by its number,
+        # under which meta.k2_journal keeps the worker's words.
+        if not state.last_attempt_ok():
+            batch = ("" if state.refused_batch is None
+                     else f", batch {state.refused_batch} of buyers")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Buyer sync failed: {state.last_error_class}{batch}; "
+                       f"the watermark was not moved. See web's log.")
     return {
         "status": "success",
         "message": f"Synced {count} buyers from KeyCRM",
