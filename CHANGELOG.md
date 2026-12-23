@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.423
+
+- feat(k2): the shadow is dropped; the journal's bound gets a home of its own
+
+
 ## 3.0.422
 
 - feat(k2): Python's landing writers are deleted
