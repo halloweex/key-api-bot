@@ -945,7 +945,9 @@ pub fn fromisoformat(text: &str) -> Option<PyDateTime> {
     }
     if time.hour == 24 && (1..=12).contains(&month) {
         let days = days_in_month(year, month);
-        if day <= days {
+        // The day is checked before 24:00 rolls over, so `2024-01-00T24:00`
+        // is refused: CPython does so since the 3.14 patch CI runs now.
+        if (1..=days).contains(&day) {
             if time.minute != 0 || time.second != 0 || time.microsecond != 0 {
                 return None;
             }
