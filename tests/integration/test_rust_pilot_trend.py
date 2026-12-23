@@ -27,22 +27,23 @@ side of the midnights that matter, ranges into the future and past the
 60-day horizon, a day the forecast skips, a day stored without one, metrics
 absent or zero, trainings stamped either side of a Kyiv midnight — with
 `core.prediction_service.datetime` pinned as well. And what the page itself
-sends (`tests/frontend_contract.py`): none of it may be handed to Python.
+sends (`tests/frontend_contract.py`).
 
 The header's filters, over the seed's invented catalogue, lines and
 promocodes: categories at every depth of the tree, a root with no goods, an
 orphan and ids the table does not hold; brands in either case and three
 scripts, the bucket of goods with no brand however it is spelled, brands the
 validator refuses; promocodes in any case and with spaces; source 3; and
-pairs of them. Rust answers them under `X-Pilot-Filters: serve`, the header
-nginx sends once routes.conf switches them (nginx/rust/), so the matrix asks
-Rust with it.
+pairs of them. nginx still sends `X-Pilot-Filters: serve` with every request,
+the switch an older image needs; the service answers the same with it, with
+another value and without it.
 
-WHAT IS NOT
+WHEN A READ FAILS
 
-Rust without the header, on the same filters, answers 501 naming the branch
-— which is asked too, to prove it hands them back rather than answering
-them before the switch.
+Nobody stands behind the service, so a table it cannot read is its own 503,
+and the same as Python's: each table the trend reads is taken away in turn
+and the same requests asked of both. A statement the service's own role stops
+(`deploy/rust/ks_rust_api.sql`), which Python's never is, is that 503 too.
 
 Python reads Postgres alone since step 14 took DuckDB out of the code; the
 test asks the read-fallback counters afterwards that nothing was refused.
@@ -163,19 +164,16 @@ RAW = (
     "granularity=monthly&period=month&include_forecast=true", "granularity=daily&period=all_time",
     "granularity=monthly&period=all_time&compare_type=year_ago",
 )
-# What the pilot leaves to Python until the filters are switched, and the
-# branch it names: a line-level filter first, then a promocode, then source 3.
-OUT_OF_PILOT = (
-    ("source_id=3&period=month", "source_without_gold_channel"),
-    ("brand=BrandA&period=month", "line_level_filter"),
-    ("category_id=1&period=month", "line_level_filter"),
-    ("promocode=SALE&period=month", "promocode_filter"),
-    ("promocode=SALE&source_id=3&period=week", "promocode_filter"),
-    ("brand=Unknown&promocode=SALE&source_id=3", "line_level_filter"),
-    ("category_id=99&granularity=monthly&period=all_time", "line_level_filter"),
+# One of each kind of filter the header offers, and none.
+FILTERED = (
+    "source_id=3&period=month", "brand=BrandA&period=month", "category_id=1&period=month",
+    "promocode=SALE&period=month", "promocode=SALE&source_id=3&period=week",
+    "brand=Unknown&promocode=SALE&source_id=3",
+    "category_id=99&granularity=monthly&period=all_time",
+    "period=month", "source_id=7&period=week", "promocode=%20%20&period=week",
 )
-# The one value of `X-Pilot-Filters` the pilot answers the filters under.
-SERVE = {"X-Pilot-Filters": "serve"}
+# What nginx sends with every request for the trend, and values it never does.
+SWITCH_SAID = (None, "serve", "SERVE", "1", "", "off")
 
 # The header's filters over the seed's catalogue (tests/rust_pilot_fixture.py):
 # a root three deep, its child, a leaf, a root with no goods, an orphan, the
@@ -458,16 +456,15 @@ _RUN = secrets.token_hex(3)
 _CLIENTS = count(1)
 
 
-async def _ask(python, rust, query: str, now: Optional[str],
-               filters: Optional[Dict[str, str]] = SERVE):
-    """Python's answer and Rust's; Rust asked as nginx asks it once the
-    filters are switched, unless `filters` says otherwise."""
+async def _ask(python, rust, query: str, now: Optional[str], switch: Optional[str] = None):
+    """Python's answer and Rust's; `switch` is the `X-Pilot-Filters` Rust is
+    asked with."""
     _Clock.pinned = datetime.fromisoformat(now) if now else None
     client = {"X-Real-IP": f"trend-{_RUN}-{next(_CLIENTS)}"}
     py = await python.get(f"{ROUTE}?{query}", headers=client)
     rs = await rust.get(f"{ROUTE}?{query}",
                         headers={**client, **({"X-Pilot-Now": now} if now else {}),
-                                 **(filters or {})})
+                                 **({} if switch is None else {"X-Pilot-Filters": switch})})
     return py, rs
 
 
@@ -548,23 +545,116 @@ async def test_every_answer_is_the_same(services):
 
 
 @pytest.mark.asyncio
-async def test_until_the_switch_the_filters_go_to_python(services):
-    """Without `X-Pilot-Filters: serve` — as nginx asks until routes.conf
-    switches the filters — or with any other value, the pilot hands each
-    filter back by its branch, and answers nothing else differently."""
+async def test_the_filters_switch_changes_nothing(services):
+    """nginx sends `X-Pilot-Filters: serve` for the image before this one
+    (nginx/rust/server.conf); this one answers a filter whatever it says."""
     python, rust = services
-    recorded = {}
-    for query, branch in OUT_OF_PILOT:
-        for header in (None, {"X-Pilot-Filters": "SERVE"}, {"X-Pilot-Filters": "1"},
-                       {"X-Pilot-Filters": "serve, serve"}):
-            py, rs = await _ask(python, rust, query, NOW, filters=header)
-            assert rs.status_code == 501, (query, header, rs.status_code, rs.text[:200])
-            assert rs.json()["branch"] == branch, (query, header)
-        recorded[query] = {"python": py.status_code, "rust": rs.status_code, "branch": branch}
-    for query in ("period=month", "source_id=7&period=week", "promocode=%20%20&period=week"):
-        py, rs = await _ask(python, rust, query, NOW, filters=None)
-        assert _differs(py, rs) is None, (query, _differs(py, rs))
-    _REPORT["out_of_pilot"] = recorded
+    for query in FILTERED:
+        for switch in SWITCH_SAID:
+            py, rs = await _ask(python, rust, query, NOW, switch=switch)
+            assert py.status_code == 200, (query, py.text[:200])
+            assert _differs(py, rs) is None, (query, switch, _differs(py, rs))
+
+
+# Each table the trend reads, and what a request that needs it gets once it is
+# gone: the surface the 503 names, or `forecast` for the overlay, which the
+# chart is served without.
+UNREADABLE = {
+    "gold.daily_revenue": "dashboard",
+    "silver.orders": "dashboard",
+    "silver.order_lines": "dashboard",
+    "bronze.categories": "lookups",
+    "app.revenue_predictions": "forecast",
+}
+NEEDS = {
+    "gold.daily_revenue": ("period=month", "source_id=7&period=week&compare_type=year_ago"),
+    "silver.orders": ("source_id=3&period=month", "promocode=SALE&period=month"),
+    "silver.order_lines": ("brand=BrandA&period=month", "category_id=1&period=month",
+                           "brand=Unknown&promocode=SALE&source_id=3"),
+    "bronze.categories": ("category_id=1&period=month", "category_id=11&brand=BrandA&period=week"),
+    "app.revenue_predictions": ("period=month&include_forecast=true",
+                                "period=week&include_forecast=true"),
+}
+
+
+async def _alter(pool, table: str, name: str) -> None:
+    kind = "VIEW" if table.startswith("silver.order_lines") else "TABLE"
+    async with pool.acquire() as conn:
+        await conn.execute(f"ALTER {kind} {table} RENAME TO {name}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", UNREADABLE)
+async def test_a_read_that_fails_is_the_apps_own_answer(services, table):
+    """One table taken away: every kind of request asked of both, the ones
+    that need it refused alike to the byte, the others answered alike. The
+    service counts exactly its refusals, by the reason a statement on the
+    trend's data gives."""
+    python, rust = services
+    schema, name = table.split(".")
+    what = UNREADABLE[table]
+    before = (await rust.get("/stats")).json()["since_start"]
+    refused = 0
+    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=1)
+    try:
+        await _alter(pool, table, f"{name}_pilot_aside")
+        try:
+            for query in dict.fromkeys((*NEEDS[table], *FILTERED)):
+                py, rs = await _ask(python, rust, query, NOW)
+                assert _differs(py, rs) is None, (query, _differs(py, rs))
+                if py.status_code == 503:
+                    refused += 1
+                    assert py.content == rs.content, (query, py.content, rs.content)
+                if query in NEEDS[table]:
+                    if what == "forecast":
+                        assert py.status_code == 200 and "forecast" not in py.json(), query
+                    else:
+                        assert (py.status_code, py.json()["surface"]) == (503, what), query
+        finally:
+            await _alter(pool, f"{schema}.{name}_pilot_aside", name)
+    finally:
+        await pool.close()
+    after = (await rust.get("/stats")).json()["since_start"]
+    grew = {why: n - before["failed"].get(why, 0) for why, n in after["failed"].items()
+            if n != before["failed"].get(why, 0)}
+    assert grew == ({"read": refused} if refused else {}), grew
+    assert bool(refused) == (what != "forecast"), refused
+    for query in NEEDS[table]:
+        py, rs = await _ask(python, rust, query, NOW)
+        assert py.status_code == 200 and _differs(py, rs) is None, (query, _differs(py, rs))
+        if what == "forecast":
+            assert "forecast" in py.json(), query
+
+
+@pytest.mark.asyncio
+async def test_a_statement_the_role_stops_is_a_503_of_its_own(services):
+    """A lock the role will not wait for (`lock_timeout` 1 s), as behind a
+    migration's DDL. Python's role has no such limit and would wait, so only
+    Rust is asked: refused as any read that failed, counted as what it was,
+    and answered again once the lock is gone."""
+    from core.read_fallback import ReadUnavailable
+    from web.main import app
+
+    python, rust = services
+    said = await app.exception_handlers[ReadUnavailable](None, ReadUnavailable("dashboard"))
+    before = (await rust.get("/stats")).json()["since_start"]["failed"].get("timeout", 0)
+    conn = await asyncpg.connect(DSN)
+    try:
+        locked = conn.transaction()
+        await locked.start()
+        await conn.execute("LOCK TABLE gold.daily_revenue IN ACCESS EXCLUSIVE MODE")
+        try:
+            rs = await rust.get(f"{ROUTE}?period=month",
+                                headers={"X-Real-IP": f"trend-{_RUN}-{next(_CLIENTS)}"})
+        finally:
+            await locked.rollback()
+    finally:
+        await conn.close()
+    assert (rs.status_code, rs.content) == (503, said.body), rs.text[:200]
+    after = (await rust.get("/stats")).json()["since_start"]["failed"].get("timeout", 0)
+    assert after == before + 1
+    py, rs = await _ask(python, rust, "period=month", NOW)
+    assert py.status_code == 200 and _differs(py, rs) is None, _differs(py, rs)
 
 
 @pytest.mark.asyncio
@@ -626,11 +716,8 @@ PAGE_FILTERS = (("category_id", 1), ("brand", "BrandA"), ("promocode", "SALE"))
 @pytest.mark.asyncio
 async def test_what_the_page_sends(services):
     """Every query `useRevenueTrend` builds on `/`, from the page's own code,
-    its filters among them: compared like the matrix, with Rust asked as
-    nginx asks it once the filters are switched, and none handed to Python
-    (`tests/rust_handover.py`)."""
+    its filters among them, compared like the matrix."""
     from tests import frontend_contract as fc
-    from tests.rust_handover import handover
 
     python, rust = services
     fc.check_shapes()
@@ -638,8 +725,7 @@ async def test_what_the_page_sends(services):
              + [{"period": "custom", "start_date": s, "end_date": e} for s, e in PAGE_RANGES])
     filters = ([{}] + [{"source_id": s} for s in fc.sources()]
                + [{name: value} for name, value in PAGE_FILTERS])
-    requests, mismatches, unexpected = 0, [], []
-    handed: Counter = Counter()
+    requests, mismatches = 0, []
     for now in PAGE_INSTANTS:
         # The hook asks for a custom range's forecast by the browser's UTC day.
         today_utc = datetime.fromisoformat(now).astimezone(timezone.utc).date()
@@ -651,18 +737,11 @@ async def test_what_the_page_sends(services):
                                                compare_type=compare, **view, **chosen)
                         py, rs = await _ask(python, rust, query, now)
                         requests += 1
-                        reason = handover(rs)
-                        if reason is not None:
-                            handed[reason] += 1
-                            unexpected.append({"query": query, "now": now, "branch": reason})
-                            continue
                         found = _differs(py, rs)
                         if found:
                             mismatches.append({"query": query, "now": now, "difference": found})
 
-    _REPORT["page"] = {"requests": requests, "handed_to_python": dict(sorted(handed.items())),
-                       "mismatches": mismatches[:50], "unexpected": unexpected[:50]}
-    assert not unexpected, json.dumps(unexpected[:5], ensure_ascii=False, indent=1)
+    _REPORT["page"] = {"requests": requests, "mismatches": mismatches[:50]}
     assert not mismatches, (
         f"{len(mismatches)} of {requests} page requests answered differently; first: "
         + json.dumps(mismatches[:5], ensure_ascii=False, indent=1))

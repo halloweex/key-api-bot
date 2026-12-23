@@ -11,15 +11,11 @@
 //! Silver: the order lines for a category or a brand (the value of the goods,
 //! `measure: goods_value`), whole orders for a promocode or source 3.
 //!
-//! WHEN IT HANDS THE FILTERS TO PYTHON
-//!
-//! A request carrying a category, a brand, a promocode or source 3 is
-//! answered here only under `Filters::Serve`: the `X-Pilot-Filters: serve`
-//! header, which nginx sends once routes.conf switches the filters on the
-//! owner's yes, and the shadow sends around nginx. Otherwise it is a 501
-//! naming its branch, as before the port — after every check Python makes
-//! before reaching it, so a request Python refuses is refused here in the
-//! same words.
+//! A read that fails is the 503 naming its surface (`crate::outage`): the
+//! trend's own reads `dashboard`, the category's tree `lookups`, as the store
+//! names them. The one read whose failure costs less than the chart is the
+//! stored forecast's: the route drops the overlay on any error, and so does
+//! this.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -27,7 +23,7 @@ use std::future::Future;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::Serialize;
 
-use crate::handover::Reason;
+use crate::outage::ReadError;
 use crate::params::{self, FieldError};
 use crate::period::{self, Raised, Refused};
 use crate::pyrt::{PyNum, py_sum, round_float, round_num};
@@ -61,46 +57,6 @@ pub struct PredictionRow {
     pub mape: Option<f64>,
     pub wape: Option<f64>,
     pub created_at: Option<DateTime<Utc>>,
-}
-
-/// Why a read returned no rows.
-#[derive(Debug)]
-pub enum ReadError {
-    /// It never reached its data — another revision, a revision check
-    /// Postgres did not answer, no connection in time: the request is handed
-    /// to the Python app, which may well answer it.
-    HandOver(Reason, String),
-    /// The statement itself failed: Python's 503 under `KS_READ_FALLBACK=off`.
-    Failed(String),
-}
-
-impl ReadError {
-    /// What a read Python does not guard ends in: the app's 500 — unless
-    /// the read never reached its data, which hands the request over like
-    /// any other read.
-    pub fn raised(self, why: &'static str) -> Failure {
-        match self {
-            ReadError::HandOver(reason, detail) => Failure::HandOver(reason, detail),
-            ReadError::Failed(_) => Failure::Raised(why),
-        }
-    }
-}
-
-impl std::fmt::Display for ReadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ReadError::HandOver(reason, why) => write!(f, "{}: {why}", reason.as_str()),
-            ReadError::Failed(why) => f.write_str(why),
-        }
-    }
-}
-
-/// Whether a request carrying a header filter is answered here, or handed
-/// to Python with a 501 naming its branch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Filters {
-    HandOver,
-    Serve,
 }
 
 /// What the store's Silver branch filters on, as it binds it: whole orders
@@ -179,12 +135,8 @@ pub enum Failure {
     BadRequest(String),
     /// Python raised outside its handlers: the app's catch-all 500.
     Raised(&'static str),
-    /// The read failed and `KS_READ_FALLBACK=off` refuses DuckDB: 503.
+    /// A read failed: the 503 naming the surface behind it.
     Unavailable(&'static str, ReadError),
-    /// A branch the pilot leaves to Python.
-    NotInPilot(&'static str),
-    /// A request the pilot hands to Python (`crate::handover`).
-    HandOver(Reason, String),
     /// slowapi's 429, carrying `str(limit)`.
     RateLimited(String),
 }
@@ -377,10 +329,9 @@ fn fit_trend(
 
 /// `get_range_forecast(start, period_end)` with the badge
 /// `stack_forecast_on_actuals` lays over the series, and the forecast's
-/// days; None where the route answers without an overlay. The route's
-/// `except` drops the overlay on any error, so the one read that is not
-/// answered here is a read that never reached its data: that hands the
-/// request over, like every read the pilot makes.
+/// days; None where the route answers without an overlay — among them any
+/// failure to read it, which the route's `except` turns into a chart without
+/// one.
 async fn stored_forecast<G: Gold>(
     gold: &G,
     start: NaiveDate,
@@ -388,22 +339,19 @@ async fn stored_forecast<G: Gold>(
     today: NaiveDate,
     sales_type: &str,
     series: &[PyNum],
-) -> Result<Option<(Forecast, Vec<NaiveDate>)>, Failure> {
+) -> Option<(Forecast, Vec<NaiveDate>)> {
     // Today included: its full-day forecast stacks on its actual so far.
     let first = start.max(today);
-    let Ok(horizon) = period::add_days(today, FORECAST_HORIZON_DAYS) else {
-        return Ok(None);
-    };
+    let horizon = period::add_days(today, FORECAST_HORIZON_DAYS).ok()?;
     let last = period_end.min(horizon);
     if first > last {
-        return Ok(None);
+        return None;
     }
     let rows = match gold.stored_forecast(first, last, sales_type).await {
         Ok(rows) => rows,
-        Err(ReadError::HandOver(reason, detail)) => return Err(Failure::HandOver(reason, detail)),
-        Err(ReadError::Failed(why)) => {
-            tracing::warn!(why = why.as_str(), "Forecast unavailable");
-            return Ok(None);
+        Err(error) => {
+            tracing::warn!(%error, "Forecast unavailable");
+            return None;
         }
     };
     // `float(None)` raises on a day stored without a forecast, and the
@@ -414,11 +362,9 @@ async fn stored_forecast<G: Gold>(
         .collect::<Option<Vec<f64>>>()
     else {
         tracing::warn!("Forecast unavailable: a stored day has no predicted revenue");
-        return Ok(None);
+        return None;
     };
-    let Some(head) = rows.first() else {
-        return Ok(None);
-    };
+    let head = rows.first()?;
     // `float(x) if x else 0`: an absent or zero metric is the int 0.
     let metric = |m: Option<f64>| match m {
         Some(x) if x != 0.0 => PyNum::Float(x),
@@ -431,9 +377,7 @@ async fn stored_forecast<G: Gold>(
     let mut actuals = Vec::with_capacity(series.len());
     for (i, value) in series.iter().enumerate() {
         let i = i64::try_from(i).expect("a range is at most 3 660 days");
-        let Ok(day) = period::add_days(start, i) else {
-            return Ok(None);
-        };
+        let day = period::add_days(start, i).ok()?;
         // `float(v or 0)`: an int 0, a 0.0 and a -0.0 all stand at 0.0.
         let v = value.as_f64();
         let v = if v == 0.0 { 0.0 } else { v };
@@ -480,21 +424,18 @@ async fn stored_forecast<G: Gold>(
             .map(|stamp| iso(period::kyiv_today(stamp))),
         actual_to_date,
     };
-    Ok(Some((forecast, rows.iter().map(|row| row.date).collect())))
+    Some((forecast, rows.iter().map(|row| row.date).collect()))
 }
 
 /// The JSON body for a 200, or the reason there is none.
 ///
 /// `admit` runs where slowapi's check does: after FastAPI parsed the query
 /// (so a 422 costs nothing) and before the route's own validation.
-/// `filters` says whether a request carrying a header filter is answered
-/// here or handed to Python.
 pub async fn revenue_trend<G: Gold>(
     gold: &G,
     raw_query: &str,
     now: DateTime<Utc>,
     admit: impl FnOnce() -> Result<(), Failure>,
-    filters: Filters,
 ) -> Result<Vec<u8>, Failure> {
     let q = params::parse(raw_query).map_err(Failure::Unprocessable)?;
     admit()?;
@@ -522,17 +463,6 @@ pub async fn revenue_trend<G: Gold>(
     let use_lines = category.is_some() || brand.is_some();
     let gold_can_answer =
         promocode.is_none() && source_id.is_none_or(|s| GOLD_SOURCES.contains(&s));
-    if filters == Filters::HandOver {
-        if use_lines {
-            return Err(Failure::NotInPilot("line_level_filter"));
-        }
-        if promocode.is_some() {
-            return Err(Failure::NotInPilot("promocode_filter"));
-        }
-        if !gold_can_answer {
-            return Err(Failure::NotInPilot("source_without_gold_channel"));
-        }
-    }
     // The route attempts its forecast with no filter of any kind.
     let unfiltered = !use_lines && promocode.is_none() && source_id.is_none();
 
@@ -679,7 +609,7 @@ pub async fn revenue_trend<G: Gold>(
         && unfiltered
         && (current_period || end > today)
         && let Some((found, days)) =
-            stored_forecast(gold, start, period_end, today, &sales_type, &revenue).await?
+            stored_forecast(gold, start, period_end, today, &sales_type, &revenue).await
     {
         forecast_days = days.into_iter().filter(|day| *day > end).collect();
         forecast = Some(found);
@@ -750,6 +680,8 @@ pub async fn revenue_trend<G: Gold>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::outage::Reason;
 
     /// The stores in memory: Gold's `(date, sales_type, source, revenue,
     /// orders)` rows; the stored forecast as `(sales_type, row)`; the days
@@ -834,20 +766,20 @@ mod tests {
         }
     }
 
-    /// A read that fails before reaching its data (`true`) or in its
-    /// statement.
-    fn failed(before_its_data: bool) -> ReadError {
-        if before_its_data {
-            ReadError::HandOver(Reason::Pool, "no connection in time".into())
-        } else {
-            ReadError::Failed("relation does not exist".into())
-        }
+    /// A store one of whose reads fails, and why.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Lost {
+        Series(Reason),
+        Silver(Reason),
+        Tree(Reason),
+        Forecast(Reason),
     }
 
-    /// A store whose category tree cannot be read.
-    struct NoTree(bool);
+    fn lost<T>(reason: Reason) -> Result<Vec<T>, ReadError> {
+        Err(ReadError::new(reason, "the read failed"))
+    }
 
-    impl Gold for NoTree {
+    impl Gold for Lost {
         fn series(
             &self,
             _start: NaiveDate,
@@ -855,7 +787,10 @@ mod tests {
             _sales_type: &str,
             _source_id: Option<i32>,
         ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
-            std::future::ready(Ok(Vec::new()))
+            std::future::ready(match self {
+                Lost::Series(reason) => lost(*reason),
+                _ => Ok(Vec::new()),
+            })
         }
 
         fn stored_forecast(
@@ -864,7 +799,10 @@ mod tests {
             _end: NaiveDate,
             _sales_type: &str,
         ) -> impl Future<Output = Result<Vec<PredictionRow>, ReadError>> + Send {
-            std::future::ready(Ok(Vec::new()))
+            std::future::ready(match self {
+                Lost::Forecast(reason) => lost(*reason),
+                _ => Ok(Vec::new()),
+            })
         }
 
         fn silver_series(
@@ -873,55 +811,20 @@ mod tests {
             _end: NaiveDate,
             _filter: &SilverFilter,
         ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
-            std::future::ready(Ok(Vec::new()))
+            std::future::ready(match self {
+                Lost::Silver(reason) => lost(*reason),
+                _ => Ok(Vec::new()),
+            })
         }
 
         fn category_tree(
             &self,
             _category_id: i32,
         ) -> impl Future<Output = Result<Vec<i32>, ReadError>> + Send {
-            std::future::ready(Err(failed(self.0)))
-        }
-    }
-
-    /// A store whose forecast read fails: before reaching its data (`true`)
-    /// or in its statement.
-    struct Unread(bool);
-
-    impl Gold for Unread {
-        fn series(
-            &self,
-            _start: NaiveDate,
-            _end: NaiveDate,
-            _sales_type: &str,
-            _source_id: Option<i32>,
-        ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
-            std::future::ready(Ok(Vec::new()))
-        }
-
-        fn stored_forecast(
-            &self,
-            _start: NaiveDate,
-            _end: NaiveDate,
-            _sales_type: &str,
-        ) -> impl Future<Output = Result<Vec<PredictionRow>, ReadError>> + Send {
-            std::future::ready(Err(failed(self.0)))
-        }
-
-        fn silver_series(
-            &self,
-            _start: NaiveDate,
-            _end: NaiveDate,
-            _filter: &SilverFilter,
-        ) -> impl Future<Output = Result<Vec<DayRow>, ReadError>> + Send {
-            std::future::ready(Ok(Vec::new()))
-        }
-
-        fn category_tree(
-            &self,
-            _category_id: i32,
-        ) -> impl Future<Output = Result<Vec<i32>, ReadError>> + Send {
-            std::future::ready(Ok(Vec::new()))
+            std::future::ready(match self {
+                Lost::Tree(reason) => lost(*reason),
+                _ => Ok(Vec::new()),
+            })
         }
     }
 
@@ -964,25 +867,21 @@ mod tests {
         }
     }
 
-    async fn ask<G: Gold>(store: &G, query: &str, filters: Filters) -> Result<Vec<u8>, Failure> {
-        revenue_trend(store, query, at("2026-10-20T12:00:00Z"), || Ok(()), filters).await
+    async fn ask<G: Gold>(store: &G, query: &str) -> Result<Vec<u8>, Failure> {
+        revenue_trend(store, query, at("2026-10-20T12:00:00Z"), || Ok(())).await
     }
 
     async fn body(query: &str) -> serde_json::Value {
-        let bytes = ask(&gold(), query, Filters::HandOver).await.unwrap();
+        let bytes = ask(&gold(), query).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
 
     #[tokio::test]
     async fn a_missing_day_is_int_zero_and_a_zero_row_is_float_zero() {
         let text = String::from_utf8(
-            ask(
-                &gold(),
-                "start_date=2026-10-19&end_date=2026-10-21",
-                Filters::HandOver,
-            )
-            .await
-            .unwrap(),
+            ask(&gold(), "start_date=2026-10-19&end_date=2026-10-21")
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert!(
@@ -1018,45 +917,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_filters_go_to_python_until_they_are_switched_on() {
-        for (query, branch) in [
-            ("brand=BrandA", "line_level_filter"),
-            ("category_id=4", "line_level_filter"),
-            (
-                "category_id=4&promocode=SALE&source_id=3",
-                "line_level_filter",
-            ),
-            ("promocode=SALE", "promocode_filter"),
-            ("promocode=SALE&source_id=3", "promocode_filter"),
-            ("source_id=3", "source_without_gold_channel"),
+    async fn a_header_filter_reads_silver_and_nothing_else_does() {
+        for query in [
+            "brand=BrandA",
+            "category_id=4",
+            "category_id=4&promocode=SALE&source_id=3",
+            "promocode=SALE",
+            "promocode=SALE&source_id=3",
+            "source_id=3",
         ] {
             let store = silver();
-            match ask(&store, query, Filters::HandOver).await {
-                Err(Failure::NotInPilot(b)) => assert_eq!(b, branch, "{query}"),
-                other => panic!("{query}: {other:?}"),
-            }
-            assert!(store.asked.lock().unwrap().is_empty(), "{query}");
-            assert!(ask(&store, query, Filters::Serve).await.is_ok(), "{query}");
+            assert!(ask(&store, query).await.is_ok(), "{query}");
             assert!(!store.asked.lock().unwrap().is_empty(), "{query}");
         }
         // A blank promocode is none at all, and the Gold sources stay Gold's.
         for query in ["promocode=%20%20", "source_id=7", "source_id=1"] {
             let store = silver();
-            assert!(
-                ask(&store, query, Filters::HandOver).await.is_ok(),
-                "{query}"
-            );
+            assert!(ask(&store, query).await.is_ok(), "{query}");
             assert!(store.asked.lock().unwrap().is_empty(), "{query}");
         }
         // …and the forecast flag where Python would not attempt one.
         assert!(
-            ask(
-                &gold(),
-                "period=last_month&include_forecast=true",
-                Filters::HandOver
-            )
-            .await
-            .is_ok()
+            ask(&gold(), "period=last_month&include_forecast=true")
+                .await
+                .is_ok()
         );
     }
 
@@ -1065,7 +949,7 @@ mod tests {
         let bytes = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(ask(&store, query, Filters::Serve))
+            .block_on(ask(&store, query))
             .unwrap();
         let filters = store.asked.lock().unwrap().clone();
         (serde_json::from_slice(&bytes).unwrap(), filters)
@@ -1117,7 +1001,7 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(ask(&store, "category_id=77&period=week", Filters::Serve))
+            .block_on(ask(&store, "category_id=77&period=week"))
             .unwrap();
         let filters = store.asked.lock().unwrap();
         assert_eq!(
@@ -1159,12 +1043,12 @@ mod tests {
             "period=month&include_forecast=true&category_id=4",
             "period=month&include_forecast=true&source_id=3",
         ] {
-            let bytes = ask(&store, query, Filters::Serve).await.unwrap();
+            let bytes = ask(&store, query).await.unwrap();
             let b: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert!(b.get("forecast").is_none(), "{query}");
             assert_eq!(b["labels"].as_array().unwrap().len(), 20, "{query}");
         }
-        let bytes = ask(&store, "period=month&include_forecast=true", Filters::Serve)
+        let bytes = ask(&store, "period=month&include_forecast=true")
             .await
             .unwrap();
         let b: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -1172,21 +1056,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_category_tree_fails_as_the_filter_bar_does() {
-        match ask(&NoTree(false), "category_id=4", Filters::Serve).await {
-            Err(Failure::Unavailable("lookups", ReadError::Failed(_))) => {}
-            other => panic!("{other:?}"),
+    async fn a_failed_read_names_its_surface_and_keeps_its_reason() {
+        for reason in Reason::ALL {
+            for (store, query, surface) in [
+                (Lost::Series(reason), "period=week", "dashboard"),
+                (Lost::Series(reason), "source_id=7", "dashboard"),
+                (Lost::Silver(reason), "promocode=SALE", "dashboard"),
+                (Lost::Silver(reason), "category_id=4", "dashboard"),
+                // The tree is the filter bar's read, and named as it is there.
+                (Lost::Tree(reason), "category_id=4", "lookups"),
+            ] {
+                match ask(&store, query).await {
+                    Err(Failure::Unavailable(named, error)) => {
+                        assert_eq!((named, error.reason), (surface, reason), "{query}");
+                    }
+                    other => panic!("{query}: {other:?}"),
+                }
+            }
+            // A read the request does not make cannot fail it.
+            assert!(ask(&Lost::Tree(reason), "brand=BrandA").await.is_ok());
+            assert!(ask(&Lost::Silver(reason), "period=week").await.is_ok());
         }
-        match ask(&NoTree(true), "category_id=4", Filters::Serve).await {
-            Err(Failure::Unavailable("lookups", ReadError::HandOver(Reason::Pool, _))) => {}
-            other => panic!("{other:?}"),
-        }
-        // A brand reads no tree.
-        assert!(
-            ask(&NoTree(false), "brand=BrandA", Filters::Serve)
-                .await
-                .is_ok()
-        );
     }
 
     fn prediction(
@@ -1233,13 +1123,9 @@ mod tests {
             ));
         }
         stored.push(("b2b", prediction("2026-10-21", Some(7.0), None, None)));
-        let bytes = ask(
-            &with_forecast(stored),
-            "period=month&include_forecast=true",
-            Filters::HandOver,
-        )
-        .await
-        .unwrap();
+        let bytes = ask(&with_forecast(stored), "period=month&include_forecast=true")
+            .await
+            .unwrap();
         let b: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let labels = b["labels"].as_array().unwrap();
         assert_eq!(labels.len(), 30, "1–20 October, then 21–31 but the 25th");
@@ -1282,13 +1168,9 @@ mod tests {
             ("retail", prediction("2026-10-22", None, None, None)),
         ]);
         let b: serde_json::Value = serde_json::from_slice(
-            &ask(
-                &store,
-                "period=week&include_forecast=true",
-                Filters::HandOver,
-            )
-            .await
-            .unwrap(),
+            &ask(&store, "period=week&include_forecast=true")
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert!(b.get("forecast").is_none());
@@ -1296,16 +1178,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_forecast_read_hands_over_only_when_it_never_reached_its_data() {
-        let query = "period=month&include_forecast=true";
-        match ask(&Unread(true), query, Filters::HandOver).await {
-            Err(Failure::HandOver(..)) => {}
-            other => panic!("{other:?}"),
+    async fn a_forecast_that_cannot_be_read_costs_the_overlay_and_not_the_chart() {
+        for reason in Reason::ALL {
+            let store = Lost::Forecast(reason);
+            let bytes = ask(&store, "period=month&include_forecast=true").await;
+            let b: serde_json::Value = serde_json::from_slice(&bytes.unwrap()).unwrap();
+            assert!(b.get("forecast").is_none(), "{reason:?}");
+            assert_eq!(b["labels"].as_array().unwrap().len(), 20, "{reason:?}");
         }
-        let b: serde_json::Value =
-            serde_json::from_slice(&ask(&Unread(false), query, Filters::HandOver).await.unwrap())
-                .unwrap();
-        assert!(b.get("forecast").is_none());
-        assert_eq!(b["labels"].as_array().unwrap().len(), 20);
     }
 }

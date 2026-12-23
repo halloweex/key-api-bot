@@ -69,14 +69,14 @@ key-api-bot/
 ├── tests/                        # 399 test modules. pytest.ini sets testpaths, so only
 │                                # this tree is collected — scripts/ is not.
 │
-├── rust/                         # Rust: /api/revenue/trend (switched in by
-│                                # nginx/rust/routes.conf) and the core's worker,
-│                                # each held to Python's answers (rust/README.md).
+├── rust/                         # Rust: /api/revenue/trend, which it answers
+│                                # alone (nginx/rust/routes.conf), and the core's
+│                                # worker, each held to Python's (rust/README.md).
 ├── nginx/nginx.conf             # Reverse proxy configuration
 ├── .github/workflows/deploy.yml # GitHub Actions auto-deployment
 ├── Dockerfile                   # Bot container
 ├── Dockerfile.web               # Web dashboard container (multi-stage with Node.js)
-├── Dockerfile.rust              # The pilot's image: built by its workflow and bench.sh only
+├── Dockerfile.rust              # The Rust images: the trend's service, the worker, their harness
 └── docker-compose.yml           # Container orchestration
 ```
 
@@ -154,7 +154,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 |----------|-------------|
 | `/api/health` | Health check (status, version, uptime, the blocks the canary judges); `status` is `healthy` and `degraded_by` empty since step 14's S14-17 took DuckDB's block, its ledger and their three causes out |
 | `/api/summary` | Summary statistics |
-| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). Answered by the Rust pilot since the owner's yes of 2026-12-02 (`nginx/rust/routes.conf`); its 501 or a 502 hands the request back to web. The header's filters (a category, a brand, a promocode, source 3) are the pilot's too since the owner's yes of 2026-12-06 — a switch of their own, `$rust_trend_filters` in that file; restoring the plain line hands them back with a 501 (`rust/README.md`) |
+| `/api/revenue/trend` | Revenue time series (+ `include_forecast=true` for ML predictions). Answered by the Rust service `ks-rust-api` since the owner's yes of 2026-12-02 (`nginx/rust/routes.conf`), under the header's filters (a category, a brand, a promocode, source 3) since 2026-12-06, and by nobody else: nginx hands nothing back to web. What the service cannot read is its own 503, and one that does not answer pages (`trend_service_down`; `rust/README.md`, "When it cannot answer") |
 | `/api/revenue/customer-split` | The trend's sold days split into returning and new customers' money, for the chart's toggle «Постоянные и новые» (tab `dashboard`): the trend's own parameters (period or dates, `source_id`, `category_id`, `brand`, `promocode`, `sales_type`, `granularity` daily\|monthly), read through min(end, today in Kyiv). `points` holds only the days (months) that sold, `{date, returning, new}`, keyed by ISO date or the trend's `MM.YYYY`; on each `returning + new` is the trend's revenue there. Beside them `returning_total`, `new_total`, `returning_share` (0..1) and `previous_returning_share` over the same dates a year earlier, null for `all_time` or a year ago that sold nothing — see "The trend split into returning and new customers". A route of its own: `/api/revenue/trend`'s request and answer are unchanged |
 | `/api/revenue/forecast` | ML revenue forecast for current month, with `month_range` (the month total's 80% range: `lo`, `hi`, `coverage`, `days_left`) and `black_friday` (what last year's Black Friday would add, its days still ahead: `extra`, `total`, `size_days`, `normal_day`, `last_year_start`, `last_year_end`, `kind`) and `planned_promotions` (the calendar's promotions planned for today..the month's end: `id`, `name`, `starts_on`, `ends_on`, `kind`, `extra` — what a past noticeable promotion added, null for `black_friday`; `[]` when nothing is planned; null for a caller without `marketing` view, the calendar being that tab's), retail only, each null when it cannot be said — see "Revenue Prediction" and "Календарь акций". The trend's `forecast` carries none of them |
 | `/api/revenue/forecast/train` | Manually trigger model training (POST, admin). Retail only, as the scheduled training is: there is one model, in memory and in `data/revenue_model.joblib`, and its forecast in `app.revenue_predictions` is read as retail's. Any other `sales_type` is a 400 naming the field: `PredictionService.train` refuses it, for every caller. Until 2026-11-20 a b2b training replaced the retail model |
@@ -303,6 +303,13 @@ PostgreSQL 17, one database, five schemas, every one migrated by Alembic
 (`migrations/versions/`, `REQUIRED_REVISION` in `core/pg.py`; `migrate` runs
 before web and the bot on every deploy). DuckDB held all of this until step
 14 — see "History of the DuckDB exit".
+
+**The revenue trend is served from the old image for two to four minutes after
+a migration** (`ks-rust-api` is replaced last, and serves while the database is
+ahead of it). A column dropped under it is a 503 for those minutes. A column
+that keeps its name and changes what it means would be a wrong chart: such a
+migration needs a release of the service that reads both first
+(`rust/README.md`, "When it cannot answer").
 
 ```
 bronze ── what KeyCRM serves, as one parse writes it        (the write chains)
@@ -3506,6 +3513,18 @@ Cap what rebounds; only delete what stays deleted.
   and moves no age (`scheduler.blind_integrity_run`), while the scan's own
   CRITICALs still page, and a blindness finding is news in every 09:00 digest
   it stands in (`data_quality.blindness_names`), not only on the weekly beat.
+- **The revenue chart's own service is asked directly.** `ks-rust-api` answers
+  `/api/revenue/trend` and nobody stands behind it, so web's `/api/health` says
+  healthy while the chart is down. On every tick the canary asks the service's
+  `/readyz` and `/stats` at `KS_RUST_API_URL` (`bot/canary.py`, "The revenue
+  chart's own service"): `trend_service_down` is CRITICAL, asked twice 20 s
+  apart and then waiting for a second tick (`defer_flaky`), so a deploy's
+  restart is no page; `trend_requests_refused` (one refused request in the last
+  half hour is enough, as for `read_refused`), `trend_service_older_than_schema`
+  (over an hour) and `trend_service_unwatched` are WARN. Each resolves by
+  itself, and a tick that could not ask resolves nothing. While Python answered
+  for a dead service the integrity job filed `rust_pilot_*` into the digest;
+  those names are retired and not reused.
 - **Every message is signed with `KS_INSTANCE`** (default `gethostname()`,
   `prod-vps` in compose on both services). Applied by the two HTTP transports
   and by the bot's Application path — three call sites, so nothing that merely

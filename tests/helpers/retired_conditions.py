@@ -32,5 +32,13 @@ K2_RETIRED = frozenset({
     "rust_k2_unwatched", "rust_k2_refused", "rust_k2_live_fallback",
 })
 
+# The Rust pilot's watch on the integrity layer, WARN lines of the 09:00
+# digest while nginx handed what the pilot did not answer to web. The canary
+# pages for the service since that ended (`trend_service_down`).
+RUST_WATCH_RETIRED = frozenset({
+    "rust_pilot_unreachable", "rust_pilot_not_ready", "rust_pilot_unwatched",
+    "rust_pilot_handover_share",
+})
 
-ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values(), K2_RETIRED)
+
+ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values(), K2_RETIRED, RUST_WATCH_RETIRED)

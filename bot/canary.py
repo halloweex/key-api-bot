@@ -8,6 +8,9 @@ cert is about to expire — protecting against degraded states (data drift,
 sync stalls, partial failures) and against silent cert lapses like the
 12-hour outage on May 4 2026.
 
+And it asks `ks-rust-api`, the service that answers the revenue chart alone:
+web's /api/health says nothing about it.
+
 The check logic lives here as plain async functions with no Telegram
 coupling so it can be unit-tested, and so does the job that runs them,
 `canary_job`: what a probe pages, what it resolves and what it holds.
@@ -18,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import os
 import socket
 import ssl
 from dataclasses import dataclass, field
@@ -48,8 +52,13 @@ CERT_WARN_DAYS = 14
 # on the next probe (≤15 min later), and UptimeRobot watches from outside
 # on its own clock. Everything else — cert, dq, mirrors, alerting — pages
 # on the first probe as before: none of those flap with the event loop.
+#
+# The revenue chart's service twice over: every deploy that touches it
+# replaces its container, and the bot's own half of a deploy lands minutes
+# before the service's, so a bot can meet an image from before it once.
 FLAKY_PROBE_KEYS = frozenset(
-    {"health_unreachable", "health_http", "health_status"}
+    {"health_unreachable", "health_http", "health_status",
+     "trend_service_down", "trend_service_unwatched"}
 )
 
 
@@ -773,10 +782,17 @@ BLOCK_KEY_PREFIXES: "tuple[tuple[str, tuple[str, ...]], ...]" = (
     ("goods_movements", ("goods_movements_sync_failing",)),
 )
 
+# The keys judged from what the revenue chart's service says of itself
+# (`probe_trend_service`), held by `unjudged_trend_keys`.
+TREND_KEYS = ("trend_service_down", "trend_service_unwatched",
+              "trend_requests_refused", "trend_service_older_than_schema")
+
 # The keys a probe judges from its own answer, never from the payload: the
-# request's outcome and the TLS probe. A blind probe still judges these.
+# request's outcome, the TLS probe and the chart's service. A blind probe
+# still judges these.
 JUDGED_WITHOUT_PAYLOAD = frozenset({
     "health_unreachable", "health_http", "cert_expiring", "cert_unreachable",
+    *TREND_KEYS,
 })
 
 
@@ -1113,6 +1129,145 @@ def check_goods_movements(payload: Optional[dict]) -> "list[tuple[str, str]]":
     return []
 
 
+# ─── The revenue chart's own service ────────────────────────────────────────
+#
+# `ks-rust-api` (rust/README.md) answers GET /api/revenue/trend and nobody
+# stands behind it: when it cannot, the chart is a 503 (nginx/rust/proxy.conf)
+# while web's /api/health goes on saying healthy. So this container asks the
+# service itself, inside the project's network. Until nginx stopped handing
+# its requests to web, a dead service cost nobody an answer and was a WARN
+# line in the 09:00 digest, filed by the integrity job (`rust_pilot_*`; the
+# names are not reused, rule 15).
+
+# Where the service is; docker-compose.yml sets it for the bot. Unset,
+# nothing is asked and nothing is judged: a host without the service.
+TREND_URL_ENV = "KS_RUST_API_URL"
+TREND_TIMEOUT_S = 5.0
+
+# Down is said after two asks this far apart. A deploy replaces the container
+# in a few seconds, and `defer_flaky` alone would not keep that quiet: beside
+# a warning that already stands, a first-seen failure pages at once.
+TREND_ASK_AGAIN_S = 20.0
+
+# How long the service may answer from an image older than the schema. It
+# serves on purpose while the database is ahead of it, because its half of a
+# deploy follows the migration by minutes; an hour on, that half did not land.
+TREND_SCHEMA_AHEAD_S = 3600
+
+
+@dataclass(frozen=True)
+class TrendProbe:
+    """What one tick heard from the service. Not asked: no address is set."""
+    asked: bool = False
+    # Why it is down: it did not answer, or its own "not ready".
+    trouble: Optional[str] = None
+    # What /readyz and /stats said when it is not.
+    readyz: Optional[dict] = None
+    stats: Optional[dict] = None
+
+
+async def probe_trend_service(
+    url: str, client: Optional[httpx.AsyncClient] = None,
+) -> TrendProbe:
+    """Ask `/readyz`, once more after `TREND_ASK_AGAIN_S` before calling it
+    down, and `/stats` when it is ready. Never raises: this runs beside every
+    other check of the tick."""
+    if not url:
+        return TrendProbe()
+    trouble = None
+    try:
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(TREND_ASK_AGAIN_S)
+            code, body, error = await check_health(url + "/readyz", TREND_TIMEOUT_S, client)
+            body = body if isinstance(body, dict) else {}
+            if code == 200:
+                _, stats, _ = await check_health(url + "/stats", TREND_TIMEOUT_S, client)
+                return TrendProbe(asked=True, readyz=body,
+                                  stats=stats if isinstance(stats, dict) else None)
+            trouble = (f"does not answer ({error})" if error
+                       else f"is not ready ({body.get('reason') or f'HTTP {code}'})")
+    except Exception as exc:  # noqa: BLE001 — an address that is no URL, and the like
+        trouble = f"cannot be asked ({type(exc).__name__}: {exc})"
+    return TrendProbe(asked=True, trouble=trouble)
+
+
+def _trend_window(probe: TrendProbe) -> Optional[dict]:
+    """The last half hour of /stats, or None when it could not be read: no
+    answer, or an image that counts something else."""
+    window = (probe.stats or {}).get("window")
+    if isinstance(window, dict) and isinstance(window.get("failed"), dict):
+        return window
+    return None
+
+
+def check_trend_service(probe: TrendProbe) -> "list[tuple[str, str]]":
+    """The service does not answer, or says it cannot: the chart is down for
+    everybody. The one page of the four."""
+    if probe.trouble is None:
+        return []
+    return [("trend_service_down",
+             f"revenue chart down: ks-rust-api {probe.trouble}")]
+
+
+def check_trend_watch(probe: TrendProbe) -> "list[tuple[str, str]]":
+    """Ready, and one of the two checks below has nothing to read: an image
+    from before this canary, or one whose answers changed. Warn: the chart is
+    served and nobody would hear that it is not."""
+    if probe.readyz is None:
+        return []
+    if _trend_window(probe) is not None and "ahead_s" in probe.readyz:
+        return []
+    return [("trend_service_unwatched",
+             "ks-rust-api is ready, but its /readyz or /stats is not in the form "
+             "this canary reads")]
+
+
+def check_trend_refusals(probe: TrendProbe) -> "list[tuple[str, str]]":
+    """Requests for the chart that failed in the service's last half hour,
+    with its own word for why. What `read_refused` is for web's pages, and a
+    warning for the same reason: somebody saw a 503 and no wrong number."""
+    window = _trend_window(probe)
+    if not window or not window["failed"]:
+        return []
+    failed = window["failed"]
+    total = sum(_number(count) or 0 for count in failed.values())
+    asked = _number(window.get("requests"))
+    why = ", ".join(f"{reason} ×{failed[reason]}" for reason in sorted(failed, key=str))
+    return [("trend_requests_refused",
+             f"revenue chart: {total} of {'?' if asked is None else asked} requests "
+             f"failed in the last half hour ({why})")]
+
+
+def check_trend_schema(probe: TrendProbe) -> "list[tuple[str, str]]":
+    """The service has answered from an image older than the schema for over
+    `TREND_SCHEMA_AHEAD_S`: a migration whose Rust half never landed. Warn:
+    it serves, and a column the next migration drops would stop it."""
+    readyz = probe.readyz or {}
+    ahead = _number(readyz.get("ahead_s"))
+    if ahead is None or ahead <= TREND_SCHEMA_AHEAD_S:
+        return []
+    return [("trend_service_older_than_schema",
+             f"ks-rust-api is built for {readyz.get('built_for')}, the database has been "
+             f"at {readyz.get('schema')} for {_format_age(int(ahead))}")]
+
+
+def unjudged_trend_keys(probe: TrendProbe, delivered: "Sequence[str]" = ()) -> "list[str]":
+    """Of the service's `delivered` keys, those this tick read nothing to
+    judge by: all four when it asked nobody, every one but the page itself
+    when the service is down, and whichever its answer leaves out."""
+    judged = set()
+    if probe.asked:
+        judged.add("trend_service_down")
+    if probe.readyz is not None:
+        judged.add("trend_service_unwatched")
+        if "ahead_s" in probe.readyz:
+            judged.add("trend_service_older_than_schema")
+    if _trend_window(probe) is not None:
+        judged.add("trend_requests_refused")
+    return [key for key in TREND_KEYS if key in delivered and key not in judged]
+
+
 # ─── Orchestration ──────────────────────────────────────────────────────────
 
 async def run_canary(
@@ -1122,9 +1277,10 @@ async def run_canary(
     client: Optional[httpx.AsyncClient] = None,
     now: Optional[datetime] = None,
 ) -> CanaryResult:
-    """Run health + cert checks against `dashboard_url` and summarize.
+    """Run health + cert checks against `dashboard_url`, ask the revenue
+    chart's service where `KS_RUST_API_URL` says it is, and summarize.
 
-    Both checks run in parallel — the cert check shouldn't be blocked by a
+    The checks run in parallel — the cert check shouldn't be blocked by a
     slow health response.
     """
     parsed = urlparse(dashboard_url)
@@ -1136,11 +1292,14 @@ async def run_canary(
     cert_task: Optional[asyncio.Task] = None
     if parsed.scheme == "https" and host:
         cert_task = asyncio.create_task(check_cert_expiry(host, port, now=now))
+    trend_url = os.environ.get(TREND_URL_ENV, "").strip().rstrip("/")
+    trend_task = asyncio.create_task(probe_trend_service(trend_url, client=client))
 
     http_code, payload, http_err = await health_task
     cert_days, cert_err = (None, None)
     if cert_task is not None:
         cert_days, cert_err = await cert_task
+    trend = await trend_task
 
     failures: list[str] = []
     failure_keys: list[str] = []
@@ -1283,6 +1442,17 @@ async def run_canary(
         if orders_failures:
             severity = "critical"
 
+    # The revenue chart's service, judged whatever web said: down, page; the
+    # rest, warn.
+    for key, message in check_trend_service(trend):
+        fail(key, message)
+        severity = "critical"
+    for check in (check_trend_watch, check_trend_refusals, check_trend_schema):
+        for key, message in check(trend):
+            fail(key, message)
+            if severity == "ok":
+                severity = "warn"
+
     if cert_err:
         fail("cert_unreachable", f"cert check failed: {cert_err}")
         if severity == "ok":
@@ -1293,6 +1463,7 @@ async def run_canary(
         # silent expiry is what burned us last time.
         severity = "critical"
 
+    delivered = _delivered_canary_keys()
     return CanaryResult(
         ok=(severity == "ok"),
         severity=severity,
@@ -1304,7 +1475,8 @@ async def run_canary(
         sync_seconds_since=sync_seconds,
         dq_ages=dq_ages,
         mirror_ages=mirror_ages,
-        unjudged_keys=unjudged_keys(payload, delivered=_delivered_canary_keys()),
+        unjudged_keys=[*unjudged_keys(payload, delivered=delivered),
+                       *unjudged_trend_keys(trend, delivered=delivered)],
     )
 
 
@@ -1320,6 +1492,10 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
      "curl /api/health from the VPS — app vs nginx/TLS. Restart is the last lever"),
     ("health_http", "Read web's log for the failing request — not a network issue"),
     ("health_status", "/api/health's degraded_by names what degraded; read web's log for it"),
+    ("trend_service_down",
+     "On the host: docker ps -a and docker logs ks-rust-api. Not running: docker compose "
+     "--profile rust up -d rust-api. 'pool' or 'database': Postgres. 'revision': the "
+     "schema is behind the image, read ks-migrate's log"),
     ("cert_expiring", "Check certbot on the host — auto-renew broke"),
     ("cert_unreachable", "TLS handshake fails: nginx or the network, not the app"),
     ("mirror_",
@@ -1363,6 +1539,12 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
     ("read_refused",
      "grep web's log for 'read refused': those pages answered 503. Fix the engine it "
      "names; clears 30 min after the last"),
+    ("trend_requests_refused",
+     "docker logs ks-rust-api names each: 'read refused', 'unread' or a panic; the word "
+     "in brackets is its reason. Clears 30 min after the last"),
+    ("trend_service_",
+     "The Rust half of the last deploy did not land: open its run on GitHub Actions and "
+     "re-run deploy-rust"),
 )
 
 # `_FATAL_ACTIONS` stood here until step 14's S14-17: the lever of a
@@ -1388,10 +1570,12 @@ def _what_to_do(result: CanaryResult) -> Optional[str]:
 _OUTAGE_KEYS: tuple[str, ...] = ("health_unreachable", "health_http", "health_status")
 
 # A CRITICAL that is not an outage, named for what it is. First match wins.
-# Empty since step 14's S14-18: its two entries were the DuckDB switch's,
-# "DuckDB switch held back" and "DuckDB opened while off". Every other
-# CRITICAL that is not an outage reads "Dashboard critical".
-_CRITICAL_TITLES: tuple[tuple[str, str], ...] = ()
+# Its first two entries were the DuckDB switch's, "DuckDB switch held back"
+# and "DuckDB opened while off", until step 14's S14-18. Every other CRITICAL
+# that is not an outage reads "Dashboard critical".
+_CRITICAL_TITLES: tuple[tuple[str, str], ...] = (
+    ("trend_service_down", "Revenue chart DOWN"),
+)
 
 
 def _title(result: CanaryResult) -> str:

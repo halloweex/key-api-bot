@@ -84,6 +84,13 @@ REGISTRY: Dict[str, ConditionSpec] = {
     "health_unreachable": _c("the next probe reaches /api/health"),
     "health_http": _c("the next probe gets a 200"),
     "health_status": _c("the app reports status=healthy again"),
+    # The revenue chart's own service, `ks-rust-api`, which the canary asks
+    # itself: web's health says nothing about it, and nobody answers in its
+    # place. Down is the page; the other three warn.
+    "trend_service_down": _c("the next probe finds ks-rust-api ready"),
+    "trend_service_unwatched": _c("ks-rust-api's /readyz and /stats read again"),
+    "trend_requests_refused": _c("no failed request in ks-rust-api's last half hour"),
+    "trend_service_older_than_schema": _c("ks-rust-api runs the image built for the schema"),
     "cert_expiring": _c("the cert is renewed past the warning window"),
     "cert_unreachable": _c("the TLS handshake succeeds again"),
     "dq_block_missing": _c("health payload carries a data_quality block again"),
@@ -525,13 +532,11 @@ _CAPTURE_CLEARS = {
 for _key in _captures.conditions():
     REGISTRY[_key] = _c(_CAPTURE_CLEARS[_key.split(":", 1)[0]])
 
-# The Rust pilot's watch (core/rust_api_watch.py): four conditions on the
-# integrity layer, WARN, a line in the 09:00 digest and never a page (the
-# owner's decision of 2026-11-25). Read off the module that files them.
-from core import rust_api_watch as _rust_watch  # noqa: E402
-
-for _key in _rust_watch.CONDITIONS:
-    REGISTRY[_key] = _c(_rust_watch.CLEARS[_key])
+# The Rust pilot's watch on the integrity layer, four WARN lines of the 09:00
+# digest (`rust_pilot_unreachable`, `_not_ready`, `_unwatched`,
+# `_handover_share`), went when nginx stopped handing its requests to web: the
+# canary pages for the service now (`trend_service_down` above). The names are
+# not reused (rule 15).
 
 # The Rust trend in shadow (core/rust_trend_shadow.py): three conditions on
 # its own layer, WARN, a line in the 09:00 digest and never a page. Read off

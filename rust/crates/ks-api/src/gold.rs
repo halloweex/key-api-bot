@@ -4,6 +4,7 @@
 //! the Python's own text, so both services ask the planner the same question
 //! and the benchmark measures the services.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -11,8 +12,10 @@ use rust_decimal::Decimal;
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 
+use crate::outage::{ReadError, Reason};
 use crate::pgread;
-use crate::trend::{BrandFilter, DayRow, Gold, PredictionRow, ReadError, SilverFilter};
+use crate::schema::Schema;
+use crate::trend::{BrandFilter, DayRow, Gold, PredictionRow, SilverFilter};
 
 // The four texts `fetch_series` renders. Static, which sqlx 0.9 asks of any
 // statement it is not told is safe — and which is also what makes each one
@@ -157,19 +160,30 @@ pub struct PgGold {
     pool: PgPool,
     /// asyncpg's `command_timeout` (`KS_PG_TIMEOUT`, 30 s).
     timeout: Duration,
-    /// `REQUIRED_REVISION`. `fetch_series` does not ask it; the pilot does,
-    /// so that in a migration window every route it answers hands over.
-    revision: String,
+    /// `fetch_series` asks no revision; this does before every read, because
+    /// a build ahead of its schema has nobody to hand the request to.
+    schema: Arc<Schema>,
 }
 
 impl PgGold {
-    pub fn new(pool: PgPool, timeout: Duration, revision: String) -> Self {
+    pub fn new(pool: PgPool, timeout: Duration, schema: Arc<Schema>) -> Self {
         Self {
             pool,
             timeout,
-            revision,
+            schema,
         }
     }
+}
+
+/// The rows as `decode` reads them; one it cannot read is a failed read.
+fn decoded<T>(
+    rows: &[PgRow],
+    decode: impl Fn(&PgRow) -> Result<T, sqlx::Error>,
+) -> Result<Vec<T>, ReadError> {
+    rows.iter()
+        .map(decode)
+        .collect::<Result<_, _>>()
+        .map_err(|e| ReadError::of(&e, Reason::Read))
 }
 
 /// `float(Decimal)`. CPython computes it as `float(str(d))` — the double
@@ -237,12 +251,10 @@ impl Gold for PgGold {
                 .bind(end)
                 .bind(source),
         };
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
-        rows.iter()
-            .map(|row| decode(row, summed))
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
+        decoded(&rows, |row| decode(row, summed))
     }
 
     async fn stored_forecast(
@@ -255,12 +267,10 @@ impl Gold for PgGold {
             .bind(sales_type)
             .bind(start)
             .bind(end);
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
-        rows.iter()
-            .map(decode_prediction)
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
+        decoded(&rows, decode_prediction)
     }
 
     async fn silver_series(
@@ -279,23 +289,19 @@ impl Gold for PgGold {
                 Bind::Int(int) => query.bind(int),
             };
         }
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
         // `SUM(numeric)` is numeric and `COUNT` bigint, at either grain.
-        rows.iter()
-            .map(|row| decode(row, true))
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        decoded(&rows, |row| decode(row, true))
     }
 
     async fn category_tree(&self, category_id: i32) -> Result<Vec<i32>, ReadError> {
         let query = sqlx::query(CATEGORY_TREE).bind(category_id);
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
-        rows.iter()
-            .map(|row| row.try_get::<i32, _>(0))
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
+        decoded(&rows, |row| row.try_get::<i32, _>(0))
     }
 }
 

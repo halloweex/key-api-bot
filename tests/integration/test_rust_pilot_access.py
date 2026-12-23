@@ -20,10 +20,12 @@ the same on both sides to the byte: the frontend redirects to sign-in on the
 route. Neither service has a way to be asked what a gate would decide: the
 stub is the test's, and the pilot's image carries no such door.
 
-Any other 501 is a hand-over — another schema revision, a store that did not
-answer: nginx gives the request to Python, and the person reads Python's
-answer. It is counted apart, and only the phases that break a store may have
-one.
+A store that does not answer is compared too, because nobody stands behind the
+service: whoever Python refuses, Rust refuses in the same words. One state is
+answered otherwise, on purpose — a schema this build does not serve, where
+Rust reads nothing and says 503, which the page asks again after, while Python
+says 401 to a session it could not read (rust/README.md, "When it cannot
+answer").
 
 THE MATRIX
 
@@ -40,8 +42,9 @@ THE MATRIX
   dashboard's list but in the bot's, approved, pending or without a status;
   nobody anywhere;
 - the role matrix empty with Rust asked first, as Python finds it before its
-  first seed; a customised matrix; the schema at another revision; each of
-  the three tables unreadable;
+  first seed; a customised matrix; each of the three tables unreadable; the
+  schema behind the build, unplaceable and ahead of it; and the bot's canary
+  reading the service through all of it;
 - routing before the gates: wrong methods, unknown paths, `%2F`, Python's `$`
   before a final newline, a slash redirect;
 - the trend's 30-a-minute limit: the 31st request, a key that strips to
@@ -69,8 +72,6 @@ from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
-
-from tests import rust_handover
 
 asyncpg = pytest.importorskip("asyncpg")
 httpx = pytest.importorskip("httpx")
@@ -291,10 +292,6 @@ def _first_difference(a, b, path="$") -> Optional[str]:
 
 
 def _differs(py, rs, ported: bool) -> Optional[str]:
-    handed = rust_handover.handover(rs)
-    if handed is not None and handed != "route":
-        # Handed to Python, whose answer the person reads: `Batch` counts it.
-        return handed
     if py.status_code == PASSED:
         if ported:
             return "the stub answered a route the pilot ports"
@@ -338,10 +335,8 @@ def _differs(py, rs, ported: bool) -> Optional[str]:
 class Batch:
     """One phase's requests, sent to both, compared, counted."""
 
-    def __init__(self, phase: str, *, may_hand_over: bool = False):
+    def __init__(self, phase: str):
         self.phase = phase
-        # A phase of what the app issues and asks may hand nothing over.
-        self.may_hand_over = may_hand_over
         self.statuses: Counter = Counter()
         self.kinds: Counter = Counter()
         self.differences: List[str] = []
@@ -359,12 +354,7 @@ class Batch:
         if py.status_code not in (200, PASSED) and py.content == rs.content:
             self.kinds["byte-identical refusal or error"] += 1
         found = _differs(py, rs, ported)
-        if isinstance(found, rust_handover.HandedOver):
-            self.kinds[f"handed to Python: {found}"] += 1
-            if not self.may_hand_over:
-                self.differences.append(
-                    f"{label} | {method} {template}: handed to Python ({found})")
-        elif found:
+        if found:
             self.differences.append(f"{label} | {method} {template}: {found}")
 
     def close(self) -> None:
@@ -664,26 +654,35 @@ async def test_a_customised_matrix(services):
     batch.close()
 
 
-@pytest.mark.parametrize("failure", ["revision", "app.dashboard_users", "app.authorized_users",
-                                     "app.role_permissions"])
-async def test_when_a_store_cannot_answer(services, failure):
-    """Another schema revision, and each table the session reads made
-    unreadable. Python answers its 401 for the user list, its 500 for the
-    bot's, the code's own matrix for the permissions; Rust hands each such
-    request to Python instead — in a migration window Python's image is the
-    schema's, and its reads are its own."""
-    from core.pg import REQUIRED_REVISION
+async def _failed(rust, why: str) -> int:
+    """How many requests the service says it failed for `why`, since it started."""
+    return (await rust.get("/stats")).json()["since_start"]["failed"].get(why, 0)
+
+
+async def _set_schema(pool, revision: str) -> None:
     from core.permissions import invalidate_permissions_cache
 
-    _, _, pool = services
-    aside = failure.replace("app.", "") + "_pilot_aside"
     async with pool.acquire() as conn:
-        if failure == "revision":
-            await conn.execute("UPDATE meta.alembic_version SET version_num = 'pilot-elsewhere'")
-        else:
-            await conn.execute(f"ALTER TABLE {failure} RENAME TO {aside}")
+        await conn.execute("UPDATE meta.alembic_version SET version_num = $1", revision)
     invalidate_permissions_cache()
-    batch = Batch(f"unreadable: {failure}", may_hand_over=True)
+
+
+@pytest.mark.parametrize("table", ["app.dashboard_users", "app.authorized_users",
+                                   "app.role_permissions"])
+async def test_when_a_list_cannot_be_read(services, table):
+    """Each table the session reads taken away. Python answers its 401 for the
+    user list, its 500 for the bot's and the code's own matrix for the
+    permissions, and a hardcoded admin needs none of the three. Rust answers
+    all of it the same, and counts the ones it failed."""
+    from core.permissions import invalidate_permissions_cache
+
+    _, rust, pool = services
+    aside = table.replace("app.", "") + "_pilot_aside"
+    async with pool.acquire() as conn:
+        await conn.execute(f"ALTER TABLE {table} RENAME TO {aside}")
+    invalidate_permissions_cache()
+    before = await _failed(rust, "session")
+    batch = Batch(f"unreadable: {table}")
     try:
         for name in ["hardcoded admin", *SUBJECTS]:
             for method, url, template in PERMISSION_ROUTES[:4]:
@@ -691,14 +690,174 @@ async def test_when_a_store_cannot_answer(services, failure):
                 batch.record(name, method, template, py, rs)
     finally:
         async with pool.acquire() as conn:
-            if failure == "revision":
-                await conn.execute("UPDATE meta.alembic_version SET version_num = $1", REQUIRED_REVISION)
-            else:
-                await conn.execute(f"ALTER TABLE app.{aside} RENAME TO {failure.split('.')[1]}")
+            await conn.execute(f"ALTER TABLE app.{aside} RENAME TO {table.split('.')[1]}")
         invalidate_permissions_cache()
     batch.close()
-    # Each failure reaches somebody's request, and that request went to Python.
-    assert any(kind.startswith("handed to Python") for kind in batch.kinds), dict(batch.kinds)
+    # The refusal is of the whole phase's making for the user list, one of
+    # several for the bot's, and nobody's for the matrix.
+    refusal = {"app.dashboard_users": "401", "app.authorized_users": "500"}.get(table)
+    refused = batch.statuses[refusal] if refusal else 0
+    assert await _failed(rust, "session") == before + refused
+    assert bool(refused) == (refusal is not None), dict(batch.statuses)
+
+
+@pytest.mark.parametrize("schema", ["0001_mirror_state", "pilot-elsewhere"])
+async def test_a_schema_the_build_does_not_serve(services, schema):
+    """Behind the build, or at a revision it cannot place. Rust reads nothing
+    then, and whoever it would have read for gets the 503 of a read that
+    failed, to the byte, which the page asks again after. Python says 401 to
+    every session it has to look up, and shows a hardcoded admin the chart:
+    its Gold reader is the one that asks no revision (`core/pg_gold_read.py`).
+    Whoever needs no read — no cookie, a bad one, a hardcoded admin at
+    another route's gate — is answered as ever by both."""
+    from core.pg import REQUIRED_REVISION
+    from core.read_fallback import ReadUnavailable
+    from web.main import app
+
+    _, rust, pool = services
+    said = await app.exception_handlers[ReadUnavailable](None, ReadUnavailable("dashboard"))
+    before = await _failed(rust, "revision")
+    batch = Batch(f"schema at {schema}")
+    refused = 0
+    await _set_schema(pool, schema)
+    try:
+        assert (await rust.get("/readyz")).json() == {"status": "unavailable", "reason": "revision"}
+        for name in ["no cookie", "garbage", "hardcoded admin", *SUBJECTS]:
+            cookie = {"no cookie": [], "garbage": _cookie("garbage")}.get(name)
+            for method, url, template in PERMISSION_ROUTES[:4]:
+                py, rs = await _both(services, method, url,
+                                     _subject_cookie(name) if cookie is None else cookie)
+                if name in SUBJECTS or (name == "hardcoded admin" and template == TREND):
+                    refused += 1
+                    assert py.status_code == (401 if name in SUBJECTS else 200), (name, url)
+                    assert (rs.status_code, rs.content) == (503, said.body), (name, url, rs.text)
+                    assert rs.headers["content-type"] == "application/json"
+                    assert rs.headers["vary"] == "Accept-Encoding"
+                else:
+                    batch.record(name, method, template, py, rs)
+    finally:
+        await _set_schema(pool, REQUIRED_REVISION)
+    batch.close()
+    assert refused == 4 * len(SUBJECTS) + 1
+    assert await _failed(rust, "revision") == before + refused
+
+
+async def test_a_schema_ahead_of_the_build_is_served(services):
+    """The minutes between a deploy's migration and this service's new image.
+    Python's own old image would refuse every read then, so Rust is held to
+    what it answers at its own revision, which every other phase holds to
+    Python's."""
+    from core.pg import REQUIRED_REVISION
+
+    _, rust, pool = services
+
+    async def answers():
+        out = []
+        for name in ["hardcoded admin", *SUBJECTS]:
+            for method, url, _ in PERMISSION_ROUTES:
+                rs = await _ask(rust, method, url, _subject_cookie(name))
+                out.append((name, method, url, rs.status_code, rs.content))
+        return out
+
+    at_home = await answers()
+    home = {"status": "ok", "built_for": REQUIRED_REVISION, "schema": REQUIRED_REVISION,
+            "ahead_s": None}
+    assert (await rust.get("/readyz")).json() == home
+    await _set_schema(pool, "9999_ahead")
+    try:
+        ahead = await answers()
+        ready = await rust.get("/readyz")
+    finally:
+        await _set_schema(pool, REQUIRED_REVISION)
+    assert ahead == at_home
+    assert {status for *_, status, _ in at_home} >= {200, 401, 403, 501}
+    assert ready.status_code == 200
+    body = ready.json()
+    assert isinstance(body.pop("ahead_s"), int)
+    assert body == {"status": "ok", "built_for": REQUIRED_REVISION, "schema": "9999_ahead"}
+    assert (await rust.get("/readyz")).json() == home
+    _REPORT["phases"]["schema ahead"] = {"requests": 2 * len(at_home), "differences": 0}
+
+
+async def test_a_lock_on_the_user_list_is_not_a_signed_out_person(services):
+    """`lock_timeout` on the session's own read, behind a migration's DDL say:
+    503, which the page asks again after, and never the 401 that would tell a
+    signed-in person they are not. Python's role has no such limit and would
+    wait, so only Rust is asked."""
+    from core.read_fallback import ReadUnavailable
+    from web.main import app
+
+    _, rust, pool = services
+    said = await app.exception_handlers[ReadUnavailable](None, ReadUnavailable("dashboard"))
+    before = await _failed(rust, "timeout")
+    async with pool.acquire() as conn:
+        locked = conn.transaction()
+        await locked.start()
+        await conn.execute("LOCK TABLE app.dashboard_users IN ACCESS EXCLUSIVE MODE")
+        try:
+            rs = await _ask(rust, "GET", f"{TREND}?{TREND_QUERY}", _subject_cookie("viewer"))
+        finally:
+            await locked.rollback()
+    assert (rs.status_code, rs.content) == (503, said.body), rs.text[:200]
+    assert await _failed(rust, "timeout") == before + 1
+
+
+async def test_the_bots_canary_reads_the_live_service(services, monkeypatch):
+    """`bot/canary.py` against this very service, in each state it has a word
+    for: its unit tests hold the words, this holds what they are read from."""
+    from bot import canary
+    from core.pg import REQUIRED_REVISION
+    from core.permissions import invalidate_permissions_cache
+
+    _, rust, pool = services
+    monkeypatch.setattr(canary, "TREND_ASK_AGAIN_S", 0)
+
+    async def look():
+        probe = await canary.probe_trend_service(PILOT)
+        said = [found for check in (canary.check_trend_service, canary.check_trend_watch,
+                                    canary.check_trend_refusals, canary.check_trend_schema)
+                for found in check(probe)]
+        return probe, dict(said)
+
+    # Well: nothing but the refusals this module has caused, all four judged.
+    probe, said = await look()
+    assert set(said) <= {"trend_requests_refused"}, said
+    assert canary.unjudged_trend_keys(probe, canary.TREND_KEYS) == []
+
+    # A refusal is told by its reason and its count.
+    before = (await rust.get("/stats")).json()["window"]["failed"].get("session", 0)
+    async with pool.acquire() as conn:
+        await conn.execute("ALTER TABLE app.dashboard_users RENAME TO dashboard_users_pilot_aside")
+    invalidate_permissions_cache()
+    try:
+        rs = await _ask(rust, "GET", f"{TREND}?{TREND_QUERY}", _subject_cookie("viewer"))
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("ALTER TABLE app.dashboard_users_pilot_aside RENAME TO dashboard_users")
+        invalidate_permissions_cache()
+    assert rs.status_code == 401
+    _, said = await look()
+    assert f"session ×{before + 1}" in said["trend_requests_refused"], said
+
+    # Behind the build: down, by the reason the service itself gives.
+    await _set_schema(pool, "0001_mirror_state")
+    try:
+        _, said = await look()
+    finally:
+        await _set_schema(pool, REQUIRED_REVISION)
+    assert set(said) == {"trend_service_down"} and "revision" in said["trend_service_down"], said
+
+    # Ahead of it: served, and told once that has lasted.
+    await _set_schema(pool, "9999_ahead")
+    try:
+        _, soon = await look()
+        monkeypatch.setattr(canary, "TREND_SCHEMA_AHEAD_S", -1)
+        _, late = await look()
+    finally:
+        await _set_schema(pool, REQUIRED_REVISION)
+    assert "trend_service_older_than_schema" not in soon and "trend_service_down" not in soon
+    message = late["trend_service_older_than_schema"]
+    assert REQUIRED_REVISION in message and "9999_ahead" in message, message
 
 
 async def test_the_trends_rate_limit(services, world):

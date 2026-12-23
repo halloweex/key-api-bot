@@ -443,10 +443,10 @@ def test_python_is_asked_where_uvicorn_listens():
     assert shadow.PYTHON_URL == f"http://127.0.0.1:{args[args.index('--port') + 1]}"
 
 
-def test_the_pilot_is_where_the_watch_asks_it():
-    from core import rust_api_watch
+def test_the_pilot_is_where_the_canary_asks_it():
+    from bot import canary
 
-    assert shadow.URL_ENV == rust_api_watch.URL_ENV
+    assert shadow.URL_ENV == canary.TREND_URL_ENV
 
 
 # ─── The schedule, the digest and the names ─────────────────────────────────

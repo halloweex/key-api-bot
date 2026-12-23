@@ -50,11 +50,13 @@ def test_the_committed_contract_is_what_the_app_says():
 
 
 def test_the_pilot_requires_the_revision_the_app_requires():
-    """The deploy's guard. The pilot embeds this file when it is built and
-    hands every request to Python while the schema is at another revision
-    than the file's. A migration that moves `REQUIRED_REVISION` and leaves
-    the file behind would ship a pilot that, once the migration ran, answers
-    nothing itself — so the two move in one change."""
+    """The deploy's guard. The pilot embeds this file when it is built, and
+    knows by it which schema it was written for: it serves a database ahead
+    of that and refuses one behind it (`rust/crates/ks-api/src/schema.rs`),
+    and the core's worker takes no other revision at all. A migration that
+    moves `REQUIRED_REVISION` and leaves the file behind would ship a pilot
+    that is behind for good, which the bot's canary warns of an hour later
+    (`trend_service_older_than_schema`) — so the two move in one change."""
     from core.pg import REQUIRED_REVISION
 
     assert _committed()["required_revision"] == REQUIRED_REVISION, (

@@ -28,8 +28,8 @@ def test_what_the_header_and_the_chart_offer():
                             "last_7_days", "last_28_days", "all_time")
     assert fc.sales_types() == ("retail", "offline", "b2b", "exhibition", "internal", "all")
     assert fc.sources() == (1, 2, 4, 7), (
-        "the header offers another source: a source Gold has no channel for is "
-        "handed to Python, so teach the Rust trend first")
+        "the header offers another source: teach the harness to ask for it, and "
+        "the Rust trend whether Gold or Silver answers it (GOLD_SOURCES)")
     assert fc.compare_types() == ("previous_period", "year_ago", "month_ago")
     assert fc.chart_default_compare() == "year_ago"
     assert fc.dashboard_filters() == frozenset(

@@ -4,16 +4,18 @@
 //! id, a start and an end log line, a 30-second timeout.
 //!
 //! Routing and the gates cover every route the app has
-//! (`rust/contract/access.json`). Past the gates, the pilot answers two
+//! (`rust/contract/access.json`). Past the gates, the service answers two
 //! endpoints: `GET /api/revenue/trend`, with its rate limit, and the SPA
 //! catch-all's JSON 404 for an unmatched `/api` path. Every other route that
-//! a request is let through to is a 501 naming it — the Python app serves it,
-//! and nginx hands it there (`nginx/rust/proxy.conf`). So is a request whose
-//! answer here could be wrong for a reason it does not carry — another schema
-//! revision, a store that did not answer before the first read
-//! (`crate::handover`). Three paths of its own, outside the app's table:
-//! `/healthz` (alive), `/readyz` (able to answer, or why not) and `/stats`
-//! (what it answered and what it handed over, for its watchdog).
+//! a request is let through to is a 501 naming it: nginx sends none of them
+//! here (`nginx/rust/routes.conf`), and the harness that compares the gates
+//! with the app's asks them directly.
+//!
+//! nginx passes every answer on as it is, so a request this service cannot
+//! answer is refused here in the app's own words for it (`crate::outage`).
+//! Three paths of its own, outside the app's table: `/healthz` (alive),
+//! `/readyz` (able to answer, or why not) and `/stats` (how many requests it
+//! failed, and why).
 
 use std::any::Any;
 use std::collections::hash_map::RandomState;
@@ -40,11 +42,13 @@ use crate::access::gate::{Access, Ask, Refusal, Verdict};
 use crate::access::paths::uvicorn_path;
 use crate::access::ratelimit::{Limiter, client_key};
 use crate::access::routing::{Captures, Resolution, Router};
+use crate::access::session::Unresolved;
 use crate::access::store::PgAccess;
 use crate::gold::PgGold;
-use crate::handover::Reason;
-use crate::stats::{Branch, Outcome, Stats};
-use crate::trend::{self, Failure, Filters, ReadError};
+use crate::outage::Reason;
+use crate::schema::Standing;
+use crate::stats::{Failed, Stats};
+use crate::trend::{self, Failure};
 
 /// `DEFAULT_REQUEST_TIMEOUT` in `web/middleware.py`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,20 +57,9 @@ const OWN_PATHS: [&str; 3] = ["/healthz", "/readyz", "/stats"];
 /// The endpoints the pilot answers past the gates, by the contract's name.
 const TREND: &str = "web.routes.api.analytics.get_revenue_trend";
 const SPA_CATCH_ALL: &str = "web.routes.pages.catch_all_spa";
-/// `X-Pilot-Filters: serve` — the trend's header filters (a category, a
-/// brand, a promocode, source 3) are answered here rather than handed to
-/// Python. nginx sends it from `$rust_trend_filters` (nginx/rust/), empty —
-/// so not sent, and a client's own dropped — until routes.conf switches the
-/// filters on the owner's yes; the shadow (core/rust_trend_shadow.py) sends
-/// it itself, around nginx. Exactly `serve`: anything else hands over.
-const FILTERS_HEADER: &str = "x-pilot-filters";
-
-fn filters(headers: &HeaderMap) -> Filters {
-    match headers.get(FILTERS_HEADER) {
-        Some(value) if value.as_bytes() == b"serve" => Filters::Serve,
-        _ => Filters::HandOver,
-    }
-}
+/// The surface a trend that cannot be answered names: the page's own, as the
+/// app names it for the same reads (`core/repositories/revenue.py`).
+const SURFACE: &str = "dashboard";
 
 pub struct AppState {
     gold: PgGold,
@@ -116,16 +109,23 @@ impl AppState {
 }
 
 pub fn router(state: AppState) -> axum::Router {
-    let state = Arc::new(state);
-    axum::Router::new()
+    let routes = axum::Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/stats", get(stats))
-        .fallback(dispatch)
+        .fallback(dispatch);
+    layered(routes, state)
+}
+
+fn layered(routes: axum::Router<Arc<AppState>>, state: AppState) -> axum::Router {
+    let state = Arc::new(state);
+    routes
         .layer(middleware::from_fn(reject_nul))
         .layer(middleware::from_fn(vary))
-        .layer(middleware::from_fn_with_state(state.clone(), observe))
+        // Inside `observe`, so that a request a panic ended is logged and
+        // counted like any other this service failed.
         .layer(CatchPanicLayer::custom(panicked))
+        .layer(middleware::from_fn_with_state(state.clone(), observe))
         .with_state(state)
 }
 
@@ -144,7 +144,7 @@ struct ErrorBody<'a> {
 }
 
 #[derive(Serialize)]
-struct NotInPilot<'a> {
+struct NotPorted<'a> {
     error: &'a str,
     detail: String,
     branch: &'a str,
@@ -197,32 +197,42 @@ const INTERNAL: ErrorBody<'static> = ErrorBody {
     surface: None,
 };
 
-fn not_in_pilot(what: String, branch: &'static str) -> Response {
-    let mut response = json(
-        StatusCode::NOT_IMPLEMENTED,
-        &NotInPilot {
-            error: "Not Implemented",
-            detail: format!("{what} is not in the Rust pilot; the Python app serves it"),
-            branch,
-        },
-    );
-    response.extensions_mut().insert(Branch(branch));
+/// `response`, counted as a request this service failed (`crate::stats`).
+fn failed(mut response: Response, why: &'static str) -> Response {
+    response.extensions_mut().insert(Failed(why));
     response
 }
 
-/// A request handed to the Python app: the 501 nginx does not pass on, its
-/// `branch` the reason.
-fn hand_over(reason: Reason) -> Response {
-    let mut response = json(
+/// A route the gates let a request through to and this service does not
+/// answer. nginx sends it none, so a person who reads this was routed here by
+/// a `routes.conf` ahead of the image.
+fn not_ported(what: String) -> Response {
+    let response = json(
         StatusCode::NOT_IMPLEMENTED,
-        &NotInPilot {
+        &NotPorted {
             error: "Not Implemented",
-            detail: format!("{}; the Python app serves it", reason.sentence()),
-            branch: reason.as_str(),
+            detail: format!("{what} is not in the Rust service; the Python app serves it"),
+            branch: "route",
         },
     );
-    response.extensions_mut().insert(Branch(reason.as_str()));
-    response
+    failed(response, "not_ported")
+}
+
+/// `ReadUnavailable`'s 503 (`web/main.py`): the page says the server is
+/// warming up and asks again. nginx's own, for when this service does not
+/// answer at all, is the same bytes (`nginx/rust/server.conf`).
+fn unavailable(surface: &str, reason: Reason) -> Response {
+    let detail =
+        format!("The data behind '{surface}' cannot be read right now. Try again shortly.");
+    let response = json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &ErrorBody {
+            error: "Service Unavailable",
+            detail: &detail,
+            surface: Some(surface),
+        },
+    );
+    failed(response, reason.as_str())
 }
 
 impl IntoResponse for Failure {
@@ -236,33 +246,9 @@ impl IntoResponse for Failure {
                 tracing::error!(why, "the Python app raises here; answering its 500");
                 unhandled()
             }
-            Failure::Unavailable(surface, ReadError::HandOver(reason, why)) => {
-                tracing::warn!(
-                    surface,
-                    reason = reason.as_str(),
-                    why,
-                    "handed to the Python app"
-                );
-                hand_over(reason)
-            }
-            Failure::Unavailable(surface, ReadError::Failed(error)) => {
-                tracing::error!(surface, error, "read failed");
-                let detail = format!(
-                    "The data behind '{surface}' cannot be read right now. Try again shortly."
-                );
-                json(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &ErrorBody {
-                        error: "Service Unavailable",
-                        detail: &detail,
-                        surface: Some(surface),
-                    },
-                )
-            }
-            Failure::NotInPilot(branch) => not_in_pilot(branch.to_owned(), branch),
-            Failure::HandOver(reason, why) => {
-                tracing::warn!(reason = reason.as_str(), why, "handed to the Python app");
-                hand_over(reason)
+            Failure::Unavailable(surface, error) => {
+                tracing::error!(surface, %error, "read refused");
+                unavailable(surface, error.reason)
             }
             Failure::RateLimited(limit) => json(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -283,11 +269,19 @@ fn refused(refusal: Refusal) -> Response {
             tracing::info!(wanted = %why, "Authorization refused");
             detail(StatusCode::FORBIDDEN, &why)
         }
-        Refusal::Raised => {
+        Refusal::Unresolved(Unresolved::Raised) => {
             tracing::error!("the session check raises here in Python; answering its 500");
             unhandled()
         }
-        Refusal::HandOver(reason) => hand_over(reason),
+        // The two lists: what the app answers when the statement on one fails.
+        Refusal::Unresolved(Unresolved::UserListFailed) => failed(
+            detail(StatusCode::UNAUTHORIZED, "Authentication required"),
+            Reason::Session.as_str(),
+        ),
+        Refusal::Unresolved(Unresolved::BotListFailed) => {
+            failed(unhandled(), Reason::Session.as_str())
+        }
+        Refusal::Unresolved(Unresolved::Unavailable(reason)) => unavailable(SURFACE, reason),
     }
 }
 
@@ -395,12 +389,12 @@ async fn dispatch(
                 RouteSpec::Api(r) => &r.path,
                 RouteSpec::Websocket(r) => &r.path,
             };
-            not_in_pilot(format!("{method} {path}"), "route")
+            not_ported(format!("{method} {path}"))
         }
     }
 }
 
-/// Past the gates: an endpoint the pilot answers, or a 501.
+/// Past the gates: an endpoint this service answers, or a 501.
 async fn endpoint(
     state: &AppState,
     route: &ApiRoute,
@@ -417,13 +411,10 @@ async fn endpoint(
             if spa == "api" || spa.starts_with("api/") {
                 detail(StatusCode::NOT_FOUND, "Not Found")
             } else {
-                not_in_pilot(format!("GET {}", route.path), "route")
+                not_ported(format!("GET {}", route.path))
             }
         }
-        _ => not_in_pilot(
-            format!("{} {}", route.methods.join(","), route.path),
-            "route",
-        ),
+        _ => not_ported(format!("{} {}", route.methods.join(","), route.path)),
     }
 }
 
@@ -445,7 +436,6 @@ async fn revenue_trend(
         query,
         now,
         admitter(state, route, headers, peer),
-        filters(headers),
     )
     .await
     {
@@ -482,18 +472,25 @@ fn admitter<'a>(
     }
 }
 
-/// Liveness only: it asks Postgres nothing. The pilot's, not the app's.
+/// Liveness only: it asks Postgres nothing. This service's, not the app's.
 async fn healthz() -> Response {
     raw_json(StatusCode::OK, br#"{"status":"ok"}"#.to_vec())
 }
 
-/// Readiness, which the container's healthcheck asks (`ks-api healthcheck`):
-/// Postgres answers this service's role, and the schema is at the contract's
-/// revision. Not the app's either — nginx routes no client to it. Not ready
-/// names the reason every request is being handed over for.
+/// Readiness, which the container's healthcheck asks (`ks-api healthcheck`)
+/// and the bot's canary: Postgres answers this service's role, and the schema
+/// is at a revision this build serves (`crate::schema`), with how long it has
+/// been ahead of the build when it is. Not the app's either — nginx routes no
+/// client to it. Not ready names the reason every request is being refused for.
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
     match state.access.store.ready().await {
-        Ok(()) => raw_json(StatusCode::OK, br#"{"status":"ok"}"#.to_vec()),
+        Ok(standing) => json(
+            StatusCode::OK,
+            &Ready {
+                status: "ok",
+                standing,
+            },
+        ),
         Err(error) => {
             let reason = error.reason.as_str();
             tracing::warn!(reason, "not ready: {}", error.message);
@@ -505,16 +502,23 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-/// What the pilot answered and handed over (`crate::stats`): the last
-/// `stats::WINDOW_MINUTES` minutes and the totals since start, for the
-/// watch in `core/rust_api_watch.py`. The pilot's, not the app's, as `/healthz` is.
+#[derive(Serialize)]
+struct Ready {
+    status: &'static str,
+    #[serde(flatten)]
+    standing: Standing,
+}
+
+/// How many requests this service answered and failed (`crate::stats`): the
+/// last `stats::WINDOW_MINUTES` minutes and the totals since start, for the
+/// bot's canary. This service's, not the app's, as `/healthz` is.
 async fn stats(State(state): State<Arc<AppState>>) -> Response {
     json(StatusCode::OK, &state.stats.snapshot())
 }
 
 fn panicked(_payload: Box<dyn Any + Send + 'static>) -> Response {
     tracing::error!("handler panicked; answering the Python app's 500");
-    unhandled()
+    failed(unhandled(), "panic")
 }
 
 /// Eight hex digits, unique enough to find one request in a log.
@@ -583,8 +587,8 @@ fn unquoted(raw: &str) -> Vec<u8> {
 }
 
 /// `RequestLoggingMiddleware` and `RequestTimeoutMiddleware` in one, and the
-/// count `/stats` publishes: every answer to the app's table, each 501 by the
-/// branch its builder put on it.
+/// count `/stats` publishes: every answer to the app's table, and each one its
+/// builder marked as this service's failure (`Failed`) by why.
 async fn observe(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let id = request
         .headers()
@@ -603,7 +607,7 @@ async fn observe(State(state): State<Arc<AppState>>, request: Request, next: Nex
         Ok(response) => response,
         Err(_) => {
             tracing::warn!(%method, %path, request_id = %id, "Request timeout");
-            json(
+            let response = json(
                 StatusCode::GATEWAY_TIMEOUT,
                 &Timeout {
                     error: "Request Timeout",
@@ -611,7 +615,8 @@ async fn observe(State(state): State<Arc<AppState>>, request: Request, next: Nex
                     path: &path,
                     correlation_id: &id,
                 },
-            )
+            );
+            failed(response, Reason::Timeout.as_str())
         }
     };
 
@@ -630,18 +635,9 @@ async fn observe(State(state): State<Arc<AppState>>, request: Request, next: Nex
         } else {
             tracing::warn!(%method, %path, status, elapsed_ms, "Request completed");
         }
-        state.stats.record(outcome(&response));
+        state.stats.record(response.extensions().get().copied());
     }
     response
-}
-
-/// A 501 by the branch its builder put on it; any other status is answered.
-fn outcome(response: &Response) -> Outcome {
-    if response.status() != StatusCode::NOT_IMPLEMENTED {
-        return Outcome::Answered;
-    }
-    let branch = response.extensions().get::<Branch>().map(|b| b.0);
-    Outcome::HandedOver(branch.unwrap_or("unnamed"))
 }
 
 /// `GZipMiddleware`'s `Vary`, without its compression, as the app's stack
@@ -683,9 +679,25 @@ fn add_vary(headers: &mut HeaderMap, value: &str) {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::{HeaderMap, HeaderValue, header};
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::Duration;
 
-    use super::{add_vary, needs_vary};
+    use axum::http::{HeaderMap, HeaderValue, header};
+    use axum::routing::get;
+    use serde_json::{Value, json};
+    use sqlx::postgres::PgPoolOptions;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::{AppState, add_vary, layered, needs_vary, router, unix_now};
+    use crate::access::contract::Contract;
+    use crate::access::gate::Access;
+    use crate::access::routing::Router;
+    use crate::access::signer::{self, SessionKey};
+    use crate::access::store::PgAccess;
+    use crate::gold::PgGold;
+    use crate::schema::Schema;
 
     #[test]
     fn vary_is_on_every_body_but_an_empty_one() {
@@ -705,5 +717,145 @@ mod tests {
         headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
         add_vary(&mut headers, "Accept-Encoding");
         assert_eq!(headers[header::VARY], "Cookie, Accept-Encoding");
+    }
+
+    const ADMIN: i64 = 7;
+
+    fn key() -> SessionKey {
+        let contract = Contract::load().unwrap();
+        SessionKey::derive(b"a test's key", contract.session.salt.as_bytes())
+    }
+
+    /// The service over a Postgres nobody runs: port 1 refuses, and the pool
+    /// gives up after a tenth of a second.
+    fn without_postgres() -> AppState {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(100))
+            .connect_lazy("postgresql://ks_rust_api:x@127.0.0.1:1/ks")
+            .unwrap();
+        let timeout = Duration::from_secs(1);
+        let contract = Contract::load().unwrap();
+        let schema = Arc::new(Schema::new(&contract.required_revision).unwrap());
+        let routes = Router::new(&contract).unwrap();
+        AppState::new(
+            PgGold::new(pool.clone(), timeout, schema.clone()),
+            Access {
+                contract,
+                key: key(),
+                admins: [ADMIN].into(),
+                store: PgAccess::new(pool, timeout, schema),
+            },
+            routes,
+            "127.0.0.1:8090".parse().unwrap(),
+            false,
+        )
+    }
+
+    async fn listening(app: axum::Router) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let service = app.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await });
+        at
+    }
+
+    /// `GET path` as the holder of `user_id`'s cookie: the status and the body.
+    async fn get_as(at: SocketAddr, path: &str, user_id: Option<i64>) -> (u16, String) {
+        let cookie = user_id.map_or(String::new(), |id| {
+            let now = i64::try_from(unix_now().as_secs()).unwrap();
+            let session = signer::dumps(&format!(r#"{{"user_id":{id}}}"#), &key(), now);
+            format!("Cookie: dashboard_session={session}\r\n")
+        });
+        let mut stream = TcpStream::connect(at).await.unwrap();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{cookie}Connection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (head[9..12].parse().unwrap(), body.to_owned())
+    }
+
+    fn refusal(surface: &str) -> String {
+        format!(
+            r#"{{"error":"Service Unavailable","detail":"The data behind '{surface}' cannot be read right now. Try again shortly.","surface":"{surface}"}}"#
+        )
+    }
+
+    /// Postgres gone. The app answers a signed-in person 401 here and the
+    /// hardcoded admin 503; this service answers both 503, which the page asks
+    /// again after, and still tells whoever has no session to sign in.
+    #[tokio::test]
+    async fn with_postgres_gone_every_refusal_is_this_services_own_and_is_counted() {
+        let at = listening(router(without_postgres())).await;
+        let trend = "/api/revenue/trend?period=week";
+        for user in [ADMIN, 5] {
+            assert_eq!(
+                get_as(at, trend, Some(user)).await,
+                (503, refusal("dashboard")),
+                "{user}"
+            );
+        }
+        let category = "/api/revenue/trend?period=week&category_id=4";
+        assert_eq!(
+            get_as(at, category, Some(ADMIN)).await,
+            (503, refusal("lookups"))
+        );
+        // What asks Postgres nothing is answered as ever.
+        let anonymous = r#"{"detail":"Authentication required"}"#.to_owned();
+        assert_eq!(get_as(at, trend, None).await, (401, anonymous));
+        let (status, _) = get_as(at, "/api/revenue/trend?period=never", Some(ADMIN)).await;
+        assert_eq!(status, 400);
+        let (status, body) = get_as(at, "/readyz", None).await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            (status, body),
+            (503, json!({"status": "unavailable", "reason": "pool"}))
+        );
+        let (status, stats) = get_as(at, "/stats", None).await;
+        let stats: Value = serde_json::from_str(&stats).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(
+            stats["window"],
+            json!({"requests": 5, "failed": {"pool": 3}})
+        );
+        assert_eq!(stats["window"], stats["since_start"]);
+    }
+
+    /// A panic is the app's 500, logged and counted like any other failure.
+    #[tokio::test]
+    async fn a_panic_is_counted() {
+        async fn boom() -> &'static str {
+            panic!("a handler that panics")
+        }
+        let routes = axum::Router::new()
+            .route("/api/boom", get(boom))
+            .route("/stats", get(super::stats));
+        let at = listening(layered(routes, without_postgres())).await;
+        let (status, body) = get_as(at, "/api/boom", None).await;
+        assert_eq!(status, 500);
+        assert_eq!(
+            body,
+            r#"{"error":"Internal Server Error","detail":"An unexpected error occurred."}"#
+        );
+        let (_, stats) = get_as(at, "/stats", None).await;
+        let stats: Value = serde_json::from_str(&stats).unwrap();
+        assert_eq!(
+            stats["window"],
+            json!({"requests": 1, "failed": {"panic": 1}})
+        );
+    }
+
+    /// A route the gates let through and nobody ported: nginx passes a 501 on
+    /// now, so one is a failure of this service's to count.
+    #[tokio::test]
+    async fn a_route_not_ported_is_a_501_and_counted() {
+        let at = listening(router(without_postgres())).await;
+        let (status, body) = get_as(at, "/api/health", None).await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((status, &body["branch"]), (501, &json!("route")));
+        let (_, stats) = get_as(at, "/stats", None).await;
+        let stats: Value = serde_json::from_str(&stats).unwrap();
+        assert_eq!(stats["window"]["failed"], json!({"not_ported": 1}));
     }
 }
