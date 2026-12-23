@@ -707,6 +707,40 @@ class TestTheRowValues:
         assert "Silver rule" not in issue.description
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("loaded_min, covered, held", [(30, 1, 0), (12, 0, 1)])
+    async def test_a_rebuild_made_in_another_process_is_judged_as_one_made_here(
+        self, rv, monkeypatch, loaded_min, covered, held,
+    ):
+        """Once `executor:pg_warehouse_derive` says rust the worker derives
+        (К3 step 4) and this process never rebuilds. The worker's rebuild five
+        minutes ago was faulty: CRITICAL at once, as a rebuild at fault,
+        rather than an INFO for eighty minutes and then "no rebuild has run
+        under that rule". Unless it is as near this process's start as a
+        deploy that changes the rule leaves the old worker running."""
+        from core import pg_silver
+        from core.data_quality import Severity
+
+        x = RULE_IDS[0]
+        async with rv.acquire() as conn:
+            await _landed(conn, x, source=3, buyer=97301, days_ago=6)
+        real = pg_silver.insert_sql
+        monkeypatch.setattr(pg_silver, "insert_sql",
+                            lambda: real().replace("AND p.is_active_source", "", 1))
+        await pg_silver.rebuild_silver(rv)
+        monkeypatch.setattr(pg_silver, "FIRST_REBUILT_AT", None)
+        monkeypatch.setattr(pg_silver, "RULE_LOADED_AT",
+                            datetime.now(timezone.utc) - timedelta(minutes=loaded_min))
+        async with rv.acquire() as conn:
+            await _rebuilt(conn, minutes_ago=5)
+            await _journal(conn, minutes_ago=5)
+
+        values, judged = await self._read(rv)
+        assert (values.covered, values.held, values.overdue) == (covered, held, 0)
+        issue = judged["pg_silver_row_values"]
+        assert issue.severity == (Severity.CRITICAL if covered else Severity.INFO)
+        assert ("another would repeat it" in issue.description) is bool(covered)
+
+    @pytest.mark.asyncio
     async def test_a_rebuild_that_rolled_back_is_not_this_processs_first(self, rv, monkeypatch):
         """The stamp is set after the COMMIT: a rebuild that raised ran
         nothing, and the rows its snapshot would have held stay held."""

@@ -50,7 +50,11 @@ spec and two critics). What this module takes from it:
   Gold and its journal row in separate transactions, and the twins read
   Silver beside that journal. The derivation waits for this lock while
   holding the heavy lock the sync needs, so the hold is capped at
-  HOLD_BUDGET_S whatever Postgres is doing.
+  HOLD_BUDGET_S whatever Postgres is doing. **A derivation the Rust worker
+  runs** (`executor:pg_warehouse_derive`, К3 step 4) is outside this process
+  and this lock, so a snapshot may then fall inside one, and no verdict
+  changes: nothing here reads Gold, and a rebuild is dated by the stamp that
+  commits with Silver's rows, not by the journal row that follows.
 - **Line items compared, not repeated** (until S14-14). While DuckDB's own
   headline and goods checks looked, the twins did not file a second standing
   row each; they filed `pg_line_items_disagree` when the engines differed by
@@ -184,7 +188,7 @@ import math
 import os
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union, cast
 
 from core.duckdb_constants import SYNCED_SOURCE_IDS
@@ -227,6 +231,21 @@ WEBSITE_SOURCE_ID = 4
 # hours between integrity runs: the digest reads the latest integrity run once
 # a morning, so a miss must stand in every run for a day to be read at all.
 SIGNAL_LOOKBACK_H = 24
+
+
+# How long after this process loaded the Silver rule a rebuild made in another
+# process still says nothing about that rule. Another process derives once
+# the job is the Rust worker's (`executor:pg_warehouse_derive`, К3 step 4). It
+# runs the statement `rust/contract/derive.json` had when it was built, and a
+# rule cannot change without that file, so a deploy that changes it replaces
+# both: web first, the worker a minute or two after.
+WORKER_DEPLOY_GAP = timedelta(minutes=10)
+# The first error-free run since $2: `pg_silver.FIRST_REBUILT_AT` for a
+# process that does not rebuild.
+_FIRST_ELSEWHERE_SQL = """
+SELECT min(started_at) FROM meta.derivation_runs
+WHERE layer = $1 AND error IS NULL AND started_at >= $2
+"""
 
 
 # ─── What the twins took from the DuckDB scan ────────────────────────────────
@@ -1112,6 +1131,9 @@ async def _read_row_values(conn, grace: int, page_after: int) -> RowValues:
     # Postgres'. It does not apply to the first rebuild's stamp, which is
     # Postgres' own and the watermark's exact value.
     first_rebuilt_at, loaded_at = pg_silver.FIRST_REBUILT_AT, pg_silver.RULE_LOADED_AT
+    if first_rebuilt_at is None:
+        first_rebuilt_at = await conn.fetchval(_FIRST_ELSEWHERE_SQL, LAYER,
+                                               loaded_at + WORKER_DEPLOY_GAP)
     started = time.monotonic()
     row = await conn.fetchrow(_row_values_sql(), grace, page_after,
                               DROPPED_MARK_MARGIN, LAYER, pg_silver.SILVER_TABLE,

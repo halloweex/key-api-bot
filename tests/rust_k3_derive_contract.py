@@ -25,13 +25,15 @@ sent, and the file `rust/contract/derive.json` carries:
   incremental parse starts where the live one stands — a verdict the live
   table keeps from earlier rules is kept in the shadow too;
 * the job's constants: the heartbeat, the floor and its variable, the
-  journal's bound, the known sales types, the high-water key;
+  journal's bound, the known sales types, the high-water key, and the key of
+  web's heavy-job lock, which the live run holds (step 4);
 * `due_cases`: `pg_derivation.due`'s answer over a grid of its inputs.
 
 `rust/crates/ks-worker/tests/k3_derive_contract.rs` holds the port to the
 file and `tests/unit/test_rust_k3_derive_contract.py` holds the file to the
 app. `tests/integration/test_rust_k3_derive.py` runs Python's job and the
-worker's shadow on one Postgres (CI's `k3` job). No data here.
+worker's shadow on one Postgres, and `test_rust_k3_live.py` the worker's live
+run (CI's `k3` job). No data here.
 
 Regenerate (in the Python image CI uses, CPython 3.14):
 
@@ -423,6 +425,7 @@ def _iso(at: Optional[datetime]) -> Optional[str]:
 def render() -> str:
     from core import pg_derivation as d
     from core.duckdb_constants import KNOWN_SALES_TYPES
+    from core.heavy_lock import HEAVY_LOCK_KEY
 
     live = _target(_signal(), _rebuilds(), _validation(), _journal(), _utm_parse(),
                    _capture())
@@ -454,6 +457,7 @@ def render() -> str:
         "first_tick": d.FIRST_TICK,
         "high_water": d.HIGH_WATER,
         "known_sales_types": list(KNOWN_SALES_TYPES),
+        "heavy_lock_key": HEAVY_LOCK_KEY,
         "shadow_tables": SHADOW_TABLES,
         "targets": {"live": live, "shadow": shadow},
         "seed": _seed(),

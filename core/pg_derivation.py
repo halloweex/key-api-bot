@@ -19,13 +19,16 @@ That is the trade, and it is made here, once, rather than at every call site.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple, TypeVar
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # ─── Who derives: Postgres, on its own signal ───────────────────────────────
 #
@@ -78,6 +81,32 @@ def signal_read_bound_s() -> float:
     the signal's own. A healthy read takes milliseconds; one that takes a
     minute is not a signal anyone should act on."""
     return 2 * float(os.getenv("KS_PG_TIMEOUT", "30"))
+
+
+async def read_bounded(read: Callable[[], Awaitable[T]]) -> T:
+    """`read()` within `signal_read_bound_s()`, else a TimeoutError that says
+    so: a tick's read of the signal, whoever runs the derivation.
+
+    Bounded, and behind a shield (DN-05a). The hang is in the pool's release,
+    waiting on the cancel request asyncpg sent to a server that will not
+    answer. Measured on a paused container: a cut that lands in that release
+    returns at the bound either way, because asyncpg shields it, but a cut
+    that lands inside a query unwinds *into* it, and a bare `wait_for` then
+    waits with it — still waiting 25 s later, where the shielded form returned
+    at 2 s. So the tick returns at the bound wherever the cut lands; the read
+    is cancelled and left to finish on its own, holding the one connection
+    already stuck."""
+    bound = signal_read_bound_s()
+    reading = asyncio.ensure_future(read())
+    try:
+        return await asyncio.wait_for(asyncio.shield(reading), timeout=bound)
+    except asyncio.TimeoutError:
+        if reading.done():
+            raise   # the read's own: a query past KS_PG_TIMEOUT
+        raise TimeoutError(
+            f"the signal read did not return within {bound:g} s") from None
+    finally:
+        reading.cancel()
 
 
 def note_signal_unreadable() -> int:

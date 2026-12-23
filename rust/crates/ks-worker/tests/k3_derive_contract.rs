@@ -6,12 +6,14 @@
 //! `tests/unit/test_rust_k3_derive_contract.py` fails the Python suite the
 //! day the job sends or decides otherwise. Then this fails until
 //! `ks_worker::derive` follows: the file reads as the module reads it, the
-//! shadow writes only its own tables, and `due` answers every case of the
-//! grid as Python's does. What the statements do against Postgres is the
-//! harness's (`tests/integration/test_rust_k3_derive.py`, CI's `k3` job).
+//! shadow writes only its own tables, the live run writes the job's own and
+//! settles its signal, and `due` answers every case of the grid as Python's
+//! does. What the statements do against Postgres is the harness's
+//! (`tests/integration/test_rust_k3_derive.py` and `test_rust_k3_live.py`,
+//! CI's `k3` job).
 
 use chrono::{DateTime, TimeDelta, Utc};
-use ks_worker::derive::{self, CONTRACT, Contract, DERIVE_JSON};
+use ks_worker::derive::{self, CONTRACT, Contract, DERIVE_JSON, Settling, Target};
 use serde_json::{Value, json};
 
 fn contract() -> Value {
@@ -68,6 +70,69 @@ fn the_shadow_writes_only_its_own_tables() {
         .pointer("/targets/live/utm/advisory_key")
         .and_then(Value::as_i64);
     assert_ne!(Some(s.utm_advisory_key), live_key);
+}
+
+/// The live run (step 4) sends Python's own statements: the job's tables,
+/// journal and state rows with no shadow among them, the parse and its
+/// capture under the live parse's key, so Python's re-parse doors and this
+/// run exclude each other, and the two writes to the signal the shadow has
+/// not. Web's heavy-job lock is the one `core/heavy_lock.py` takes.
+#[test]
+fn the_live_run_writes_the_jobs_own_tables_and_settles_the_signal() {
+    let json = contract();
+    let live = Target::Live.statements();
+    assert!(std::ptr::eq(live, &CONTRACT.live));
+    assert!(std::ptr::eq(Target::Shadow.statements(), &CONTRACT.shadow));
+    let c = &live.capture;
+    for (statement, table) in [
+        (&live.silver.clear, "DELETE FROM silver.orders"),
+        (&live.silver.insert, "INSERT INTO silver.orders ("),
+        (&live.gold.clear, "DELETE FROM gold.daily_revenue"),
+        (&live.gold.insert, "INSERT INTO gold.daily_revenue ("),
+        (&live.journal_insert, "INSERT INTO meta.derivation_runs\n"),
+        (
+            &live.journal_bound,
+            "DELETE FROM meta.derivation_runs WHERE",
+        ),
+        (&live.utm_upsert, "INSERT INTO silver.order_utm ("),
+        (&c.insert, "INSERT INTO app.order_channel_verdicts\n"),
+    ] {
+        assert!(statement.contains(table), "{table}: {statement}");
+    }
+    let statements = json["targets"]["live"].to_string();
+    assert!(!statements.contains("_rust"), "a shadow in the live run");
+    for (state_row, table) in [
+        (&live.silver.state_row, "silver.orders"),
+        (&live.gold.state_row, "gold.daily_revenue"),
+        (&live.runs_state_row, "meta.derivation_runs"),
+        (&live.utm_state_row, "silver.order_utm"),
+        (&c.state_row, "capture.app.order_channel_verdicts"),
+    ] {
+        assert_eq!(state_row, table);
+    }
+    assert_eq!(live.utm_advisory_key, bytes_key("ks:utm"));
+    assert_eq!(c.advisory_key, live.utm_advisory_key);
+    assert_eq!(CONTRACT.heavy_lock_key, bytes_key("ks:heavy"));
+    let Settling::Live {
+        complete,
+        heal,
+        heal_state_row,
+        ..
+    } = &live.settling
+    else {
+        panic!("the live run does not settle the signal");
+    };
+    assert!(complete.contains("UPDATE meta.derivation_signal"));
+    assert!(complete.contains("built = GREATEST(built, LEAST($1, requested))"));
+    assert!(heal.contains("UPDATE meta.mirror_state"));
+    assert_eq!(heal_state_row, "meta.derivation_signal");
+    assert!(matches!(CONTRACT.shadow.settling, Settling::Shadow { .. }));
+}
+
+/// Python's `int.from_bytes(text, "big")`, how its advisory keys are named.
+fn bytes_key(text: &str) -> i64 {
+    text.bytes()
+        .fold(0, |key, byte| (key << 8) | i64::from(byte))
 }
 
 /// The capture appends to the shadow's log only, reads the shadow's UTM

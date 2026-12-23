@@ -525,7 +525,10 @@ jobs:
   # row and validation document, the state rows and the UTM parse, on a
   # fresh seed and after the data moves; the shadow's decision; and that it
   # touches no live table. The worker runs as its own login with the grants
-  # the harness gives it, as step 3's revision will. A skip fails the job.
+  # the harness gives it, as step 3's revision will. Then the worker's live
+  # run (step 4, `--target live`), switched as a person switches it, over the
+  # same tables as Python's and held to the same rows, beside web's heavy-job
+  # lock, its doors and a К2 batch. A skip fails the job.
   k3:
     name: K3, Python against Rust, the derivation
     runs-on: ubuntu-latest
@@ -601,6 +604,7 @@ jobs:
           set -o pipefail
           export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
           pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k3_derive.py \
+            tests/integration/test_rust_k3_live.py \
             tests/unit/test_rust_k3_derive_contract.py tests/unit/test_rust_k3_shadow.py \
             tests/unit/test_k3_shadow_revision.py | tee k3.out
           if grep -qE "[0-9]+ skipped" k3.out; then

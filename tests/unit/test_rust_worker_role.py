@@ -24,6 +24,11 @@ Python's own text in `rust/contract/derive.json`, not the sources, so the
 guard reads them there: every table they write is a shadow or the state
 rows, every live table they read is granted SELECT, and each shadow's
 privileges are exactly what its statements do.
+
+The live derivation (К3 step 4) is the third: no revision and no script grants
+its writes. The command that switches the job does
+(`core.rust_derive_live.LIVE_GRANTS`, `scripts/job_executor.py`), held here to
+the live statements the same way.
 """
 from __future__ import annotations
 
@@ -307,9 +312,9 @@ DERIVE = json.loads((REPO / "rust" / "contract" / "derive.json").read_text())
 WRITES = r"\b(?:INTO|UPDATE|DELETE\s+FROM)\s+([a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*)"
 
 
-def _derive_statements() -> list:
-    """Every statement the shadow sends: its target's and the seed's, the
-    state rows' names apart."""
+def _derive_statements(*sent) -> list:
+    """Every statement in `sent`, by default the shadow's: its target's and
+    the seed's, the state rows' names apart."""
     found: list = []
 
     def walk(value, key=""):
@@ -319,9 +324,22 @@ def _derive_statements() -> list:
         elif isinstance(value, str) and not key.endswith("state_row"):
             found.append(value)
 
-    walk(DERIVE["targets"]["shadow"])
-    walk(DERIVE["seed"])
+    for part in sent or (DERIVE["targets"]["shadow"], DERIVE["seed"]):
+        walk(part)
     return found
+
+
+def _needed(table: str, statements: list) -> set:
+    """The privileges `statements` use on `table`."""
+    def names(verb: str) -> list:
+        return [s for s in statements if re.search(rf"{verb} {re.escape(table)}(?!\w)", s)]
+
+    inserts = names("INSERT INTO")
+    return ({"SELECT"}
+            | ({"INSERT"} if inserts else set())
+            | ({"DELETE"} if names("DELETE FROM") else set())
+            | ({"UPDATE"} if names("UPDATE") or any("DO UPDATE" in s for s in inserts)
+               else set()))
 
 
 def _k3_privileges(grants) -> dict:
@@ -351,16 +369,7 @@ def test_k3s_shadow_writes_only_its_tables_and_reads_what_0049_grants():
     assert set(revision.LIVE_READS) == read - shadows - {"meta.mirror_state"}
     granted = _k3_privileges(revision.SHADOW_GRANTS)
     for table in shadows:
-        mine = [s for s in statements if table in s]
-        need = {"SELECT"}
-        if any(re.search(rf"INSERT INTO {re.escape(table)}\b(?!_)", s) for s in mine):
-            need.add("INSERT")
-        if any(re.search(rf"DELETE FROM {re.escape(table)}\b(?!_)", s) for s in mine):
-            need.add("DELETE")
-        if any(re.search(rf"INSERT INTO {re.escape(table)}\b(?!_)", s) and "DO UPDATE" in s
-               for s in mine):
-            need.add("UPDATE")
-        assert granted.pop(table) == need, table
+        assert granted.pop(table) == _needed(table, statements), table
     sequence = revision.VERDICTS_SEQUENCE
     assert granted.pop(sequence) == {"USAGE"}
     assert granted == {table: {"SELECT"} for table in revision.LIVE_READS}
@@ -372,6 +381,36 @@ def test_k3s_shadow_writes_only_its_tables_and_reads_what_0049_grants():
     assert shadow["utm"]["advisory_key"] == shadow["capture"]["advisory_key"]
     assert shadow["utm"]["advisory_key"] != live["utm"]["advisory_key"]
     assert DERIVE["seed"]["state_row"].startswith("rust_shadow.")
+
+
+def test_the_switch_grants_the_live_derivation_exactly_what_it_writes():
+    """The live run (К3 step 4) writes the job's five tables, the signal and
+    the state rows. `LIVE_GRANTS` holds each table's privileges and no more;
+    what it only reads the worker holds already, from 0049; and nothing else
+    in the repository grants the writes, so until a person switches the job
+    the worker may not make one. Kills: a statement the switched worker would
+    be refused, a right it does not need, and a right it holds before the
+    switch."""
+    from core.rust_derive_live import LIVE_GRANTS
+
+    statements = _derive_statements(DERIVE["targets"]["live"])
+    written = {t for s in statements for t in re.findall(WRITES, s)}
+    tables = set(DERIVE["shadow_tables"]) | {"meta.derivation_signal"}
+    assert written == tables | {"meta.mirror_state"}
+    granted = _k3_privileges(LIVE_GRANTS)
+    for table in tables:
+        assert granted.pop(table) == _needed(table, statements), table
+    assert granted == {"app.order_channel_verdicts_id_seq": {"USAGE"}}
+    reads = {t for s in statements for t in re.findall(READS, s)} - written
+    assert reads <= set(_load(K3_REVISION, "k3_shadow_revision").LIVE_READS)
+    for path in (*sorted((REPO / "migrations" / "versions").glob("*.py")),
+                 REPO / "deploy" / "rust" / "ks_rust_worker.sql"):
+        for privileges, clause in re.findall(
+                r"GRANT\s+([A-Z ,]+?)\s+ON\s+(?!SCHEMA|SEQUENCE)([^;\"']*?)\s+TO\b",
+                re.sub(r"--[^\n]*", "", path.read_text())):
+            writes = {"INSERT", "UPDATE", "DELETE"} & {p.strip() for p in privileges.split(",")}
+            early = {t.strip() for t in clause.split(",")} & set(DERIVE["shadow_tables"])
+            assert not (writes and early), (path.name, privileges, early)
 
 
 def test_usage_on_exactly_their_schemas():

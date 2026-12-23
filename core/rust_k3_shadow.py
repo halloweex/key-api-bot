@@ -56,6 +56,23 @@ order in the live table and nowhere else: the shadow then differs until it
 is seeded again, and the finding says so. `python -m core.rust_k3_shadow
 reseed` forgets the seed, and the worker copies again before its next parse.
 
+WHILE THE WORKER RUNS THE JOB ITSELF (К3 step 4)
+
+Once `executor:pg_warehouse_derive` says rust, the live tables are the same
+worker's as the shadow's, and comparing them says nothing about the port. So
+the comparison stands down, whatever `KS_WORKER_SHADOW` lists, and comes back
+by itself with the switch. Most of what it held has another judge that is
+not the worker, none of them new: Silver, every row four times a day against a
+recompute from bronze (`pg_silver_row_values`); Gold, every cell each morning
+against ClickHouse's own aggregation, and its two grains against each other;
+the orders themselves against KeyCRM at 05:30; that every order has a verdict,
+each morning (`pg_order_utm_*`). What had none is what a verdict says. The
+worker's parser decides it alone, and the log's self-check compares the log
+with the table, not with the rules. So the night asks that instead
+(`live_findings`): Python's parser decides again every verdict stored since
+the switch and compares every column, and every label of the log is held to
+this code's rules. `rust_k3_live_differs`, WARN, in the digest.
+
 WHEN IT RUNS
 
 At 02:50, 03:50 and 04:50 Kyiv, quiet hours for the order sync and before
@@ -76,6 +93,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
+
+from core import job_lease
+from core.rust_derive_live import JOB
 
 logger = logging.getLogger(__name__)
 
@@ -227,19 +247,23 @@ class Night:
 DIFFERS = "rust_k3_differs"
 UNWATCHED = "rust_k3_unwatched"
 FAILING = "rust_k3_failing"
-CONDITIONS = (DIFFERS, UNWATCHED, FAILING)
+LIVE_DIFFERS = "rust_k3_live_differs"
+CONDITIONS = (DIFFERS, UNWATCHED, FAILING, LIVE_DIFFERS)
 
 CLEARS: Dict[str, str] = {
     DIFFERS: "a night's comparison finds every К3 shadow equal to its live table",
     UNWATCHED: "a night compares every К3 shadow",
     FAILING: "a night on which the shadow's derivation, seed, parse and capture all "
              "last succeeded",
+    LIVE_DIFFERS: "a night finds every UTM verdict the worker stored to be the one "
+                  "Python's parser makes",
 }
 
 HUMAN_NAMES: Dict[str, str] = {
     DIFFERS: "a К3 shadow differs from its live table",
     UNWATCHED: "the К3 shadow not compared tonight",
     FAILING: "the Rust worker's shadow derivation is failing",
+    LIVE_DIFFERS: "UTM verdicts the Rust worker stored are not Python's",
 }
 
 
@@ -402,6 +426,123 @@ def failing(state: State, now: datetime) -> List[str]:
     return found
 
 
+# ─── while the worker runs the job itself ────────────────────────────────────
+
+_SWITCH_SQL = "SELECT value, updated_at FROM meta.chain_watermarks WHERE key = $1"
+
+# Since when the log carries this code's rules: a verdict stored earlier may be
+# one of the rules before them, which the table keeps until its order moves.
+_RULES_SINCE_SQL = "SELECT min(known_from) FROM app.order_channel_verdicts WHERE rule_version = $1"
+
+# A label no rules of this code's write, on a row captured since $1.
+_MISLABELLED_SQL = """
+SELECT count(*) AS n, (array_agg(order_id ORDER BY id DESC))[1:$3] AS sample,
+       array_agg(DISTINCT rule_version) AS versions
+FROM app.order_channel_verdicts
+WHERE known_from >= $1 AND rule_version <> ALL($2::text[])
+"""
+
+
+async def switched_at() -> Optional[datetime]:
+    """When the job became the worker's, or None while it is Python's."""
+    conn = await _connect()
+    try:
+        row = await conn.fetchrow(_SWITCH_SQL, job_lease.switch_key(JOB))
+    finally:
+        await conn.close()
+    if row is None or job_lease.executor_of(row["value"]) != job_lease.RUST:
+        return None
+    return row["updated_at"]
+
+
+async def journals_nightly() -> bool:
+    """Whether a night is journalled here, so that the 09:00 digest reads the
+    layer only where one is owed: the shadow is listed, or the worker runs the
+    job. Never raises: the digest goes out whatever this says."""
+    if configured():
+        return True
+    try:
+        return _has_store() and await switched_at() is not None
+    except Exception as e:  # noqa: BLE001 — the digest is not this check's to fail
+        logger.warning("K3 night: %s could not be read for the digest: %s: %s",
+                       job_lease.switch_key(JOB), type(e).__name__, e)
+        return False
+
+
+def _has_store() -> bool:
+    from core.pg import DSN_ENV
+
+    return bool(os.getenv(DSN_ENV, "").strip())
+
+
+def _decided_sql() -> str:
+    """The verdicts stored since $1 beside the comment each was read from: an
+    order whose comment has moved since, or was emptied, waits for its parse."""
+    from core.pg_utm_parse import UTM_COLUMNS, UTM_TABLE
+
+    columns = ", ".join(f"u.{c}" for c in UTM_COLUMNS[:-1])
+    return (f"SELECT {columns}, o.manager_comment FROM {UTM_TABLE} u "
+            f"JOIN bronze.orders o ON o.id = u.order_id "
+            f"WHERE u.mirrored_at >= $1 AND o.manager_comment <> '' "
+            f"AND (o.updated_at IS NULL OR o.updated_at <= u.parsed_at) ORDER BY u.order_id")
+
+
+def decided_otherwise(records: Sequence[Any]) -> Dict[int, Tuple[str, ...]]:
+    """The orders whose stored verdict is not what Python's parser makes of
+    their comment, with the columns that differ. Pure, for a thread."""
+    from core.pg_utm_parse import UTM_COLUMNS
+    from core.utm_classify import utm_columns
+
+    names = UTM_COLUMNS[1:-1]
+    found = {}
+    for record in records:
+        columns = tuple(name for name, value in zip(names, utm_columns(record["manager_comment"]))
+                        if record[name] != value)
+        if columns:
+            found[int(record["order_id"])] = columns
+    return found
+
+
+async def live_findings(switched: datetime) -> Tuple[List[Any], int]:
+    """What the night files about the worker's own verdicts, and how many it
+    decided again."""
+    from core.pg_silver import RULE_LOADED_AT
+    from core.pg_utm_parse import UTM_TABLE, VERDICTS_TABLE, earlier_rules
+    from core.pg_warehouse_dq import WORKER_DEPLOY_GAP
+    from core.utm_classify import RULE_VERSION
+
+    conn = await _connect()
+    try:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+            rules = await conn.fetchval(_RULES_SINCE_SQL, RULE_VERSION)
+            since = None if rules is None else max(switched, rules)
+            decided = [] if since is None else await conn.fetch(_decided_sql(), since)
+            # Labels from when this process had its rules and a worker of the
+            # same deploy had taken over: a deploy that changes the rules
+            # leaves a day of rows labelled with the ones before.
+            labels = await conn.fetchrow(
+                _MISLABELLED_SQL, max(switched, RULE_LOADED_AT + WORKER_DEPLOY_GAP),
+                [RULE_VERSION, earlier_rules()], MAX_SAMPLES)
+    finally:
+        await conn.close()
+    issues = []
+    wrong = await asyncio.to_thread(decided_otherwise, decided)
+    if wrong:
+        columns = sorted({c for named in wrong.values() for c in named})
+        issues.append(_issue(
+            LIVE_DIFFERS, UTM_TABLE, len(wrong),
+            f"{len(wrong)} of the {len(decided)} UTM verdicts stored since "
+            f"{since:%Y-%m-%d %H:%M} UTC are not what core.utm_classify makes of their "
+            f"comments: {', '.join(columns)}", sorted(wrong)))
+    if labels["n"]:
+        issues.append(_issue(
+            LIVE_DIFFERS, VERDICTS_TABLE, labels["n"],
+            f"{labels['n']} verdict-log rows are labelled {', '.join(sorted(labels['versions']))}, "
+            f"and this code's rules are {RULE_VERSION}", tuple(labels["sample"])))
+    return issues, len(decided)
+
+
 # ─── the night ───────────────────────────────────────────────────────────────
 
 async def _connect():
@@ -473,18 +614,31 @@ async def _previous_run() -> Optional[datetime]:
 
 async def run_nightly(*, now: Optional[datetime] = None, final: Optional[bool] = None,
                       wait_s: float = WAIT_S, poll_s: float = POLL_S) -> Dict[str, Any]:
-    """The job: judge the shadow and journal the night once. Never raises."""
+    """The job: judge the shadow and journal the night once, or, while the
+    worker runs the job itself, its live verdicts. Never raises."""
     from core import dq_journal
 
     started = now or datetime.now(timezone.utc)
     if final is None:
         final = started.astimezone(KYIV).hour >= FINAL_HOUR
     try:
-        if not configured():
+        switched = await switched_at() if _has_store() else None
+        if switched is None and not configured():
             return {"skipped": f"{SHADOW_ENV} does not list {SHADOW_NAME}"}
         previous = await _previous_run()
         if previous is not None and previous >= kyiv_midnight(started):
             return {"skipped": "tonight's comparison is journalled"}
+        if switched is not None:
+            issues, decided = await live_findings(switched)
+            ended = datetime.now(timezone.utc)
+            run_id = await dq_journal.journal_run(
+                started_at=started, ended_at=ended, as_of=ended,
+                window_start=ended.date(), window_end=ended.date(), layer=LAYER,
+                issues=issues, discrepancies=[], error_message=None)
+            result = {"run_id": run_id, "live": True, "decided_again": decided,
+                      "findings": [i.check_name for i in issues]}
+            logger.info("K3 live verdicts judged: %s", result)
+            return result
         night = await judge(wait_s=wait_s, poll_s=poll_s)
         if not should_journal(night, final=final):
             logger.info("K3 shadow: not comparable yet: %s", "; ".join(night.unwatched))
