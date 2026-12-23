@@ -38,6 +38,8 @@ from tests.helpers.chain_writers import (
     _CONNECTION, _READERS, _index, _reached, _source, _writers, _writers_in, _writes,
 )
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 CORE = pathlib.Path(__file__).resolve().parents[2] / "core"
 
 
@@ -240,7 +242,7 @@ class TestAWriteThatNeverReachesPostgres:
         broken = AsyncMock(side_effect=OSError("connection refused"))
         with patch("core.pg.get_pool", new=broken):
             with pytest.raises(OSError):
-                await store.upsert_buyers([Buyer.from_api({"id": 1, "full_name": "Олена"})])
+                await pg_buyers_write.upsert_buyers([Buyer.from_api({"id": 1, "full_name": "Олена"})])
         broken.assert_awaited_once()
 
         assert not chain_latch.latched("pg_buyers_write")

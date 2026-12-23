@@ -172,16 +172,11 @@ async def test_the_tick_neither_fails_the_orders_step_nor_moves_its_backoff(monk
 def test_the_orders_a_late_answer_wrote_count_with_this_batch():
     import asyncio
 
-    from core import k2_journal, pg_orders_write
-
     answer = {"orders": 2, "changed_ids": [5, 6], "skipped_unchanged": 0, "failed": 0,
               "deferred_to_full_sync": 0, "refused_orders": [], "unparseable": 0,
               "expenses_deleted": 0, "expenses": 0,
               k2_executor.LATE: [{"changed_ids": [6, 3]}, {"changed_ids": [9]}]}
-    with patch.object(k2_executor, "hand_over", new=AsyncMock(return_value=answer)), \
-            patch.object(k2_journal, "record", new=AsyncMock()), \
-            patch.object(pg_orders_write, "upsert_orders_with_expenses",
-                         new=AsyncMock(side_effect=AssertionError("Python wrote"))):
+    with patch.object(k2_executor, "hand_over", new=AsyncMock(return_value=answer)):
         result, expenses = asyncio.run(ss.land_orders([{"id": 5}]))
     assert isinstance(result, UpsertResult)
     assert result.changed_ids == [5, 6, 3, 9]

@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from core import k2_executor, k2_journal, pg_buyers_write
+from core import k2_executor
 from core.pg_buyers_write import LIVE_ANSWER_KEYS, LiveAnswerUnreadable, result_of_live_answer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,73 +74,40 @@ def test_an_answer_this_build_does_not_read_fails_the_step(answer):
         result_of_live_answer(answer)
 
 
-def _land(answers, buyers, store) -> tuple:
+def _land(answers) -> tuple:
     from core.sync_service import land_buyers
 
     skipped: List[Any] = ["earlier"]
-    written = asyncio.run(land_buyers(store, answers, buyers, skipped_out=skipped))
+    written = asyncio.run(land_buyers(answers, skipped_out=skipped))
     return written, skipped
 
 
-def test_a_batch_the_worker_wrote_is_neither_journalled_nor_written_again():
-    """Kills: a switched batch also journalled for the shadow, or written by
-    Python after the worker; or the skipped ids lost, which would hide
-    `BuyersRefused`."""
+def test_the_answers_are_handed_over_and_the_skipped_ids_kept():
+    """Kills: the skipped ids lost, which would hide `BuyersRefused`, or the
+    caller's own overwritten."""
     handed = AsyncMock(return_value=ANSWER)
-    journal = AsyncMock()
-    store = MagicMock()
-    store.upsert_buyers = AsyncMock()
-    with patch.object(k2_executor, "hand_over", new=handed), \
-            patch.object(k2_journal, "record", new=journal):
-        written, skipped = _land([{"id": 7}], ["the step's reading"], store)
+    with patch.object(k2_executor, "hand_over", new=handed):
+        written, skipped = _land([{"id": 7}])
     handed.assert_awaited_once_with("buyers", [{"id": 7}])
-    journal.assert_not_awaited()
-    store.upsert_buyers.assert_not_awaited()
     assert written == 2
     assert skipped == ["earlier", 5.0, True, "7", None, 1700]
 
 
-def test_a_batch_left_to_python_is_journalled_and_written_as_before():
-    """Not switched, refused, or a worker that is down: KeyCRM's answers
-    journalled for the shadow, and the step's reading written by the store.
-    Kills: the shadow's journal skipped, or Python's write handed the answers
-    rather than the buyers."""
-    journal = AsyncMock()
-    store = MagicMock()
-
-    async def upsert(buyers, *, skipped_out=None):
-        skipped_out.append(9)
-        return 3
-
-    store.upsert_buyers = upsert
-    with patch.object(k2_executor, "hand_over", new=AsyncMock(return_value=None)), \
-            patch.object(k2_journal, "record", new=journal):
-        assert _land([{"id": 7}], ["the step's reading"], store) == (3, ["earlier", 9])
-    journal.assert_awaited_once_with("buyers", [{"id": 7}])
+def test_no_answers_are_no_batch():
+    handed = AsyncMock(side_effect=AssertionError("an empty batch handed over"))
+    with patch.object(k2_executor, "hand_over", new=handed):
+        assert _land([]) == (0, ["earlier"])
 
 
-def test_buyers_without_answers_are_pythons_without_asking():
-    """Only a stand-in for KeyCRM hands the step buyers and no answers: an
-    empty batch handed over would be answered 0 while Python writes them."""
-    handed = AsyncMock(return_value=ANSWER)
-    store = MagicMock()
-    store.upsert_buyers = AsyncMock(return_value=1)
-    with patch.object(k2_executor, "hand_over", new=handed), \
-            patch.object(k2_journal, "record", new=AsyncMock()):
-        assert _land([], ["the step's reading"], store)[0] == 1
-    handed.assert_not_awaited()
-
-
-def test_the_worker_holding_a_batch_fails_the_write():
-    """Kills: a claimed batch never answered swallowed, and Python writing
-    it beside the worker."""
-    store = MagicMock()
-    store.upsert_buyers = AsyncMock()
-    with patch.object(k2_executor, "hand_over",
-                      new=AsyncMock(side_effect=k2_executor.WorkerHoldsBatch("held"))):
-        with pytest.raises(k2_executor.WorkerHoldsBatch):
-            _land([{"id": 7}], ["the step's reading"], store)
-    store.upsert_buyers.assert_not_awaited()
+@pytest.mark.parametrize("raised", [
+    k2_executor.BatchWaits("buyers", 7, journalled=True, waited_s=31.0),
+    k2_executor.BatchRefused("buyers", 7, "the write failed")], ids=["waits", "refused"])
+def test_a_batch_nobody_wrote_reaches_the_step(raised):
+    """Kills: a batch left with the worker, or one it refused, answered as if
+    it had been written."""
+    with patch.object(k2_executor, "hand_over", new=AsyncMock(side_effect=raised)):
+        with pytest.raises(type(raised)):
+            _land([{"id": 7}])
 
 
 class _Buyer:
@@ -165,7 +132,6 @@ def _step(answer, monkeypatch):
     store = MagicMock()
     store.get_missing_buyer_ids = AsyncMock(return_value=[2, 1])
     store.set_last_sync_time = AsyncMock()
-    store.upsert_buyers = AsyncMock(side_effect=AssertionError("Python wrote a switched batch"))
     svc = SyncService(store=store)
     written = asyncio.run(svc.sync_missing_buyers())
     return written, svc, store
@@ -196,8 +162,3 @@ def test_an_answer_the_step_cannot_read_fails_the_step(monkeypatch):
     assert written == 0
     assert svc.buyer_sync_state.last_error_class == "LiveAnswerUnreadable"
     store.set_last_sync_time.assert_not_awaited()
-
-
-def test_buyers_are_written_live_once_switched():
-    assert "buyers" in k2_executor.LIVE_LANDINGS
-    assert pg_buyers_write.LIVE_ANSWER_KEYS == ("buyers", "skipped")

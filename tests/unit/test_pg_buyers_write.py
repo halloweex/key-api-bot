@@ -19,6 +19,8 @@ from decimal import Decimal
 import pytest
 import pytest_asyncio
 
+from core import pg_buyers_write
+
 from core import chain_latch, pg_buyers_write as chain
 from core import pg_chain_invariants as inv
 from tests.helpers.buyers_fixture import buyers_in_postgres
@@ -77,7 +79,6 @@ class TestTheMigratedSchema:
         migration that widens or narrows a column without the writer
         following fails here."""
         from core.models import Buyer
-        from core.store import AnalyticsStore
 
         async with buyers_pg.acquire() as conn:
             columns = await conn.fetch(
@@ -101,18 +102,17 @@ class TestTheMigratedSchema:
             bound[name] = Decimal(10) ** (c["numeric_precision"] - c["numeric_scale"])
             largest[name] = bound[name] - Decimal(1).scaleb(-c["numeric_scale"])
 
-        store = AnalyticsStore()
         ids = iter(TEST_BUYER_IDS)
         for column, over in bound.items():
             over_id, skipped = next(ids), []
-            assert await store.upsert_buyers(
+            assert await pg_buyers_write.upsert_buyers(
                 [buyer(over_id, column, over)], skipped_out=skipped) == 0, column
             assert skipped == [over_id], column
         assert not chain_latch.marker_path(chain.CHAIN).exists(), (
             "a value the column refuses reached Postgres after the latch")
 
         landing = {column: next(ids) for column in largest}
-        assert await store.upsert_buyers(
+        assert await pg_buyers_write.upsert_buyers(
             [buyer(landing[column], column, top) for column, top in largest.items()]
         ) == len(largest)
         async with buyers_pg.acquire() as conn:

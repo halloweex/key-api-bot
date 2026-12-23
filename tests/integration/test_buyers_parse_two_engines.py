@@ -32,6 +32,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 
+from core import pg_buyers_write
 from core.store import AnalyticsStore
 from core.landing_rows import BUYER_COLUMNS
 from core.models import Buyer
@@ -39,7 +40,8 @@ from core.models import Buyer
 asyncpg = pytest.importorskip("asyncpg")
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 BASE = 9_400_000
 MIRROR_TABLES = ("bronze.buyers", "bronze.buyer_contacts")
@@ -142,7 +144,7 @@ async def test_one_awkward_batch_reads_back_as_duckdb_stored_it(both_engines):
     store, pool = both_engines
     # The writer may not refuse the batch: that refusal was the whole bug.
     # Chain 4's writer, which took the mirror's place for these tables.
-    assert await store.upsert_buyers(BATCH) == len(BATCH)
+    assert await pg_buyers_write.upsert_buyers(BATCH) == len(BATCH)
 
     cols = ", ".join(BUYER_COLUMNS)
     duck, duck_contacts = DUCKDB_BUYERS, DUCKDB_CONTACTS

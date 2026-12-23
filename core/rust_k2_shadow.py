@@ -1,6 +1,11 @@
 """К2's shadow: seeded once, judged every night (the Rust plan, revision 4,
 К2 step 3).
 
+NOTHING FEEDS THE SHADOW SINCE STEP 5C: Python has no К2 writer left to
+journal, every landing is the worker's, and a night compares nothing and
+reads the live batches alone (`judge`, `_live_since`). The comparison and the
+seed below stay until the shadow is dropped, tables and all.
+
 WHAT IS COMPARED
 
 Every К2 landing table against the shadow the Rust worker writes beside it
@@ -107,11 +112,10 @@ BASELINE_NOTE = "baseline frozen from managers.is_retail"
 
 # A live batch without `waits` that nobody answered in an hour is no hand-over
 # any more: the worker claims one only while it is younger than
-# `k2_executor.WAIT_S` (30 s), and answers a claim within its retries
-# (`k2_live::RETRY_BUDGET`, 45 s) and its write's statement timeouts (120 s at
-# most); Python stops waiting on one after `WAIT_S + CLAIM_WAIT_S` (150 s).
-# One that old is a step 4 batch web gave up on, or one journalled before
-# step 5b and never claimed: pruned, so they do not accumulate.
+# `k2_executor.WAIT_S` (30 s), and every batch web journals carries `waits`
+# since step 5c. One that old is a step 4 batch web gave up on, or one
+# journalled before step 5b and never claimed: pruned, so they do not
+# accumulate.
 ORPHAN_AGE_S = 3600.0
 
 
@@ -175,9 +179,9 @@ STATE_ROWS = ("bronze.expense_types", "bronze.managers", "bronze.categories",
               "bronze.order_products", "bronze.expenses", "bronze.buyers")
 
 # К2 step 4: each landing's tables as the night compares them. A landing
-# switched to Rust (`executor:k2:<landing>` says rust, `core.k2_executor`) is
-# written live by the worker and journals nothing for the shadow: its pairs
-# are skipped, and its hand-overs are what the night reads instead.
+# switched to Rust (`executor:k2:<landing>` says rust) is written live by the
+# worker and journals nothing for the shadow: its pairs are skipped, and its
+# hand-overs are what the night reads instead. All eight are.
 LANDING_TABLES: Dict[str, Tuple[str, ...]] = {
     "expense-types": ("bronze.expense_types",),
     "managers": (MANAGERS, CLASSIFICATIONS),
@@ -188,31 +192,22 @@ LANDING_TABLES: Dict[str, Tuple[str, ...]] = {
     "orders": ("bronze.orders", "bronze.order_products", "bronze.expenses"),
     "buyers": ("bronze.buyers", "bronze.buyer_contacts"),
 }
-# A live batch the worker refused for one of these reasons was Python's to
-# write when it should have been the worker's: named. The others — the switch
-# set back, a landing not written live yet — are the protocol working. A
-# revision deployed ahead of the worker is no refusal since step 5a: the
-# worker claims nothing while it lasts, and Python takes each batch of a
-# landing it still takes back after its wait, which `taken_back` counts.
-# Since step 5b a refusal of any other landing is written by nobody: it is
-# `LIVE_REFUSED`, not a fallback.
-LIVE_REFUSALS_NAMED = ("write", "owner", "payloads")
-
 # The conditions this files, WARN on its own layer.
 DIFFERS = "rust_k2_differs"
 MOVEMENTS_DIFFER = "rust_k2_movements_differ"
 LOST = "rust_k2_journal_lost"
 UNWATCHED = "rust_k2_unwatched"
 REFUSED = "rust_k2_refused"
-LIVE_FALLBACK = "rust_k2_live_fallback"
+# Step 4 had one more, `rust_k2_live_fallback`: a batch Python wrote in the
+# worker's place. Nothing does since step 5c; the name is not reused.
 # Step 5b's two (`core.k2_executor`): a live batch the worker has not
 # answered for `k2_executor.WAITS_ALERT_S`, and one it refused that nobody
 # writes. The executor raises each through the alert gate as it meets it;
 # the night names them in the digest.
 LIVE_WAITS = k2_executor.WAITS_CONDITION
 LIVE_REFUSED = k2_executor.REFUSED_CONDITION
-CONDITIONS = (DIFFERS, MOVEMENTS_DIFFER, LOST, UNWATCHED, REFUSED, LIVE_FALLBACK,
-              LIVE_WAITS, LIVE_REFUSED)
+CONDITIONS = (DIFFERS, MOVEMENTS_DIFFER, LOST, UNWATCHED, REFUSED, LIVE_WAITS,
+              LIVE_REFUSED)
 
 CLEARS: Dict[str, str] = {
     DIFFERS: "a night's comparison finds every К2 shadow equal to its live table",
@@ -220,7 +215,6 @@ CLEARS: Dict[str, str] = {
     LOST: "a new seed, after which every batch is journalled",
     UNWATCHED: "a night compares every К2 shadow",
     REFUSED: "a night with no batch the worker refused",
-    LIVE_FALLBACK: "a night in which the worker wrote every batch handed to it",
     LIVE_WAITS: "the worker answers every live batch inside ten minutes",
     LIVE_REFUSED: "a night in which the worker refused no live batch",
 }
@@ -231,7 +225,6 @@ HUMAN_NAMES: Dict[str, str] = {
     LOST: "batches never reached the К2 journal",
     UNWATCHED: "the К2 shadow not compared tonight",
     REFUSED: "the Rust worker refused К2 batches",
-    LIVE_FALLBACK: "Python wrote К2 batches switched to the Rust worker",
     LIVE_WAITS: "К2 batches waited over ten minutes for the Rust worker",
     LIVE_REFUSED: "the Rust worker refused К2 batches nobody wrote",
 }
@@ -392,19 +385,6 @@ def findings(night: Night) -> List[Any]:
             "shows as a difference beside this"),
             samples=[i for i, _, _ in night.refused], severity=Severity.INFO))
     live = night.live or {}
-    fell_back = (int(live.get("taken_back") or 0) + int(live.get("refused") or 0)
-                 + int(live.get("fallbacks_since_ok") or 0))
-    if fell_back:
-        issues.append(_issue(LIVE_FALLBACK, k2_journal.JOURNAL, fell_back, (
-            f"since the last judged night the worker wrote {live.get('written') or 0} "
-            f"switched batches; Python took back {live.get('taken_back') or 0} it did not "
-            f"answer in time, wrote {live.get('refused') or 0} it refused "
-            f"({', '.join(LIVE_REFUSALS_NAMED)}; first #{live.get('first')}), and "
-            f"{live.get('fallbacks_since_ok') or 0} without asking since the worker's last "
-            f"write (last: {live.get('last_error') or '-'}). Every one was written by "
-            "Python: of a landing it still takes back "
-            f"({', '.join(k2_executor.TAKES_BACK) or 'none'}), or of a chain whose owner "
-            "rows did not stand")))
     unwritten = int(live.get("refused_unwritten") or 0)
     if unwritten:
         issues.append(_issue(LIVE_REFUSED, k2_journal.JOURNAL, unwritten, (
@@ -516,28 +496,14 @@ async def _switched(conn) -> List[str]:
 
 async def _live_since(conn, since: Optional[datetime]) -> Dict[str, Any]:
     """What became of the batches handed to the worker since the last judged
-    night, and the ones Python wrote without asking while it took the worker
-    for down (`core.k2_executor.STATE`)."""
-    # A refusal Python wrote: of a landing it takes back, or one Python
-    # writes on every landing (`k2_executor.PYTHON_WRITES`). Named, it is a
-    # fallback; otherwise the protocol working. Any other is nobody's write.
-    pythons = ("(landing = ANY($3) OR COALESCE(answer->>'reason', '') = ANY($4))")
-    named = "COALESCE(answer->>'reason', '') = ANY($2)"
+    night: written, or refused and so nobody's write; and those that wait."""
     row = await conn.fetchrow(
-        f"SELECT count(*) FILTER (WHERE replayed_at IS NOT NULL AND NOT answer ? 'refused' "
-        "AND NOT answer ? 'fallback') AS written, "
-        "count(*) FILTER (WHERE answer ? 'fallback') AS taken_back, "
-        f"count(*) FILTER (WHERE answer ? 'refused' AND {pythons} AND {named}) AS refused, "
-        f"count(*) FILTER (WHERE answer ? 'refused' AND {pythons} AND NOT {named}) "
-        "AS stood_aside, "
-        f"min(id) FILTER (WHERE answer ? 'fallback' OR (answer ? 'refused' AND {pythons} "
-        f"AND {named})) AS first, "
-        f"count(*) FILTER (WHERE answer ? 'refused' AND NOT {pythons}) AS refused_unwritten, "
-        f"min(id) FILTER (WHERE answer ? 'refused' AND NOT {pythons}) AS first_unwritten "
+        "SELECT count(*) FILTER (WHERE replayed_at IS NOT NULL AND NOT answer ? 'refused') "
+        "AS written, "
+        "count(*) FILTER (WHERE answer ? 'refused') AS refused_unwritten, "
+        "min(id) FILTER (WHERE answer ? 'refused') AS first_unwritten "
         f"FROM {k2_journal.JOURNAL} WHERE live "
-        "AND ($1::timestamptz IS NULL OR journalled_at > $1)",
-        since, list(LIVE_REFUSALS_NAMED), list(k2_executor.TAKES_BACK),
-        list(k2_executor.PYTHON_WRITES))
+        "AND ($1::timestamptz IS NULL OR journalled_at > $1)", since)
     # Whatever its age: a batch left with the worker waits until it answers.
     waiting = await conn.fetchrow(
         "SELECT count(*) AS waiting, min(id) AS oldest_waiting, "
@@ -546,14 +512,8 @@ async def _live_since(conn, since: Optional[datetime]) -> Dict[str, Any]:
         f"AND answer ? '{k2_executor.WAITS}' "
         "AND journalled_at < now() - make_interval(secs => $1)",
         k2_executor.WAITS_ALERT_S)
-    state = await conn.fetchrow(
-        "SELECT failures_since_ok, last_error FROM meta.mirror_state WHERE table_name = $1",
-        k2_executor.STATE)
-    live = {k: (int(v) if v is not None else None)
+    return {k: (int(v) if v is not None else None)
             for k, v in (*dict(row).items(), *dict(waiting).items())}
-    live["fallbacks_since_ok"] = int(state["failures_since_ok"] or 0) if state else 0
-    live["last_error"] = state["last_error"] if state else None
-    return live
 
 
 async def _refused_since(conn, since: Optional[datetime]) -> List[Tuple[int, str, str]]:

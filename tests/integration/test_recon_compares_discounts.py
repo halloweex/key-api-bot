@@ -26,7 +26,8 @@ import pytest_asyncio
 from core import pg_orders_write as chain
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 BASE = 991_300
 (MOVED, LINES_LOST, HEADER_LOST, ROUNDED, NO_KEY, BROKEN_IDENTITY, REFUSED,

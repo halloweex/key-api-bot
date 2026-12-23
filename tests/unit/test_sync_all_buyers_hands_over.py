@@ -66,14 +66,12 @@ class _Run:
 
     def __init__(self, monkeypatch, *, pages=LISTING, answers=None, waiting=None,
                  portion: int = 2):
-        from core import k2_journal, pg_buyer_sync_read, scheduler
+        from core import pg_buyer_sync_read, scheduler
         from core.store import AnalyticsStore
 
         self.lock = asyncio.Lock()
         self.worker = _Worker(self.lock, answers or {})
         self.requests = keycrm_serving_buyers(monkeypatch, pages)
-        self.by_python: List[List[Any]] = []
-        self.journalled: List[Any] = []
         self.store = AnalyticsStore()
         self.store.BUYER_WRITE_PORTION = portion
 
@@ -84,21 +82,12 @@ class _Run:
             assert landing == "buyers"
             return waiting
 
-        async def record(landing, payloads, **_flags):
-            self.journalled.append((landing, list(payloads)))
-
-        async def upsert(buyers, *, skipped_out=None):
-            self.by_python.append([b.id for b in buyers])
-            return len(buyers)
-
         async def count():
             return 10 + sum(len(batch) for batch in self.worker.batches)
 
         monkeypatch.setattr(scheduler, "get_scheduler", lambda: _Scheduler())
         monkeypatch.setattr(k2_executor, "hand_over", self.worker.hand_over)
         monkeypatch.setattr(k2_executor, "waiting", held)
-        monkeypatch.setattr(k2_journal, "record", record)
-        monkeypatch.setattr(self.store, "upsert_buyers", upsert, raising=False)
         monkeypatch.setattr(pg_buyer_sync_read, "count_buyers", count)
 
     def __call__(self) -> Any:
@@ -111,17 +100,15 @@ class _Run:
 
 
 def test_every_portion_goes_to_the_worker_as_keycrm_served_it(monkeypatch):
-    """Kills: a portion written by Python past the worker; the worker handed
-    the step's reading in place of KeyCRM's payloads, which would lose the
-    city and region this path is run for; a payload repeated or lost at a
-    portion's edge; a portion handed over without the lock."""
+    """Kills: the worker handed a reading in place of KeyCRM's payloads, which
+    would lose the city and region this path is run for; a payload repeated
+    or lost at a portion's edge; a portion handed over without the lock."""
     run = _Run(monkeypatch)
     assert run() == {"status": "done", "buyers_fetched": 5, "buyers_written": 5,
                      "before_count": 10, "after_count": 15, "new_buyers": 5}
     first, second = LISTING
     assert run.worker.batches == [first[:2], [first[2], second[0]], [second[1]]]
     assert run.worker.locked == [True, True, True]
-    assert run.by_python == [] and run.journalled == []
 
 
 def test_the_written_count_is_the_workers_and_the_skipped_are_named(monkeypatch, caplog):
@@ -144,8 +131,7 @@ def test_a_payload_that_is_no_buyer_moves_no_other(monkeypatch):
 
 
 def test_a_portion_the_worker_does_not_answer_is_left_with_it_and_stops_the_run(monkeypatch):
-    """What the step does with it: nothing is written beside the batch, and
-    nothing handed over behind it. Kills: Python writing the portion itself,
+    """What the step does with it: nothing is handed over behind it. Kills:
     the run going on to the next one (which would only meet the same batch, a
     portion after another), or the run failing as if the write had."""
     left = k2_executor.BatchWaits("buyers", 77, journalled=True, waited_s=31.0)
@@ -156,7 +142,7 @@ def test_a_portion_the_worker_does_not_answer_is_left_with_it_and_stops_the_run(
     assert outcome["reason"] == ("this portion is left with the Rust worker, which has not "
                                  "answered batch 77 and writes it when it is back")
     assert set(outcome) == {"status", "reason", "buyers_fetched", "buyers_written"}
-    assert len(run.worker.batches) == 2 and run.by_python == []
+    assert len(run.worker.batches) == 2
 
 
 def test_a_batch_already_left_with_the_worker_stops_the_run_before_keycrm_is_asked(
@@ -181,17 +167,17 @@ def test_a_batch_found_waiting_at_the_hand_over_stops_the_run_too(monkeypatch):
     outcome = run()
     assert outcome["status"] == "stopped" and outcome["buyers_written"] == 0
     assert outcome["reason"].startswith("an earlier batch of buyers")
-    assert len(run.worker.batches) == 1 and run.by_python == []
+    assert len(run.worker.batches) == 1
 
 
 def test_a_portion_the_worker_refuses_is_nobodys_write_and_fails_the_run(monkeypatch):
-    """Kills: a refusal swallowed into a run that reads as done, written by
-    Python in the worker's place, or followed by the portions after it."""
+    """Kills: a refusal swallowed into a run that reads as done, or followed
+    by the portions after it."""
     refused = k2_executor.BatchRefused("buyers", 78, "the write failed")
     run = _Run(monkeypatch, answers={2: refused})
     with pytest.raises(k2_executor.BatchRefused):
         run()
-    assert len(run.worker.batches) == 2 and run.by_python == []
+    assert len(run.worker.batches) == 2
 
 
 def test_a_busy_lock_still_stops_the_run(monkeypatch):
@@ -208,15 +194,6 @@ def test_a_busy_lock_still_stops_the_run(monkeypatch):
         "status": "stopped", "reason": "the heavy-job lock stayed busy",
         "buyers_fetched": 5, "buyers_written": 0}
     assert run.worker.batches == []
-
-
-def test_with_the_switch_at_python_the_same_call_writes_and_journals(monkeypatch):
-    """The way back is the step's too: `land_buyers` answers it. Kills: a run
-    that hands over and never writes once the switch is set back."""
-    run = _Run(monkeypatch, answers={1: None, 2: None, 3: None})
-    assert run()["buyers_written"] == 5
-    assert run.by_python == [[1, 2], [3, 4], [5]]
-    assert run.journalled == [("buyers", batch) for batch in run.worker.batches]
 
 
 # ─── The route: one run at a time, and how a run that fails is said ─────────
@@ -319,5 +296,4 @@ def test_buyers_are_written_by_one_call_with_two_callers():
     """Kills: a third path into the buyers' tables, past the worker."""
     assert _calls("land_buyers") == ["core/sync_service.py:sync_missing_buyers",
                                      "web/routes/api/admin.py:_sync_all_buyers"]
-    assert _calls("upsert_buyers") == ["core/store.py:upsert_buyers",
-                                       "core/sync_service.py:land_buyers"]
+    assert _calls("upsert_buyers") == []

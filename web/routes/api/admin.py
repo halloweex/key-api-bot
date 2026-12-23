@@ -298,8 +298,7 @@ async def _sync_all_buyers(store) -> dict:
 
     A portion is written by the call that writes the buyers step's batch,
     `core.sync_service.land_buyers`, and by no other: KeyCRM's payloads go to
-    the Rust worker, and the portion waits for its answer under the lock. (Until
-    К2 step 5c the portions went past the worker, into Python's writer.) What
+    the Rust worker, and the portion waits for its answer under the lock. What
     stops the step stops the run:
 
     - a batch of buyers the worker has not answered — this run's portion, or
@@ -347,9 +346,8 @@ async def _sync_all_buyers(store) -> dict:
             if not held:
                 return stopped("the heavy-job lock stayed busy")
             try:
-                written += await land_buyers(
-                    store, payloads[start:start + portion], buyers[start:start + portion],
-                    skipped_out=skipped)
+                written += await land_buyers(payloads[start:start + portion],
+                                             skipped_out=skipped)
             except k2_executor.BatchWaits as batch:
                 return held_by(batch)
 
