@@ -174,13 +174,16 @@ async def _job_lease_or_409(scheduler, job_id: str):
     """The job's switch and lease for a lever that runs its body itself
     (`core/job_lease.py`), as a scheduled run takes them: a 409 when the job
     is Rust's or another process is running it, rather than a second run
-    beside that one. Release the lease after the body."""
-    from core import job_lease
+    beside that one. A derivation the worker runs is forced there, and the
+    answer says how. Release the lease after the body."""
+    from core import job_lease, rust_derive_live
 
     try:
         return await scheduler.claim_job_run(job_id)
     except job_lease.RunsElsewhere as e:
-        raise HTTPException(status_code=409, detail=str(e)) from None
+        lever = (rust_derive_live.forced_here(e.decision)
+                 if job_id == rust_derive_live.JOB else "")
+        raise HTTPException(status_code=409, detail=f"{e}{lever}") from None
 
 
 async def _derive_postgres_now(trigger: str) -> dict:

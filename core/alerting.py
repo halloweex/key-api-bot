@@ -210,6 +210,9 @@ REGISTRY: Dict[str, ConditionSpec] = {
     # Five ticks in a row that could not read meta.derivation_signal — before
     # DN-05a nothing but the derived tables' 90-minute age said so.
     "warehouse_pg:signal_unreadable": _c("the derivation reads its signal again"),
+    # The Rust worker has the job and does not run it (core/rust_derive_live.py):
+    # Python's own job had no such state, being late in the process that pages.
+    "warehouse_pg:worker_silent": _c("a Postgres derivation completes"),
     # `warehouse:backup_preflight` and `warehouse:backup_failed`, the nightly
     # DuckDB backup's two events (a refused attempt, a failed copy), went with
     # the backup in step 14's S14-18. It had not run since the week of
@@ -549,9 +552,10 @@ from core import k2_watch as _k2_watch  # noqa: E402
 for _key in _k2_watch.CONDITIONS:
     REGISTRY[_key] = _c(_k2_watch.CLEARS[_key])
 
-# К3's shadow judged at night (core/rust_k3_shadow.py): three conditions on
-# its own layer, WARN, a line in the 09:00 digest and never a page. Read off
-# the module that files them.
+# К3's shadow judged at night, and the worker's own verdicts once it runs the
+# job (core/rust_k3_shadow.py): four conditions on their own layer, WARN, a
+# line in the 09:00 digest and never a page. Read off the module that files
+# them.
 from core import rust_k3_shadow as _k3_shadow  # noqa: E402
 
 for _key in _k3_shadow.CONDITIONS:

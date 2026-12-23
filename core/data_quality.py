@@ -1357,6 +1357,10 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("rust_k3_failing",
      "meta.derivation_runs_rust's error and meta.mirror_state's rust_shadow.* rows say "
      "why; docker logs ks-rust-worker"),
+    # The worker's own verdicts, once it runs the job (К3 step 4).
+    ("rust_k3_live_differs",
+     "job_executor.py set pg_warehouse_derive python, then POST /api/traffic/reclassify "
+     "decides them again; port the difference to ks_worker::utm"),
     # The analysts' captures (revision 0036, `core/analytics_captures.py`):
     # WARN in the digest, never a page (D8 (b)). A capture failing never
     # touched its writer's write; what is missing is a stretch of a history.

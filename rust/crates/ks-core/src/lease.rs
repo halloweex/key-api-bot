@@ -23,6 +23,10 @@
 //! - **The holder names itself**: the lease session's `application_name` is
 //!   `ks-rust-worker`, so Python's skip record (`lease_held`, with the holder's
 //!   pid and application) says who has it.
+//! - **A second key on the same session** ([`Lease::try_also`]): what the run
+//!   must also exclude, tried and never waited for. The derivation takes web's
+//!   heavy-job lock this way (`core/heavy_lock.py`): the run's own session
+//!   carries both, so a run costs the login one connection, not two.
 //!
 //! A lease is the cross-process answer to what `PG_LAYER_LOCK`, an asyncio
 //! lock, answers inside the Python process: two writers of one staging table
@@ -178,6 +182,7 @@ impl JobLease for PgAdvisoryLease {
                 conn,
                 name: name.to_owned(),
                 key,
+                also: Vec::new(),
                 timeout: self.timeout,
             }))
         } else {
@@ -194,6 +199,8 @@ pub struct Lease {
     conn: PgConnection,
     name: String,
     key: i64,
+    /// The keys [`Lease::try_also`] was granted, in order.
+    also: Vec<i64>,
     timeout: Duration,
 }
 
@@ -216,17 +223,38 @@ impl Lease {
             .is_ok()
     }
 
-    /// Unlock, then close the connection.
-    pub async fn release(mut self) -> Result<(), LeaseError> {
-        let unlocked = within(
+    /// Another advisory lock on the lease's session, tried and never waited
+    /// for: false when another session holds it, and then nothing more is
+    /// held than before. Released with the lease, before it.
+    pub async fn try_also(&mut self, key: i64) -> Result<bool, LeaseError> {
+        let granted: bool = within(
             self.timeout,
-            sqlx::query_scalar::<_, bool>(UNLOCK_SQL)
-                .bind(self.key)
+            sqlx::query_scalar(TRY_LOCK_SQL)
+                .bind(key)
                 .fetch_one(&mut self.conn),
         )
-        .await;
+        .await?;
+        if granted {
+            self.also.push(key);
+        }
+        Ok(granted)
+    }
+
+    /// Unlock, the lease last, then close the connection.
+    pub async fn release(mut self) -> Result<(), LeaseError> {
+        let mut unlocked = Ok(());
+        for key in self.also.iter().rev().chain([&self.key]) {
+            let done = within(
+                self.timeout,
+                sqlx::query_scalar::<_, bool>(UNLOCK_SQL)
+                    .bind(*key)
+                    .fetch_one(&mut self.conn),
+            )
+            .await;
+            unlocked = unlocked.and(done.map(|_| ()));
+        }
         let _ = self.conn.close().await;
-        unlocked.map(|_| ()).map_err(LeaseError::from)
+        unlocked.map_err(LeaseError::from)
     }
 }
 

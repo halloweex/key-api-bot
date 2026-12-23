@@ -36,7 +36,12 @@
 --   writes is the code's — `rust_shadow.*` for the shadow, the live
 --   `clickhouse.*` only once the switch names Rust — and the nightly judge
 --   (core/ch_rust_shadow.py) reads them.
--- * The lease is `pg_try_advisory_lock`, which needs no grant.
+-- * The lease is `pg_try_advisory_lock`, which needs no grant, and so is the
+--   heavy-job lock of web's the live derivation holds on the same session.
+-- * What the live derivation writes (К3 step 4: Silver, Gold, the UTM verdicts,
+--   their log and the journal) is not granted here nor by any revision: the
+--   command that switches the job to the worker grants it
+--   (scripts/job_executor.py, core/rust_derive_live.py).
 -- * Limits on every session of the role, whatever the client sets: a
 --   statement past a minute is stopped (the archive's first inheritance reads
 --   ~50 000 versions in one statement, which takes about a second), a lock

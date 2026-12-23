@@ -436,38 +436,48 @@ class TestTheLeaseAlone:
 
 class TestTheClickHouseComparison:
     """The daily comparison ships Silver and derives Gold into `ch_sync`'s
-    tables, so it holds `ch_sync`'s lease: the real job, its checks stubbed
-    (`tests/helpers/mirror_landing.py`), its leases real."""
+    tables, so it holds `ch_sync`'s lease, and it reads Postgres' Silver and
+    then its Gold, so it holds the derivation's (К3 step 4): the real job, its
+    checks stubbed (`tests/helpers/mirror_landing.py`), its leases real."""
 
+    @pytest.mark.parametrize("job", ["ch_sync", "pg_warehouse_derive"])
     @pytest.mark.asyncio
-    async def test_while_another_process_runs_ch_sync_nothing_is_shipped(
-            self, monkeypatch):
+    async def test_while_another_process_runs_either_job_nothing_is_shipped(
+            self, monkeypatch, job):
         from core import scheduler as scheduler_module
         from tests.helpers.mirror_landing import _run
 
         monkeypatch.setattr(scheduler_module, "CH_SYNC_LEASE_RETRY_S", 0)
         mocks: dict = {}
-        async with _session("ks-rust-worker") as holder, _leases() as leases:
-            assert await _try_lock(holder, "ch_sync")
+        async with _session("ks-rust-worker") as holder, _leases() as leases, \
+                _session() as after:
+            assert await _try_lock(holder, job)
             monkeypatch.setattr(scheduler_module.BackgroundScheduler, "_leases", leases)
             persisted, _, _ = await _run({}, mocks=mocks)
+            [other] = {"ch_sync", "pg_warehouse_derive"} - {job}
+            assert await _try_lock(after, other), "the lease it had was kept"
         assert mocks["reconcile_clickhouse"].await_count == 0
         [unwatched] = [i for i in persisted["issues"]
                        if i.check_name == "gold_values_unwatched"]
+        assert f"{job} held its lease" in unwatched.description
         assert "ks-rust-worker" in unwatched.description
         assert persisted["error_message"] is None   # a verdict, not a raise
 
     @pytest.mark.asyncio
-    async def test_otherwise_it_ships_holding_the_lease_and_gives_it_back(
+    async def test_otherwise_it_ships_holding_both_leases_and_gives_them_back(
             self, monkeypatch):
+        """Kills: a derivation committing, in the worker, between the Silver
+        the comparison ships and the Gold it compares it with."""
         from core import scheduler as scheduler_module
         from tests.helpers.mirror_landing import _run
 
+        jobs = ("ch_sync", "pg_warehouse_derive")
         taken_by_another_meanwhile = []
 
         async def ship_and_compare():
             async with _session() as other:
-                taken_by_another_meanwhile.append(await _try_lock(other, "ch_sync"))
+                taken_by_another_meanwhile.extend(
+                    [await _try_lock(other, job) for job in jobs])
             return []
 
         mocks: dict = {}
@@ -478,9 +488,10 @@ class TestTheClickHouseComparison:
         async with _leases() as leases, _session() as after:
             monkeypatch.setattr(scheduler_module.BackgroundScheduler, "_leases", leases)
             await _run({}, mocks=mocks, hook=look_from_another_process)
-            assert taken_by_another_meanwhile == [False]
-            assert await _try_lock(after, "ch_sync") is True
-            assert await after.fetchval(job_lease.UNLOCK_SQL, job_lease.lease_key("ch_sync"))
+            assert taken_by_another_meanwhile == [False, False]
+            for job in jobs:
+                assert await _try_lock(after, job) is True
+                assert await after.fetchval(job_lease.UNLOCK_SQL, job_lease.lease_key(job))
 
 
 # ─── The admin levers that run a job's body themselves ────────────────────────
@@ -522,6 +533,9 @@ class TestTheLevers:
             asyncio.run(_clear_switch(job_id))
         assert (r.status_code, ran) == (409, [])
         assert job_lease.switch_key(job_id) in r.json()["detail"]
+        # The derivation's own lever is in the worker; no other job has one.
+        from core import rust_derive_live
+        assert (rust_derive_live.FORCE in r.json()["detail"]) is (job_id == rust_derive_live.JOB)
 
     @pytest.mark.parametrize("path, job_id, body_name", LEVERS)
     def test_a_job_another_process_is_running_is_not_run_beside_it(self, monkeypatch, path,

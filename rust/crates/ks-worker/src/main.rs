@@ -8,20 +8,29 @@
 //! ks-worker gender-check
 //! ks-worker catalogue-versions --accept-mass-retirement
 //! ks-worker utm --comments FILE
-//! ks-worker derive --target shadow [--force] [--seed]
+//! ks-worker derive --target shadow|live [--force] [--seed]
 //! ks-worker run
 //! ```
 //!
-//! `derive` is one run of the `pg_warehouse_derive` job into the shadow
-//! (`ks_worker::derive`, К3), under the lease `derive:shadow`: the decision
-//! against the live signal and the shadow's own journal (`--force` derives
-//! regardless), Silver and Gold rebuilt into their `_rust` tables,
-//! validated, journalled, then the UTM parse of what changed and the
-//! verdict log's capture. A shadow never seeded copies the live UTM table
-//! and verdict log first; `--seed` copies them again. Its answer on stdout
-//! in Python's keys: a skip record, exit 0, or the run's result, exit 1 when
-//! the derivation, the seed, the parse or the capture failed. `run` runs it
-//! every minute while `KS_WORKER_SHADOW` lists `derive`.
+//! `derive` is one run of the `pg_warehouse_derive` job (`ks_worker::derive`,
+//! К3), on one pooled connection and its lease's. Its answer on stdout in
+//! Python's keys: a skip record, exit 0, or the run's result, exit 1 when the
+//! derivation, the seed, the parse or the capture failed. `--force` derives
+//! whatever is owed, past the floor.
+//!
+//! - `--target shadow`, under the lease `derive:shadow`: the decision against
+//!   the live signal and the shadow's own journal, Silver and Gold rebuilt
+//!   into their `_rust` tables, validated, journalled, then the UTM parse of
+//!   what changed and the verdict log's capture. A shadow never seeded copies
+//!   the live UTM table and verdict log first; `--seed` copies them again.
+//!   `run` runs it every minute while `KS_WORKER_SHADOW` lists `derive`.
+//! - `--target live`, the job itself: only when К0's switch says so,
+//!   `meta.chain_watermarks['executor:pg_warehouse_derive']` exactly `rust`,
+//!   anything else `executed_by_python`; then under the job's lease and web's
+//!   heavy-job lock, `heavy_lock_held` when web has it. `run` asks every
+//!   minute whatever `KS_WORKER_SHADOW` says. `--force` is the forced refresh:
+//!   web's `POST /api/warehouse/refresh` answers 409 while the job is the
+//!   worker's.
 //!
 //! `utm` parses the order comments in FILE, a JSON list of texts and nulls,
 //! as `core.utm_classify` does (`ks_worker::utm`, К3), and prints a list of
@@ -66,8 +75,9 @@
 //! fires — the first an hour after the start — each tick asking the switch
 //! afresh, and running the shadow too when `KS_WORKER_SHADOW` lists
 //! `ch_sync`; when it lists `derive`, the derivation's shadow asked every
-//! minute, as `pg_warehouse_derive` is; and beside them, whatever it lists,
-//! the К2 batches Python hands over written as they come
+//! minute, as `pg_warehouse_derive` is; the live derivation asked every
+//! minute too, its switch first; and beside them, whatever it lists, the К2
+//! batches Python hands over written as they come
 //! (`ks_worker::k2_live`). `k2-live` is that last part alone, until a signal.
 
 use std::path::PathBuf;
@@ -79,7 +89,7 @@ use std::time::Duration;
 use ks_core::alert::{AlertSink, LogSink, MemorySink, Severity};
 use ks_core::ch::{ClickHouse, Recorder};
 use ks_core::lease::{
-    ChainSwitch, Executor, ExecutorSwitch, JobLease, PgAdvisoryLease, lease_key, lease_name,
+    ChainSwitch, Executor, ExecutorSwitch, JobLease, Lease, PgAdvisoryLease, lease_key, lease_name,
 };
 use ks_core::pg::PgSettings;
 use ks_core::{ch, config};
@@ -98,7 +108,7 @@ const USAGE: &str = "usage:
   ks-worker gender-check
   ks-worker catalogue-versions --accept-mass-retirement
   ks-worker utm --comments FILE
-  ks-worker derive --target shadow [--force] [--seed]
+  ks-worker derive --target shadow|live [--force] [--seed]
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -168,6 +178,28 @@ fn has_error(result: &Value) -> bool {
     result.get("error").is_some() || result["history"].get("error").is_some()
 }
 
+/// К0's switch, asked before every live run: Ok when it gives `job_id` to
+/// this worker, else the skip record of a run that is not its to make.
+async fn switched(settings: &PgSettings, pool: &PgPool, job_id: &str) -> Result<(), Value> {
+    match ChainSwitch::new(pool.clone(), settings.timeout)
+        .executor(job_id)
+        .await
+    {
+        Ok(Executor::Rust) => Ok(()),
+        Ok(Executor::Python) => {
+            Err(json!({ "skipped": true, "reason": "executed_by_python", "executor": "python" }))
+        }
+        Err(error) => {
+            tracing::warn!(
+                "{job_id}: the switch could not be read, so the run is not Rust's: {error}"
+            );
+            Err(
+                json!({ "skipped": true, "reason": "switch_unreadable", "detail": error.to_string() }),
+            )
+        }
+    }
+}
+
 /// The job once, if it is this process's to run: the switch for the live
 /// tables, then the target's lease.
 async fn run_once(
@@ -178,22 +210,10 @@ async fn run_once(
     chunk: usize,
     alerts: &dyn AlertSink,
 ) -> Value {
-    if target == Target::Live {
-        match ChainSwitch::new(pool.clone(), settings.timeout)
-            .executor(JOB_ID)
-            .await
-        {
-            Ok(Executor::Rust) => {}
-            Ok(Executor::Python) => {
-                return json!({ "skipped": true, "reason": "executed_by_python", "executor": "python" });
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "{JOB_ID}: the switch could not be read, so the run is not Rust's: {error}"
-                );
-                return json!({ "skipped": true, "reason": "switch_unreadable", "detail": error.to_string() });
-            }
-        }
+    if target == Target::Live
+        && let Err(skip) = switched(settings, pool, JOB_ID).await
+    {
+        return skip;
     }
     let name = lease_name(JOB_ID, target == Target::Shadow);
     let lease = match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
@@ -227,9 +247,28 @@ async fn run_once(
     result
 }
 
+/// A derivation's lease (К0), or the record a run that did not get it
+/// answers: held elsewhere, a skip; not to be had, the run's error.
+async fn leased(settings: &PgSettings, name: &str) -> Result<Lease, Value> {
+    match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
+        .try_acquire(name)
+        .await
+    {
+        Ok(Some(lease)) => Ok(lease),
+        Ok(None) => Err(json!({
+            "skipped": true,
+            "reason": "lease_held",
+            "lease": name,
+            "lease_key": lease_key(name).to_string(),
+        })),
+        Err(error) => {
+            Err(json!({ "status": "error", "stage": "lease", "error": error.to_string() }))
+        }
+    }
+}
+
 /// One run of the derivation's shadow under its lease, `derive:shadow` (К0),
-/// so a run by hand and the loop's never overlap. A lease held elsewhere is
-/// К0's skip record.
+/// so a run by hand and the loop's never overlap.
 async fn derive_shadow(
     settings: &PgSettings,
     pool: &PgPool,
@@ -239,32 +278,98 @@ async fn derive_shadow(
     seed: bool,
 ) -> Value {
     let name = lease_name(derive::NAME, true);
-    let lease = match PgAdvisoryLease::new(settings.options.clone(), settings.timeout)
-        .try_acquire(&name)
-        .await
-    {
-        Ok(Some(lease)) => lease,
-        Ok(None) => {
-            return json!({
-                "skipped": true,
-                "reason": "lease_held",
-                "lease": name,
-                "lease_key": lease_key(&name).to_string(),
-            });
-        }
-        Err(error) => {
-            return json!({ "status": "error", "stage": "lease", "error": error.to_string() });
-        }
+    let lease = match leased(settings, &name).await {
+        Ok(lease) => lease,
+        Err(answer) => return answer,
     };
     let run = derive::Settings {
         timeout: settings.timeout,
         floor,
+        last_started: None,
     };
-    let answer = derive::run(pool, derive::Target::Shadow, &run, force, first_tick, seed).await;
+    let answer = derive::run_shadow(pool, &run, force, first_tick, seed).await;
     if let Err(error) = lease.release().await {
         tracing::warn!("{name}: {error}");
     }
     answer
+}
+
+/// What the live derivation remembers between ticks, as Python's scheduler
+/// does: whether this process has derived yet (`_pg_derive_ran`; only a run
+/// that started clears it), and when it last started (`_pg_derive_started`).
+struct LiveRuns {
+    first_tick: bool,
+    started: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The live derivation once, if it is this worker's to run: the switch, then
+/// the job's lease, held for the whole run as Python holds it.
+async fn derive_live(
+    settings: &PgSettings,
+    pool: &PgPool,
+    floor: Option<chrono::TimeDelta>,
+    force: bool,
+    runs: &mut LiveRuns,
+) -> Value {
+    if let Err(skip) = switched(settings, pool, derive::JOB_ID).await {
+        return skip;
+    }
+    let name = lease_name(derive::JOB_ID, false);
+    let mut lease = match leased(settings, &name).await {
+        Ok(lease) => lease,
+        Err(answer) => return answer,
+    };
+    let answer = derive_under(&mut lease, settings, pool, floor, force, runs).await;
+    if let Err(error) = lease.release().await {
+        tracing::error!(
+            "{name}: its lease was lost during the run, and web's heavy-job lock with it: \
+             another process could have run beside it: {error}"
+        );
+    }
+    answer
+}
+
+/// The decision and, once a run is due, web's heavy-job lock on the lease's
+/// own session: tried, never waited for (`ks_worker::derive`).
+async fn derive_under(
+    lease: &mut Lease,
+    settings: &PgSettings,
+    pool: &PgPool,
+    floor: Option<chrono::TimeDelta>,
+    force: bool,
+    runs: &mut LiveRuns,
+) -> Value {
+    let refused =
+        |stage: &str, error: String| json!({ "status": "error", "stage": stage, "error": error });
+    let Some(floor) = floor else {
+        return refused(
+            "floor",
+            format!(
+                "{} is not a whole number of seconds",
+                derive::CONTRACT.floor_env
+            ),
+        );
+    };
+    let run = derive::Settings {
+        timeout: settings.timeout,
+        floor,
+        last_started: runs.started,
+    };
+    let trigger =
+        match derive::decide(pool, derive::Target::Live, &run, force, runs.first_tick).await {
+            Ok(trigger) => trigger,
+            Err(skip) => return skip,
+        };
+    match lease.try_also(derive::CONTRACT.heavy_lock_key).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return json!({ "skipped": true, "reason": derive::HEAVY_LOCK_HELD, "trigger": trigger });
+        }
+        Err(error) => return refused("heavy_lock", error.to_string()),
+    }
+    runs.first_tick = false;
+    runs.started = Some(chrono::Utc::now());
+    derive::run_live(pool, &run, &trigger).await
 }
 
 /// Whether a run's answer says something failed: the derivation, the seed,
@@ -278,6 +383,18 @@ fn derive_failed(answer: &Value) -> bool {
     ]
     .iter()
     .any(|pointer| answer.pointer(pointer).and_then(Value::as_str) == Some("error"))
+}
+
+/// Whether a live derivation's answer is one of the everyday ones: a run, or
+/// a skip nobody need read. A signal it cannot read and a lease held
+/// elsewhere are not: web's page for a derivation that is due and does not
+/// run sends its reader to this process's log.
+fn routine(answer: &Value) -> bool {
+    match answer.get("reason").and_then(Value::as_str) {
+        None => true,
+        Some("executed_by_python" | "nothing owed" | "floor" | derive::HEAVY_LOCK_HELD) => true,
+        Some(_) => false,
+    }
 }
 
 async fn accept_mass_retirement(args: &[String]) -> ExitCode {
@@ -382,17 +499,32 @@ fn dump(dir: &std::path::Path, recorder: &Recorder, alerts: &MemorySink) -> std:
     std::fs::write(dir.join("findings.jsonl"), findings)
 }
 
-/// `derive --target shadow [--force]`: one run of the job into the shadow.
+/// `derive --target shadow|live [--force] [--seed]`: one run of the job, on
+/// one pooled connection and its lease's whatever `KS_PG_POOL_MAX` says. The
+/// login has four, and the running worker's pool holds two of them.
 async fn derive_once(args: &[String]) -> ExitCode {
-    let force = args.iter().any(|a| a == "--force");
-    let seed = args.iter().any(|a| a == "--seed");
-    let known = |a: &String| matches!(a.as_str(), "--target" | "shadow" | "--force" | "--seed");
-    if args.len() < 2 || args[0] != "--target" || args[1] != "shadow" || !args.iter().all(known) {
-        eprintln!("derive needs --target shadow\n{USAGE}");
+    let (live, flags) = match args {
+        [flag, target, flags @ ..] if flag == "--target" && target == "shadow" => (false, flags),
+        [flag, target, flags @ ..] if flag == "--target" && target == "live" => (true, flags),
+        _ => {
+            eprintln!("derive needs --target shadow or live\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let force = flags.iter().any(|a| a == "--force");
+    // The seed is the shadow's: the live tables have nothing to be copied from.
+    let seed = flags.iter().any(|a| a == "--seed");
+    let known = |a: &String| a == "--force" || (a == "--seed" && !live);
+    if !flags.iter().all(known) {
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     let settings = match PgSettings::from_env() {
-        Ok(settings) => settings,
+        Ok(settings) => PgSettings {
+            pool_min: 0,
+            pool_max: 1,
+            ..settings
+        },
         Err(error) => {
             println!(
                 "{}",
@@ -409,7 +541,15 @@ async fn derive_once(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let pool = settings.pool();
-    let result = derive_shadow(&settings, &pool, floor, force, false, seed).await;
+    let result = if live {
+        let mut runs = LiveRuns {
+            first_tick: false,
+            started: None,
+        };
+        derive_live(&settings, &pool, Some(floor), force, &mut runs).await
+    } else {
+        derive_shadow(&settings, &pool, floor, force, false, seed).await
+    };
     pool.close().await;
     println!("{result}");
     if derive_failed(&result) {
@@ -585,9 +725,9 @@ async fn run() -> ExitCode {
         }
     };
     let shadow = shadows(JOB_ID);
-    // The floor is read once, as the scheduler reads it at registration.
+    let live_floor = derive::floor_from_env();
     let derive_floor = if shadows(derive::NAME) {
-        let floor = derive::floor_from_env();
+        let floor = live_floor;
         if floor.is_none() {
             tracing::error!(
                 "{} is not a whole number of seconds: the derivation's shadow does not run",
@@ -608,6 +748,15 @@ async fn run() -> ExitCode {
     // Python's `_pg_derive_ran`: the first run that derives is the first
     // tick's, and only a run that derived clears it.
     let mut first_derive = true;
+    // К3 step 4: the live job, asked whatever the shadow does. Its switch is
+    // read on every tick, so handing it over and back needs no restart.
+    let mut live_derives =
+        tokio::time::interval_at(tokio::time::Instant::now() + derive::PERIOD, derive::PERIOD);
+    live_derives.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut live_runs = LiveRuns {
+        first_tick: true,
+        started: None,
+    };
     tracing::info!(shadow, "ks-worker: {JOB_ID} every {} s", PERIOD.as_secs());
     if k3 {
         tracing::info!(
@@ -651,6 +800,21 @@ async fn run() -> ExitCode {
                     tracing::info!("К3 derive (shadow): {answer}");
                 } else {
                     tracing::debug!("К3 derive (shadow): {answer}");
+                }
+                continue;
+            }
+            _ = live_derives.tick() => {
+                let answer =
+                    derive_live(&settings, &pool, live_floor, false, &mut live_runs).await;
+                if answer["reason"] == derive::HEAVY_LOCK_HELD {
+                    live_derives.reset_after(derive::RETRY_HELD);
+                }
+                if derive_failed(&answer) || !routine(&answer) {
+                    tracing::warn!("К3 derive (live): {answer}");
+                } else if answer.get("skipped").is_none() {
+                    tracing::info!("К3 derive (live): {answer}");
+                } else {
+                    tracing::debug!("К3 derive (live): {answer}");
                 }
                 continue;
             }

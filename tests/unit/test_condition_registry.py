@@ -121,6 +121,8 @@ def collect_literal_send_keys() -> set:
     """Every literal key=... passed to a send/throttle call, all emitters."""
     keys = set()
     for path in ("core/scheduler.py", "core/store.py", "bot/main.py",
+                 # The derivation's pages while the Rust worker runs it.
+                 "core/rust_derive_live.py",
                  "core/prediction_service.py", "web/routes/api/webhooks.py"):
         for node in ast.walk(_parse(path)):
             if isinstance(node, ast.Call):

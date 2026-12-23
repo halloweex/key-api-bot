@@ -22,10 +22,10 @@ Two locks, taken in this order and released in the reverse order:
    connection.
 
 Inside web nothing changes. The in-process lock admits one holder at a time,
-so the advisory lock is free whenever web asks for it, and no other process
-takes the key today. When another process does (the worker, once a job
-moves), that process waits for web's holder, and web's next holder waits
-for it.
+so the advisory lock is free whenever web asks for it, unless the Rust worker
+runs a job this lock covers: the derivation, once `executor:pg_warehouse_derive`
+says rust (К3 step 4). Web's next holder then waits for that run, a few
+seconds; the worker never waits for web's (the contract below says why).
 
 Closing the connection is what releases the advisory lock. That keeps
 `release()` synchronous, as `asyncio.Lock.release` is, so every
@@ -55,8 +55,12 @@ the job unguarded is the one thing this lock exists to prevent.
 
 THE CONTRACT FOR THE OTHER SIDE
 
-- Take `SELECT pg_advisory_lock(<HEAVY_LOCK_KEY>)`, the 64-bit integer of
-  the bytes `ks:heavy`, on a session of its own, in the database web uses.
+- Try `SELECT pg_try_advisory_lock(<HEAVY_LOCK_KEY>)`, the 64-bit integer of
+  the bytes `ks:heavy`, on a session of the run's own, never a pooled one, in
+  the database web uses. Not granted, the run stands aside and asks again
+  later. Never the form that waits: web holds the key while it waits for the
+  worker to write a К2 batch (`core/k2_executor.py`), so a worker that waited
+  for it would be waiting for itself.
 - Hold it for the whole of any job that web's `_heavy_job_lock` would cover,
   and release it (`pg_advisory_unlock`, or the end of the session) right
   after.
@@ -69,6 +73,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
@@ -140,6 +145,7 @@ class HeavyJobLock(asyncio.Lock):
     def __init__(self) -> None:
         super().__init__()
         self._session: Optional[Any] = None
+        self._since: Optional[float] = None
 
     async def acquire(self) -> Literal[True]:
         await super().acquire()
@@ -148,9 +154,11 @@ class HeavyJobLock(asyncio.Lock):
         except BaseException:
             super().release()
             raise
+        self._since = time.monotonic()
         return True
 
     def release(self) -> None:
+        self._since = None
         session, self._session = self._session, None
         if session is not None:
             # The session's end releases its advisory lock. `terminate`, not
@@ -161,3 +169,10 @@ class HeavyJobLock(asyncio.Lock):
     @property
     def held_in_postgres(self) -> bool:
         return self._session is not None
+
+    def held_for(self) -> float:
+        """Seconds since a job of this process has had the lock, both halves
+        of it: 0 while none has, and while one waits for another process to
+        let the key go. What tells a job that holds it for minutes from the
+        order sync, which holds it for seconds every minute."""
+        return 0.0 if self._since is None else time.monotonic() - self._since

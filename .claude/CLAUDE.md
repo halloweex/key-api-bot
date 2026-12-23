@@ -2678,6 +2678,7 @@ What each figure is, and why it is not the obvious one:
 | `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
 | `k2_journal_trim` | daily 04:10 | The bound of `meta.k2_journal`, through which every batch goes to the Rust worker: batches answered over a day ago go, and payloads no batch names; one the worker still owes, a late answer not yet collected and the newest 50 refusals of each landing stay (`core/k2_journal.py`). Two nights missed are a WARN, `k2_journal_untrimmed`, in the digest |
 | `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
+| `rust_k3_shadow_check` | 02:50–04:50 hourly | К3's derivation: the `*_rust` tables the Rust worker derives beside Silver, Gold, the UTM verdicts and the verdict log, against the live ones, tolerance zero, once both sides have derived from the rows as they stand; while `KS_WORKER_SHADOW` lists `derive`. While `executor:pg_warehouse_derive` says `rust` both sides are the worker's and that comparison stands down: Python's parser decides again every UTM verdict stored since the switch, and the log's labels are held to this code's rules (`rust_k3_live_differs`). Layer `rust_k3_shadow`, WARN only, read in the 09:00 digest (`core/rust_k3_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
 | `promo_weekly_ask` | daily 10:05 | ask the admins and `KS_PROMO_ASK_RECIPIENTS` which promotions the two weeks from this ISO week's Monday hold, once a week (`app.promotion_asks`, revision 0039); a run that reached nobody records nothing and the next day asks again; stands down without `KS_PG_DSN` |
@@ -2724,7 +2725,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
   job. `dq_mirror_landing`'s ClickHouse comparison, which ships Silver and
   derives Gold into `ch_sync`'s tables, holds `ch_sync`'s lease for the
   ship and the comparison whoever the switch names (`claim_job_lease`, the
-  lease alone; five tries 30 s apart, never a wait), and a lease still held
+  lease alone; five tries 30 s apart, never a wait), and the derivation's
+  beside it, because it reads Postgres' Gold after it has shipped Postgres'
+  Silver and a derivation in between, in another process, would page two
+  engines that agree. A lease still held
   ships nothing and files `gold_values_unwatched` naming the holder. Not
   fenced, and K2's to fence with the order tables: the sync doors that run
   the same work through `sync_service` (`/api/sync/resync`,
@@ -2740,6 +2744,42 @@ to a Rust worker on its own, and no job runs in two processes at once.
   off — no switch read, no lease — and must never be used while a job is
   switched to Rust. So must a rollback of web to an image from before K0:
   switch every job back to `python` first.
+- **`pg_warehouse_derive` can be the Rust worker's** (К3 step 4;
+  `core/rust_derive_live.py`, `ks_worker::derive`'s live target). Python runs
+  it until a person says otherwise:
+  `docker exec keycrm-web python /app/scripts/job_executor.py set
+  pg_warehouse_derive rust`, and back with `… python`. Both write the same
+  tables, signal, journal and state rows, by the same statements
+  (`rust/contract/derive.json`), so there is nothing to move either way.
+  - The command also grants the worker's login its writes on those tables, in
+    the switch's transaction: no revision, no step on the host, and until then
+    the worker may not write one. It refuses while `KS_JOB_LEASES` or
+    `KS_HEAVY_LOCK_IN_POSTGRES` is off.
+  - The worker asks every minute, under the job's lease. Once a run is due it
+    takes web's heavy-job lock (`core/heavy_lock.py`) on the lease's session,
+    **tried and never waited for**: web holds it while it waits for this same
+    worker to write a К2 batch. Refused, it asks again in five seconds, not at
+    the next minute, or a worker started in the same second as web's order
+    sync would be refused every time. A run costs the login one session
+    beside the pool's two.
+  - The `warehouse_pg:*` pages stay web's: its own tick, which skips the job,
+    reads the worker's journal rows and raises them under the same keys, and
+    `warehouse_pg:worker_silent` when a run has been due for 15 minutes and
+    the worker has not made it.
+  - `POST /api/warehouse/refresh` and `/rebuild-silver` answer 409 and name
+    the forced run: `docker exec ks-rust-worker ks-worker derive --target live
+    --force`. `/api/jobs/pg_warehouse_derive/trigger` is recorded `skipped`.
+    The retail-status door raises the signal and the worker's next run
+    rebuilds. `/api/traffic/refresh`, `/backfill-utm` and `/reclassify` stay
+    Python's: the parse's advisory key keeps every parse apart, and a full
+    parse holds it for its whole session, or the worker's capture would log
+    what a reclassify moved as `change`.
+  - What is not the worker's judging itself: `pg_silver_row_values` four times
+    a day, ClickHouse's Gold at 07:30, KeyCRM at 05:30, and for the UTM
+    verdicts the night's `rust_k3_live_differs` (`rust_k3_shadow_check`).
+  - Set it back to `python` before rolling web or the worker back to an image
+    from before this step: an older worker never runs the job, and an older
+    web skips it and pages nothing.
 - **`ch_sync` is the Rust worker's since 2026-12-02 21:34 UTC**
   (`executor:ch_sync` = `rust`; the way back is `… set ch_sync python`,
   and Python's next hourly tick ships). The worker ships `silver.orders`,

@@ -24,7 +24,7 @@ import functools
 import os
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Dict, Any, List, Callable, Sequence, cast
+from typing import Optional, Dict, Any, List, Callable, Mapping, Sequence, cast
 from dataclasses import dataclass
 from enum import Enum
 from zoneinfo import ZoneInfo
@@ -1333,6 +1333,7 @@ class BackgroundScheduler:
             claim = await self._claim(job_id)
             if isinstance(claim, job_lease.NotRunHere):
                 job_lease.log_not_run(claim)
+                await self._while_rust_runs(claim, cadence_s)
                 return claim
             token = ALERT_CADENCE_S.set(cadence_s)
             req_token = ALERT_REQUESTED.set(requested)
@@ -1369,6 +1370,24 @@ class BackgroundScheduler:
                 self._job_info[job_id].next_run = job.next_run_time
         except Exception:
             pass  # next_run_time will be updated when scheduler starts
+
+    async def _while_rust_runs(self, claim: job_lease.NotRunHere,
+                               cadence_s: Optional[float]) -> None:
+        """What web still does on the tick of a job the Rust worker runs: the
+        derivation's pages, read from what the worker journalled
+        (`core/rust_derive_live.py`). Nothing for any other job, and nothing
+        for a run skipped because a lease is held."""
+        from core import rust_derive_live
+        from core.alerting import ALERT_CADENCE_S
+
+        if (claim.job_id != rust_derive_live.JOB
+                or claim.reason != job_lease.EXECUTED_BY_RUST):
+            return
+        token = ALERT_CADENCE_S.set(cadence_s)
+        try:
+            await rust_derive_live.watch(self)
+        finally:
+            ALERT_CADENCE_S.reset(token)
 
     async def _claim(self, job_id: str) -> job_lease.Claim:
         """The switch and the lease for one run of `job_id`; a run made here
@@ -1922,28 +1941,9 @@ class BackgroundScheduler:
 
         try:
             floor = timedelta(seconds=int(os.getenv("KS_PG_SILVER_INTERVAL_S", "600")))
-            bound = derivation.signal_read_bound_s()
-            # Bounded, and behind a shield (DN-05a): `pg_derivation` says why a
-            # read can hang. The hang is in the pool's release, waiting on the
-            # cancel request asyncpg sent to a server that will not answer.
-            # Measured on a paused container: a cut that lands in that release
-            # returns at the bound either way, because asyncpg shields it, but
-            # a cut that lands inside a query unwinds *into* it, and a bare
-            # `wait_for` then waits with it — still waiting 25 s later, where
-            # the shielded form returned at 2 s. So the tick returns at the
-            # bound wherever the cut lands; the read is cancelled and left to
-            # finish on its own, holding the one connection already stuck.
-            read = asyncio.ensure_future(read_signal())
-            try:
-                pool, requested, built, built_at, journal_attempt = await asyncio.wait_for(
-                    asyncio.shield(read), timeout=bound)
-            except asyncio.TimeoutError:
-                if read.done():
-                    raise   # the read's own: a query past KS_PG_TIMEOUT
-                raise TimeoutError(
-                    f"the signal read did not return within {bound:g} s") from None
-            finally:
-                read.cancel()
+            # Bounded: `pg_derivation.read_bounded` says why a read can hang.
+            pool, requested, built, built_at, journal_attempt = (
+                await derivation.read_bounded(read_signal))
             last_attempt = max(
                 (t for t in (journal_attempt, BackgroundScheduler._pg_derive_started)
                  if t is not None),
@@ -1960,23 +1960,31 @@ class BackgroundScheduler:
                          exc_info=True)
             await self._pg_signal_unreadable(e)
             return {"skipped": True, "reason": f"signal unreadable: {e}"}
-        if derivation.note_signal_read() >= derivation.SIGNAL_UNREADABLE_TICKS:
-            # Readable again after this process paged on it. A run that follows
-            # resolves the whole group anyway; one skipped by the floor or with
-            # nothing owed would otherwise leave the page standing until the
-            # heartbeat's run, up to an hour after the fault had gone.
-            try:
-                from core.alerting import resolve_group
-
-                await resolve_group("warehouse_pg",
-                                    only_prefix="warehouse_pg:signal_unreadable")
-            except Exception as resolve_error:  # noqa: BLE001
-                logger.warning("warehouse_pg resolve failed: %s", resolve_error)
+        await self._pg_signal_read()
         if not run:
             return {"skipped": True, "reason": why}
 
         async with self._heavy_job_lock:
             return await self._derive_pg_layers(pool, trigger or why)
+
+    @staticmethod
+    async def _pg_signal_read() -> None:
+        """The signal was read: the count starts again. Readable again after
+        this process paged on it, the page is resolved. A run that follows
+        resolves the whole group anyway; one skipped by the floor or with
+        nothing owed would otherwise leave the page standing until the
+        heartbeat's run, up to an hour after the fault had gone."""
+        from core import pg_derivation as derivation
+
+        if derivation.note_signal_read() < derivation.SIGNAL_UNREADABLE_TICKS:
+            return
+        try:
+            from core.alerting import resolve_group
+
+            await resolve_group("warehouse_pg",
+                                only_prefix="warehouse_pg:signal_unreadable")
+        except Exception as resolve_error:  # noqa: BLE001
+            logger.warning("warehouse_pg resolve failed: %s", resolve_error)
 
     async def _pg_signal_unreadable(self, error: Exception) -> None:
         """Count a tick that could not read the signal, and page from the fifth.
@@ -2152,6 +2160,19 @@ class BackgroundScheduler:
             )
             return {"status": "error", "stage": stage, "error": str(e), "trigger": trigger}
 
+        await self._pg_derivation_verdict(validation)
+        result = {"status": "success", "trigger": trigger, "requested_seen": seen,
+                  **counts, "validation_passed": validation["passed"]}
+        logger.info("Postgres derivation complete: %s", result)
+        return result
+
+    async def _pg_derivation_verdict(self, validation: Mapping[str, Any]) -> None:
+        """The pages a completed derivation's validation document owes, and
+        every other of the group resolved. One text whoever derived: a run
+        made here hands its own document, and `core/rust_derive_live.py` the
+        journal's, once the Rust worker runs the job."""
+        import html
+
         still: List[str] = []
         if not validation["passed"]:
             still.append("warehouse_pg:validation_failed")
@@ -2180,11 +2201,6 @@ class BackgroundScheduler:
             await resolve_group("warehouse_pg", still_firing=still)
         except Exception as e:  # noqa: BLE001
             logger.warning("warehouse_pg resolve failed: %s", e)
-
-        result = {"status": "success", "trigger": trigger, "requested_seen": seen,
-                  **counts, "validation_passed": validation["passed"]}
-        logger.info("Postgres derivation complete: %s", result)
-        return result
 
     @staticmethod
     async def _pg_derivation_alert(message: str, *, key: str) -> None:
@@ -2554,42 +2570,61 @@ class BackgroundScheduler:
         staging table into place under a fresh watermark (`core/pg_silver.py`,
         `PG_LAYER_LOCK`, which sees this process only).
 
+        And `pg_warehouse_derive`'s, for the same reason: it reads Postgres'
+        Silver, ships it, and only then reads Postgres' Gold, so a derivation
+        committing in between, in the Rust worker, would set ClickHouse's
+        Gold of one Silver against Postgres' of the next — a CRITICAL about
+        two engines that agree.
+
         Taken whoever the switch names (`claim_job_lease`), and tried
         `CH_SYNC_LEASE_ATTEMPTS` times `CH_SYNC_LEASE_RETRY_S` apart. A lease
         still held after the last try ships and compares nothing and files
         `gold_values_unwatched` naming the holder, which holds the comparison's
-        conditions as they were. With nothing switched, `ch_sync` runs in this
-        process, whose session holds the lease re-entrantly, so the first try
+        conditions as they were. With nothing switched, both jobs run in this
+        process, whose session holds the leases re-entrantly, so the first try
         always succeeds and the run is the one it was before the leases.
         """
+        leases: List[job_lease.Lease] = []
+        try:
+            for job_id in ("ch_sync", "pg_warehouse_derive"):
+                lease = await self._lease_in_a_few_tries(job_id)
+                if isinstance(lease, job_lease.NotRunHere):
+                    return [self._gold_not_compared(lease)]
+                leases.append(lease)
+            return await reconcile()
+        finally:
+            for lease in reversed(leases):
+                await lease.release()
+
+    async def _lease_in_a_few_tries(
+            self, job_id: str) -> "job_lease.Lease | job_lease.NotRunHere":
+        """`job_id`'s lease, or the last refusal."""
         held: Optional[job_lease.NotRunHere] = None
         for attempt in range(1, CH_SYNC_LEASE_ATTEMPTS + 1):
             try:
-                lease = await self.claim_job_lease("ch_sync")
+                return await self.claim_job_lease(job_id)
             except job_lease.RunsElsewhere as exc:
                 held = exc.decision
                 logger.info(
-                    "ClickHouse comparison: ch_sync's lease is held by pid %s "
-                    "(%s), try %d of %d", held.detail.get("holder_pid"),
+                    "ClickHouse comparison: %s's lease is held by pid %s "
+                    "(%s), try %d of %d", job_id, held.detail.get("holder_pid"),
                     held.detail.get("holder_application"), attempt,
                     CH_SYNC_LEASE_ATTEMPTS)
                 if attempt < CH_SYNC_LEASE_ATTEMPTS:
                     await asyncio.sleep(CH_SYNC_LEASE_RETRY_S)
-                continue
-            try:
-                return await reconcile()
-            finally:
-                await lease.release()
+        assert held is not None   # every try but a successful one set it
+        return held
 
+    @staticmethod
+    def _gold_not_compared(held: job_lease.NotRunHere) -> Any:
         from core.ch_silver import gold_values_unwatched
 
-        detail = held.detail if held is not None else {}
-        return [gold_values_unwatched(
-            f"ch_sync held its lease through {CH_SYNC_LEASE_ATTEMPTS} tries "
+        return gold_values_unwatched(
+            f"{held.job_id} held its lease through {CH_SYNC_LEASE_ATTEMPTS} tries "
             f"over {(CH_SYNC_LEASE_ATTEMPTS - 1) * CH_SYNC_LEASE_RETRY_S} s "
-            f"(pid {detail.get('holder_pid')}, "
-            f"{detail.get('holder_application') or 'no application_name'}), "
-            f"so nothing was shipped or compared")]
+            f"(pid {held.detail.get('holder_pid')}, "
+            f"{held.detail.get('holder_application') or 'no application_name'}), "
+            f"so nothing was shipped or compared")
 
     async def _run_dq_mirror_landing(self) -> Dict[str, Any]:
         """The `mirror_landing` layer: the Postgres-alone completeness and
@@ -3870,7 +3905,7 @@ class BackgroundScheduler:
                 layers.append(rust_trend_shadow.LAYER)
             # К3's nightly verdict, while the shadow runs.
             from core import rust_k3_shadow
-            if rust_k3_shadow.configured():
+            if await rust_k3_shadow.journals_nightly():
                 layers.append(rust_k3_shadow.LAYER)
             # The beat and every layer's runs, from Postgres (chain 9): the
             # beat inherited from the copy of DuckDB's `sync_metadata` while
