@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.424
+
+- fix(sync): a sync started by hand says a batch waits, instead of a 500
+
+
 ## 3.0.423
 
 - feat(k2): the shadow is dropped; the journal's bound gets a home of its own
