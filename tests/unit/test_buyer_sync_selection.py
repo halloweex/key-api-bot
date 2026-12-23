@@ -52,7 +52,7 @@ class TestASkippedBuyerIsCounted:
         store = MagicMock()
         store.get_missing_buyer_ids = AsyncMock(return_value=[1, 2])
         store.set_last_sync_time = AsyncMock()
-        store.upsert_buyers = upsert
+        monkeypatch.setattr(mod, "land_buyers", upsert)
         svc = SyncService(store=store)
 
         assert await svc.sync_missing_buyers() == 1
@@ -88,7 +88,7 @@ class TestABatchPostgresRefusedWholeIsNotASuccess:
         store = MagicMock()
         store.get_missing_buyer_ids = AsyncMock(return_value=[1, 2])
         store.set_last_sync_time = AsyncMock()
-        store.upsert_buyers = upsert
+        monkeypatch.setattr(mod, "land_buyers", upsert)
         svc = SyncService(store=store)
 
         assert await svc.sync_missing_buyers() == 0

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from core import k2_executor, k2_journal, pg_orders_write
+from core import k2_executor
 from core.pg_orders_write import (
     LIVE_ANSWER_KEYS, LiveAnswerUnreadable, UpsertResult, result_of_live_answer,
 )
@@ -83,46 +83,21 @@ def _land(orders, **flags):
     return asyncio.run(land_orders(orders, **flags))
 
 
-def test_a_batch_the_worker_wrote_is_neither_journalled_nor_written_again():
-    """Kills: a switched batch also journalled for the shadow, or written by
-    Python after the worker."""
+def test_a_batch_is_handed_over_with_its_flags_and_its_answer_is_the_write():
+    """Kills: the 05:15 refresh's forced, header-only write handed over as an
+    ordinary one, or the answer read otherwise than the writer's return."""
     handed = AsyncMock(return_value=ANSWER)
-    journal = AsyncMock()
-    write = AsyncMock()
-    with patch.object(k2_executor, "hand_over", new=handed), \
-            patch.object(k2_journal, "record", new=journal), \
-            patch.object(pg_orders_write, "upsert_orders_with_expenses", new=write):
+    with patch.object(k2_executor, "hand_over", new=handed):
         result, expenses = _land([{"id": 7}], force_update=True, skip_products=True)
     handed.assert_awaited_once_with("orders", [{"id": 7}], force_update=True, skip_products=True)
-    journal.assert_not_awaited()
-    write.assert_not_awaited()
     assert (result.changed_ids, expenses) == ([7, 5], 6)
 
 
-def test_a_batch_left_to_python_is_journalled_and_written_with_its_flags():
-    """Kills: the flags lost on the way to Python's own write after a
-    refusal, or the shadow's journal skipped for it."""
-    written = (UpsertResult(count=1, changed_ids=[7], skipped_unchanged=0, failed=0), 0)
-    journal = AsyncMock()
-    write = AsyncMock(return_value=written)
-    with patch.object(k2_executor, "hand_over", new=AsyncMock(return_value=None)), \
-            patch.object(k2_journal, "record", new=journal), \
-            patch.object(pg_orders_write, "upsert_orders_with_expenses", new=write):
-        assert _land([{"id": 7}], force_update=True) == written
-    journal.assert_awaited_once_with("orders", [{"id": 7}], force_update=True,
-                                     skip_products=False)
-    write.assert_awaited_once_with([{"id": 7}], force_update=True, skip_products=False)
-
-
-def test_an_empty_batch_is_pythons_without_asking():
-    handed = AsyncMock(return_value=ANSWER)
-    write = AsyncMock(return_value=(UpsertResult(0, [], 0, 0), 0))
-    with patch.object(k2_executor, "hand_over", new=handed), \
-            patch.object(k2_journal, "record", new=AsyncMock()), \
-            patch.object(pg_orders_write, "upsert_orders_with_expenses", new=write):
-        _land([])
-    handed.assert_not_awaited()
-    write.assert_awaited_once()
+def test_an_empty_batch_is_answered_without_the_worker():
+    handed = AsyncMock(side_effect=AssertionError("an empty batch handed over"))
+    with patch.object(k2_executor, "hand_over", new=handed):
+        assert _land([]) == (UpsertResult(count=0, changed_ids=[], skipped_unchanged=0,
+                                          failed=0), 0)
 
 
 def test_the_order_step_keeps_what_it_reads_from_the_workers_answer():
@@ -143,17 +118,12 @@ def test_the_order_step_keeps_what_it_reads_from_the_workers_answer():
         2, ((9, "source_id is NULL"),), 1)
 
 
-def test_the_worker_holding_a_batch_fails_the_step():
-    """Kills: a claimed batch never answered swallowed, and Python writing
-    it beside the worker."""
-    write = AsyncMock()
-    with patch.object(k2_executor, "hand_over",
-                      new=AsyncMock(side_effect=k2_executor.WorkerHoldsBatch("held"))), \
-            patch.object(pg_orders_write, "upsert_orders_with_expenses", new=write):
-        with pytest.raises(k2_executor.WorkerHoldsBatch):
+@pytest.mark.parametrize("raised", [
+    k2_executor.BatchWaits("orders", 7, journalled=True, waited_s=31.0),
+    k2_executor.BatchRefused("orders", 7, "the write failed")], ids=["waits", "refused"])
+def test_a_batch_nobody_wrote_reaches_the_step(raised):
+    """Kills: a batch left with the worker, or one it refused, answered as if
+    it had been written."""
+    with patch.object(k2_executor, "hand_over", new=AsyncMock(side_effect=raised)):
+        with pytest.raises(type(raised)):
             _land([{"id": 7}])
-    write.assert_not_awaited()
-
-
-def test_orders_are_written_live_once_switched():
-    assert "orders" in k2_executor.LIVE_LANDINGS

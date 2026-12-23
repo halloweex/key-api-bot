@@ -20,6 +20,13 @@ switch's value and since when, its lease key and who holds the lease now.
 `python` or `rust`; `python` is the way back, and the row is kept so that
 `updated_at` says when it was taken.
 
+К2's landings are listed beside the jobs, `k2:<landing>`, and have no way
+back here: the Rust worker is their one writer since К2 step 5c, so `set
+k2:<landing> python` is refused (`core/k2_executor.py`, "THE SWITCH'S ROW, AND
+THE WAY BACK"). `set k2:<landing> rust` is for a database nobody has loaded:
+the worker refuses a landing until its row says so and its chain's owner rows
+stand, and this does both. Run again it changes nothing.
+
 Exit 0 done, 2 refused, 1 Postgres could not be asked.
 """
 from __future__ import annotations
@@ -80,14 +87,22 @@ def _refusal(jobs: List[str], job_id: str, executor: str) -> Optional[str]:
     if executor not in job_lease.EXECUTORS:
         return (f"executor {executor!r} is neither "
                 f"{job_lease.PYTHON!r} nor {job_lease.RUST!r}")
-    from core import k2_executor
-
-    landing = job_id[len("k2:"):] if job_id.startswith("k2:") else None
-    if landing is not None and executor == job_lease.RUST and (
-            landing not in k2_executor.LIVE_LANDINGS):
-        return (f"the worker does not write {landing} live yet; it writes "
-                f"{', '.join(k2_executor.LIVE_LANDINGS) or 'none'}")
+    if job_id.startswith("k2:") and executor == job_lease.PYTHON:
+        return (f"Python has no writer of {job_id[len('k2:'):]} left (К2 step 5c), so a "
+                "row saying python would only have the worker refuse every batch. The way "
+                "back is a web image from before step 5c, and its own job_executor.py")
     return None
+
+
+async def _claim(conn, landing: str) -> None:
+    """The owner rows of the landing's chain, and its marker file, as the
+    chain's first write in Python took them (`core.chain_latch`): what the
+    worker checks and may not write. Where they stand, nothing changes."""
+    from core import chain_latch, write_chains
+
+    chain = write_chains.LANDING_CHAINS[landing]
+    stamp = chain_latch.latch(chain.CHAIN, chain.WRITE_ENV)
+    await chain_latch.claim(conn, chain.CHAIN_TABLES, stamp)
 
 
 async def run(argv: List[str]) -> int:
@@ -118,13 +133,16 @@ async def run(argv: List[str]) -> int:
     try:
         if args.command == "show":
             return await _show(conn, jobs)
-        before = await job_lease.set_executor(conn, args.job_id, args.executor)
         if args.job_id in k2:
+            landing = args.job_id[len("k2:"):]
+            async with conn.transaction():
+                await _claim(conn, landing)
+                before = await job_lease.set_executor(conn, args.job_id, args.executor)
             print(f"{job_lease.switch_key(args.job_id)}: {before!r} -> "
-                  f"{args.executor!r}. The {args.job_id[len('k2:'):]} batches are "
-                  f"written by {job_lease.executor_of(args.executor)} from the next "
-                  f"one; a batch in flight finishes first.")
+                  f"{args.executor!r}, its chain's owner rows in place. The worker "
+                  f"writes the {landing} batches from the next one.")
             return 0
+        before = await job_lease.set_executor(conn, args.job_id, args.executor)
         print(f"{job_lease.switch_key(args.job_id)}: {before!r} -> "
               f"{args.executor!r}. {args.job_id} is executed by "
               f"{job_lease.executor_of(args.executor)} from its next tick; a run "

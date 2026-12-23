@@ -1,7 +1,6 @@
-"""К2's hand-over, on a scripted connection: who writes a batch, and what
-Python does when the worker does not answer (core/k2_executor.py). A landing
-in `TAKES_BACK` keeps step 4's reserve; every other waits for the worker
-(step 5b)."""
+"""К2's hand-over, on a scripted connection: what a step gets back for a batch
+the worker writes, leaves waiting or refuses (core/k2_executor.py). Nothing
+else writes one since step 5c."""
 from __future__ import annotations
 
 import asyncio
@@ -30,28 +29,22 @@ class _Conn:
     """Answers each statement the module sends from a script; records them.
 
     `answer` is what the worker stamps: None never, a dict at the first read,
-    or `after_take_back` / `after_leave` only once Python has tried to take
-    the batch back or leave it. `waiting` is the row `_WAITING` finds, `late`
-    what `_COLLECT` returns."""
+    or `after_leave` only once Python has tried to leave the batch. `waiting`
+    is the row `_WAITING` finds, `late` what `_COLLECT` returns. A read of the
+    switch's row is a statement the module does not send."""
 
-    def __init__(self, switch: Optional[str], answer: Optional[Dict[str, Any]] = None, *,
-                 take_back: Any = "UPDATE 1", append: Any = 7, claimed: bool = False,
-                 after_take_back: Optional[Dict[str, Any]] = None,
-                 leave: str = "UPDATE 1", after_leave: Optional[Dict[str, Any]] = None,
+    def __init__(self, answer: Optional[Dict[str, Any]] = None, *, append: Any = 7,
+                 claimed: bool = False, leave: str = "UPDATE 1",
+                 after_leave: Optional[Dict[str, Any]] = None,
                  waiting: Optional[Dict[str, Any]] = None,
-                 late: Sequence[Tuple[int, Dict[str, Any]]] = (),
-                 stand_aside: str = "UPDATE 0"):
-        self.switch = switch
+                 late: Sequence[Tuple[int, Dict[str, Any]]] = ()):
         self.answer = answer
-        self.take_back = take_back
         self.append = append
         self.claimed = claimed
-        self.after_take_back = after_take_back
         self.leave = leave
         self.after_leave = after_leave
         self.waiting = waiting
         self.late = list(late)
-        self.stand_aside = stand_aside
         self.sent: List[str] = []
         self.args: Dict[str, Tuple[Any, ...]] = {}
 
@@ -65,11 +58,6 @@ class _Conn:
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self._note(sql, args)
-        if sql == job_lease.READ_SWITCH_SQL:
-            assert args == (k2_executor.switch_key("orders"),)
-            if isinstance(self.switch, Exception):
-                raise self.switch
-            return self.switch
         if sql == k2_executor._APPEND:
             if isinstance(self.append, Exception):
                 raise self.append
@@ -89,8 +77,6 @@ class _Conn:
         if sql == k2_executor._WAITING:
             return self.waiting
         assert sql == k2_executor._READ
-        if self.after_take_back is not None and k2_executor._TAKE_BACK in self.sent:
-            return _answered(self.after_take_back)
         if self.after_leave is not None and k2_executor._LEAVE in self.sent:
             return _answered(self.after_leave)
         if self.answer is not None:
@@ -102,14 +88,8 @@ class _Conn:
 
     async def execute(self, sql: str, *args: Any) -> str:
         self._note(sql, args)
-        if sql == k2_executor._TAKE_BACK:
-            if isinstance(self.take_back, Exception):
-                raise self.take_back
-            return self.take_back
         if sql == k2_executor._LEAVE:
             return self.leave
-        if sql == k2_executor._STAND_ASIDE:
-            return self.stand_aside
         return "OK"
 
 
@@ -127,10 +107,7 @@ def _fast(monkeypatch):
     monkeypatch.setattr(k2_executor, "WAIT_S", 0.05)
     monkeypatch.setattr(k2_executor, "POLL_S", 0.005)
     monkeypatch.setattr(k2_executor, "CLAIM_WAIT_S", 0.05)
-    monkeypatch.setattr(k2_executor, "_down_until", 0.0)
     monkeypatch.setattr(k2_executor, "_seen_waiting", set())
-    monkeypatch.setattr(k2_executor, "LIVE_LANDINGS", ("orders",))
-    monkeypatch.setattr(k2_executor, "TAKES_BACK", ())
 
 
 @pytest.fixture(autouse=True)
@@ -140,12 +117,6 @@ def alerts():
     with patch("core.alerting.raise_alert", new=raised), \
             patch("core.alerting.resolve_group", new=resolved):
         yield raised, resolved
-
-
-@pytest.fixture
-def reserve(monkeypatch):
-    """`orders` as a landing Python still takes back (step 4's protocol)."""
-    monkeypatch.setattr(k2_executor, "TAKES_BACK", ("orders",))
 
 
 def _hand_over(conn: _Conn) -> Any:
@@ -158,108 +129,41 @@ def _waiting(conn: _Conn) -> Any:
         return asyncio.run(k2_executor.waiting("orders"))
 
 
-# ─── A landing with a reserve (`TAKES_BACK`): step 4, unchanged ─────────────
-
-@pytest.mark.usefixtures("reserve")
-class TestTheReserve:
-    def test_a_landing_not_switched_is_written_by_python_and_nothing_is_journalled(self):
-        for switch in (None, "python", "Rust", ""):
-            conn = _Conn(switch)
-            assert _hand_over(conn) is None
-            assert conn.sent == [job_lease.READ_SWITCH_SQL]
-
-    def test_the_workers_answer_is_returned(self):
-        conn = _Conn("rust", {"orders": 1})
-        assert _hand_over(conn) == {"orders": 1}
-        assert k2_executor._APPEND in conn.sent
-        assert k2_executor._OK in conn.sent
-        assert k2_executor._TAKE_BACK not in conn.sent
-        assert conn.args[k2_executor._APPEND][-1] is None, "no `waits` mark: taken back"
-
-    def test_no_answer_takes_the_batch_back_python_writes_it_and_stops_asking(self):
-        conn = _Conn("rust", take_back="UPDATE 1")
-        assert _hand_over(conn) is None
-        assert k2_executor._TAKE_BACK in conn.sent
-        assert k2_executor._FELL_BACK in conn.sent
-        assert k2_executor._down_until > 0
-        # While the worker is taken for down, Python writes without journalling.
-        again = _Conn("rust")
-        assert _hand_over(again) is None
-        assert k2_executor._APPEND not in again.sent
-        assert k2_executor._FELL_BACK in again.sent
-
-    def test_a_take_back_that_finds_the_batch_answered_returns_the_workers_answer(self):
-        conn = _Conn("rust", take_back="UPDATE 0", after_take_back={"orders": 2})
-        assert _hand_over(conn) == {"orders": 2}
-        assert k2_executor._FELL_BACK not in conn.sent
-        assert k2_executor._down_until == 0.0
-
-    def test_a_batch_the_worker_refuses_is_written_by_python(self):
-        conn = _Conn("rust", {k2_executor.REFUSED: "a payload it does not read"})
-        assert _hand_over(conn) is None
-        assert k2_executor._FELL_BACK in conn.sent
-        assert k2_executor._OK not in conn.sent
-
-    def test_a_batch_the_worker_claimed_and_never_answered_raises(self):
-        conn = _Conn("rust", take_back="UPDATE 0")
-        with pytest.raises(k2_executor.WorkerHoldsBatch):
-            _hand_over(conn)
-        assert k2_executor._FELL_BACK not in conn.sent
-
-    def test_a_batch_that_cannot_be_journalled_is_written_by_python(self):
-        conn = _Conn("rust", append=OSError("disk"))
-        assert _hand_over(conn) is None
-        assert k2_executor._FELL_BACK in conn.sent
-
-    def test_a_switch_that_cannot_be_read_leaves_the_write_to_python(self):
-        with patch("core.pg.get_pool", new=AsyncMock(side_effect=OSError("down"))):
-            assert asyncio.run(k2_executor.hand_over("orders", [{"id": 1}])) is None
-
-    def test_a_step_never_waits_on_a_reserve_landing(self):
-        k2_executor._seen_waiting.add("orders")
-        assert _waiting(_Conn("rust", waiting={"id": 3, "waited_s": 5.0,
-                                                "claimed": False})) is None
-
-
-# ─── A landing with no reserve (step 5b): the worker's alone ───────────────
-
-def test_a_landing_not_switched_is_written_by_python_and_its_left_batches_stand_aside():
-    for switch in (None, "python", "Rust", ""):
-        conn = _Conn(switch, stand_aside="UPDATE 1")
-        assert _hand_over(conn) is None
-        assert conn.sent == [job_lease.READ_SWITCH_SQL, k2_executor._STAND_ASIDE]
-        landing, stamp, claimed_s = conn.args[k2_executor._STAND_ASIDE]
-        assert landing == "orders" and claimed_s == k2_executor.CLAIM_WAIT_S
-        assert json.loads(stamp) == k2_executor.STOOD_ASIDE
-        assert json.loads(stamp)[k2_executor.REASON] == k2_executor.SWITCH_SET_BACK
+def test_the_switchs_row_is_not_asked():
+    """Whatever `executor:k2:<landing>` says, the batch is handed over: there
+    is no other writer to choose. Kills: a step that reads the row and, on
+    one that does not say rust, returns with nothing written and nothing
+    said. The worker reads it, and what it refuses is loud."""
+    conn = _Conn({"orders": 1})
+    assert _hand_over(conn) == {"orders": 1}
+    assert _waiting(conn) is None
+    assert job_lease.READ_SWITCH_SQL not in conn.sent
+    assert not any("executor" in str(a) for args in conn.args.values() for a in args)
 
 
 def test_a_batch_left_with_the_worker_carries_the_mark_and_its_answer_comes_back_bare(
         alerts):
     _, resolved = alerts
-    conn = _Conn("rust", {"orders": 1, k2_executor.WAITS: "worker"})
+    conn = _Conn({"orders": 1, k2_executor.WAITS: "worker"})
     assert _hand_over(conn) == {"orders": 1}
     assert json.loads(conn.args[k2_executor._APPEND][-1]) == {k2_executor.WAITS: "worker"}
     assert k2_executor._OK in conn.sent
-    for statement in (k2_executor._TAKE_BACK, k2_executor._LEAVE, k2_executor._FELL_BACK):
-        assert statement not in conn.sent
+    assert k2_executor._LEAVE not in conn.sent
     resolved.assert_awaited_once_with(k2_executor.alert_group("orders"))
 
 
 def test_no_claim_in_the_wait_leaves_the_batch_and_holds_the_step():
-    conn = _Conn("rust")
+    conn = _Conn()
     with pytest.raises(k2_executor.BatchWaits) as raised:
         _hand_over(conn)
     assert raised.value.journalled and raised.value.entry == 7
     assert k2_executor._LEAVE in conn.sent
-    for statement in (k2_executor._TAKE_BACK, k2_executor._FELL_BACK, k2_executor._OK):
-        assert statement not in conn.sent
-    assert k2_executor._down_until == 0.0, "no reserve: nothing stops asking"
+    assert k2_executor._OK not in conn.sent
     assert "orders" in k2_executor._seen_waiting
 
 
 def test_a_claimed_batch_is_waited_for_and_then_left_unanswered():
-    conn = _Conn("rust", claimed=True)
+    conn = _Conn(claimed=True)
     with pytest.raises(k2_executor.BatchWaits):
         _hand_over(conn)
     reads = conn.sent.count(k2_executor._READ)
@@ -268,14 +172,14 @@ def test_a_claimed_batch_is_waited_for_and_then_left_unanswered():
 
 
 def test_an_answer_that_beats_the_leaving_is_the_answer():
-    conn = _Conn("rust", leave="UPDATE 0", after_leave={"orders": 3})
+    conn = _Conn(leave="UPDATE 0", after_leave={"orders": 3})
     assert _hand_over(conn) == {"orders": 3}
     assert k2_executor._OK in conn.sent
 
 
 def test_a_batch_already_waiting_journals_nothing_and_holds_the_step(alerts):
     raised, _ = alerts
-    conn = _Conn("rust", waiting={"id": 3, "waited_s": 12.0, "claimed": False})
+    conn = _Conn(waiting={"id": 3, "waited_s": 12.0, "claimed": False})
     with pytest.raises(k2_executor.BatchWaits) as held:
         _hand_over(conn)
     assert not held.value.journalled and held.value.entry == 3
@@ -286,7 +190,7 @@ def test_a_batch_already_waiting_journals_nothing_and_holds_the_step(alerts):
 
 def test_a_batch_waiting_past_ten_minutes_is_raised_once_per_landing(alerts):
     raised, _ = alerts
-    conn = _Conn("rust", waiting={"id": 3, "waited_s": 601.0, "claimed": True})
+    conn = _Conn(waiting={"id": 3, "waited_s": 601.0, "claimed": True})
     with pytest.raises(k2_executor.BatchWaits):
         _hand_over(conn)
     raised.assert_awaited_once()
@@ -301,12 +205,11 @@ def test_a_batch_waiting_past_ten_minutes_is_raised_once_per_landing(alerts):
 
 def test_a_refusal_is_nobodys_write_and_is_raised(alerts):
     raised, _ = alerts
-    conn = _Conn("rust", {k2_executor.REFUSED: "the write failed", k2_executor.REASON: "write"})
+    conn = _Conn({k2_executor.REFUSED: "the write failed", k2_executor.REASON: "write"})
     with pytest.raises(k2_executor.BatchRefused) as refused:
         _hand_over(conn)
     assert refused.value.why == "the write failed"
-    for statement in (k2_executor._OK, k2_executor._FELL_BACK, k2_executor._TAKE_BACK):
-        assert statement not in conn.sent
+    assert k2_executor._OK not in conn.sent
     (text,), kwargs = raised.await_args
     assert kwargs["conditions"] == [k2_executor.REFUSED_CONDITION]
     assert kwargs["bucket"] == f"{k2_executor.REFUSED_CONDITION}:orders"
@@ -314,23 +217,21 @@ def test_a_refusal_is_nobodys_write_and_is_raised(alerts):
     assert len(lines) == 3 and lines[1] == "the write failed" and lines[2].startswith("→ ")
 
 
-@pytest.mark.parametrize("reason", ["switch", "owner"])
-def test_the_switch_set_back_and_a_chain_not_latched_are_pythons_write(alerts, reason):
-    """Only Python takes a chain's latch, by its first write (decision 3 of
-    step 14). Kills: either refused as nobody's write."""
+def test_every_refusal_is_nobodys_write_and_names_its_own_lever(alerts):
+    """`switch` and `owner` were Python's to write until step 5c. Kills: either
+    read as a batch somebody else wrote, and an alert whose lever does not
+    clear it: `set … rust` answers those two and no other refusal, and no
+    lever is Python's write any more."""
     raised, _ = alerts
-    assert reason in k2_executor.PYTHON_WRITES
-    conn = _Conn("rust", {k2_executor.REFUSED: "not the worker's", k2_executor.REASON: reason})
-    assert _hand_over(conn) is None
-    raised.assert_not_awaited()
-
-
-def test_any_other_refusal_is_nobodys_write():
-    assert set(k2_executor.PYTHON_WRITES) == {"switch", "owner"}
-    for reason in ("write", "payloads", "unported"):
-        conn = _Conn("rust", {k2_executor.REFUSED: "no", k2_executor.REASON: reason})
+    for reason in ("switch", "owner", "write", "payloads", "unported"):
+        raised.reset_mock()
+        conn = _Conn({k2_executor.REFUSED: "no", k2_executor.REASON: reason})
         with pytest.raises(k2_executor.BatchRefused):
             _hand_over(conn)
+        lever = raised.await_args.args[0].split("\n")[2]
+        assert ("set k2:orders rust" in lever) == (reason in k2_executor.UNSET), reason
+        assert "python" not in lever, reason
+    assert set(k2_executor.UNSET) == {"switch", "owner"}
 
 
 def test_late_answers_are_collected_once_and_handed_to_the_caller(alerts):
@@ -338,7 +239,7 @@ def test_late_answers_are_collected_once_and_handed_to_the_caller(alerts):
     written = {"orders": 2, "changed_ids": [5], k2_executor.WAITS: "worker"}
     refused = {k2_executor.REFUSED: "no", k2_executor.REASON: "payloads",
                k2_executor.WAITS: "worker"}
-    conn = _Conn("rust", {"orders": 1}, late=[(4, written), (5, refused)])
+    conn = _Conn({"orders": 1}, late=[(4, written), (5, refused)])
     answer = _hand_over(conn)
     assert answer == {"orders": 1, k2_executor.LATE: [{"orders": 2, "changed_ids": [5]}]}
     assert conn.args[k2_executor._COLLECT] == ("orders",)
@@ -349,61 +250,32 @@ def test_late_answers_are_collected_once_and_handed_to_the_caller(alerts):
 
 
 def test_a_batch_that_cannot_be_journalled_fails_the_step():
-    conn = _Conn("rust", append=OSError("disk"))
+    conn = _Conn(append=OSError("disk"))
     with pytest.raises(OSError):
         _hand_over(conn)
-    assert k2_executor._FELL_BACK not in conn.sent
 
 
-def test_a_switch_that_cannot_be_read_fails_the_step():
+def test_a_postgres_that_cannot_be_asked_fails_the_step():
     with patch("core.pg.get_pool", new=AsyncMock(side_effect=OSError("down"))), \
             pytest.raises(OSError):
         asyncio.run(k2_executor.hand_over("orders", [{"id": 1}]))
 
 
 def test_a_step_asks_postgres_only_after_meeting_a_waiting_batch():
-    assert _waiting(_Conn("rust", waiting={"id": 3, "waited_s": 1.0, "claimed": False})) is None
+    assert _waiting(_Conn(waiting={"id": 3, "waited_s": 1.0, "claimed": False})) is None
     k2_executor._seen_waiting.add("orders")
-    conn = _Conn("rust", waiting={"id": 3, "waited_s": 1.0, "claimed": False})
+    conn = _Conn(waiting={"id": 3, "waited_s": 1.0, "claimed": False})
     held = _waiting(conn)
     assert isinstance(held, k2_executor.BatchWaits) and held.entry == 3
     assert "orders" in k2_executor._seen_waiting
-    assert _waiting(_Conn("rust")) is None
+    assert _waiting(_Conn()) is None
     assert "orders" not in k2_executor._seen_waiting, "answered: no more asking"
-
-
-def test_a_step_asking_with_the_switch_set_back_goes_on():
-    k2_executor._seen_waiting.add("orders")
-    assert _waiting(_Conn("python", waiting={"id": 3, "waited_s": 1.0,
-                                             "claimed": False})) is None
-    assert "orders" not in k2_executor._seen_waiting
 
 
 def test_a_step_that_cannot_ask_goes_on_to_the_hand_over():
     k2_executor._seen_waiting.add("orders")
     with patch("core.pg.get_pool", new=AsyncMock(side_effect=OSError("down"))):
         assert asyncio.run(k2_executor.waiting("orders")) is None
-
-
-def test_no_landing_keeps_the_reserve_since_the_last_two_wrote_live():
-    assert k2_executor.TAKES_BACK == ()  # the fixture's
-    import ast
-
-    tree = ast.parse((ROOT / "core" / "k2_executor.py").read_text())
-    takes_back = [node.value for node in tree.body if isinstance(node, ast.AnnAssign)
-                  and getattr(node.target, "id", None) == "TAKES_BACK"]
-    assert len(takes_back) == 1
-    assert ast.literal_eval(takes_back[0]) == ()
-
-
-# ─── Common to both ─────────────────────────────────────────────────────────
-
-def test_a_landing_the_worker_does_not_write_live_is_pythons_whatever_its_switch(
-        monkeypatch):
-    monkeypatch.setattr(k2_executor, "LIVE_LANDINGS", ())
-    conn = _Conn("rust")
-    assert _hand_over(conn) is None
-    assert conn.sent == []
 
 
 def test_a_name_that_is_not_a_landing_is_a_callers_bug():
@@ -474,16 +346,10 @@ def test_the_workers_answer_keeps_the_marks_python_reads():
     assert "SET answer = answer - 'left'" in k2_executor._COLLECT
 
 
-def test_a_batch_stands_aside_only_while_the_worker_will_not_answer_it():
-    sql = k2_executor._STAND_ASIDE
-    assert "replayed_at IS NULL" in sql and f"answer ? '{k2_executor.WAITS}'" in sql
-    assert "(claimed_at IS NULL OR claimed_at < now() - make_interval(secs => $3))" in sql
-
-
 def test_the_workers_retries_end_well_inside_pythons_wait_for_a_claimed_batch():
     """Kills: a worker that keeps writing a batch again after a failure that
-    passes (step 5a) past the moment Python gives up on its answer and fails
-    the tick — the claimed batch then neither written by Python nor answered."""
+    passes (step 5a) past the moment Python gives up on its answer and holds
+    the step for a batch about to be written."""
     import ast
 
     tree = ast.parse((ROOT / "core" / "k2_executor.py").read_text())
@@ -508,10 +374,13 @@ def test_the_wait_is_the_workers_freshness():
     assert ast.literal_eval(waits[0]) == float(_rust_const("FRESH_S"))
 
 
-def test_python_takes_a_batch_back_only_while_it_is_unanswered_and_unclaimed():
-    assert "WHERE id = $1 AND replayed_at IS NULL AND claimed_at IS NULL" in (
-        k2_executor._TAKE_BACK)
+def test_every_batch_is_journalled_live_and_left_with_the_worker():
+    """Kills: a batch without the mark, which the worker claims only inside
+    its first 30 s and nobody writes after."""
     assert "live" in k2_executor._APPEND and "TRUE" in k2_executor._APPEND
+    conn = _Conn({"orders": 1})
+    _hand_over(conn)
+    assert json.loads(conn.args[k2_executor._APPEND][-1]) == {k2_executor.WAITS: "worker"}
 
 
 def test_the_two_conditions_are_registered_and_named_by_the_night():

@@ -35,13 +35,12 @@ import pytest
 import pytest_asyncio
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = [
-    pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL (KS_PG_DSN)"),
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL (KS_PG_DSN)"),
     pytest.mark.skipif(
         not os.getenv("KS_RUST_WORKER_BIN"),
         reason="needs the Rust worker (KS_RUST_WORKER_BIN): rust/harness/k2.sh runs it",
-    ),
-]
+    )]
 
 LIVE = "bronze.offers"
 SHADOW = "bronze.offers_rust"

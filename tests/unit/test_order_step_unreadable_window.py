@@ -27,6 +27,8 @@ import pytest
 from core import pg_orders_write as pow_
 from core.pg_orders_write import UpsertResult
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 UTC = timezone.utc
 NOW = datetime.now(UTC).replace(microsecond=0)
 

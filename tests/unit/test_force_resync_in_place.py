@@ -25,6 +25,8 @@ from tests.helpers.orders_sync import (
     orders_in_postgres, versions_of)
 from tests.integration.pg_tab_seed import needs_postgres
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 KYIV = ZoneInfo("Europe/Kyiv")
 DAYS = 40
 EARLY, LATE = 991_201, 991_202

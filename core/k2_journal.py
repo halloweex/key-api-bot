@@ -1,5 +1,14 @@
-"""What Python's К2 writers are handed, journalled for the Rust worker to
-replay into its shadow (the Rust plan, revision 4, К2 step 3).
+"""The journal between Python's К2 steps and the Rust worker.
+
+`core/k2_executor.py` hands every batch over through it: its tables, a
+payload's text and hash (`encode`), and the landings' names are here.
+
+`record` was its first use, and nothing in the app calls it since step 5c:
+what Python's К2 writers were handed, journalled for the worker to replay
+into its shadow (the Rust plan, revision 4, К2 step 3). Python has no К2
+writer left to journal. It stays with the shadow, whose harness drives it,
+until the shadow is dropped (`core/rust_k2_shadow.py`). The rest of this text
+is about `record`.
 
 WHAT IS JOURNALLED
 
@@ -13,13 +22,12 @@ and the batch — the same list the writer receives, in the same order:
   `pg_orders_write.upsert_orders_with_expenses`, for every caller of it — the
   minute's window, the weekly full sync, the 05:15 status refresh, and the
   repairs by id, all through `SyncService._upsert_orders_with_expenses`;
-- `buyers`: KeyCRM's answers to the buyers step's fetch by id, before
-  `Buyer.from_api` reads them, at `core.sync_service.land_buyers` — the
-  worker's port reads the answers the way the step does
-  (`tests/rust_k2_buyers_contract.run_step`). The admin's
-  sync-all (`web/routes/api/admin._sync_all_buyers`) is not journalled: it
-  writes in portions of its own, which the port does not model, and a run of
-  it during the shadow shows as the buyers it wrote.
+- `buyers`: KeyCRM's payloads before `Buyer.from_api` reads them, at
+  `core.sync_service.land_buyers`: the buyers step's fetch by id, and a
+  portion of the admin's sync of every buyer
+  (`web/routes/api/admin._sync_all_buyers`, since step 5c). The worker's
+  port reads them the way the step does
+  (`tests/rust_k2_buyers_contract.run_step`).
 
 A payload is stored once, by the sha256 of its JSON text, and a batch names
 its payloads by hash (revision 0041): the minute's window hands the writer the

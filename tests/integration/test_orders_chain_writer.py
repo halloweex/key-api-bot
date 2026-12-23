@@ -31,7 +31,8 @@ import pytest_asyncio
 from core import chain_latch, pg_orders_write as chain, write_chains
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 BASE = 990_400
 T0 = datetime(2026, 9, 20, 12, 0, tzinfo=timezone.utc)

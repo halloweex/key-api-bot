@@ -5,8 +5,10 @@ this object, and none of them reaches DuckDB. The reads are the ten
 repository mixins (`core/repositories/`), each a router over Postgres (or
 ClickHouse for the cohorts) that refuses a failed engine with a 503 naming
 its tab (`core.read_fallback.refuse`). The writes are the chains' writers
-(`core/pg_*_write.py`), reached through the methods below because their
-callers — the sync, the scheduler's jobs, the admin routes — hold the store.
+(`core/pg_*_write.py`), and the hand-over to the Rust worker for what KeyCRM
+serves (`core/k2_executor.py`), reached through the methods below because
+their callers — the sync, the scheduler's jobs, the admin routes — hold the
+store.
 
 Until step 14's S14-18 this was `DuckDBStore` in `core/duckdb_store.py`: the
 same mixins on top of a DuckDB connection, its schema and its migrations, its
@@ -26,11 +28,8 @@ and the off-site Parquet archive keep its history.
 import asyncio
 import logging
 from datetime import datetime, date
-from typing import Optional, List, Dict, Any, TYPE_CHECKING
+from typing import Optional, List, Dict, Any
 from zoneinfo import ZoneInfo
-
-if TYPE_CHECKING:  # pragma: no cover — the annotation's name, no import cost
-    from core.models import Buyer
 
 from core.duckdb_constants import DEFAULT_TZ, DISPLAY_TIMEZONE
 from core.repositories import (
@@ -190,84 +189,39 @@ class AnalyticsStore(
         return await pg_orders_read.halfwritten_among(ids)
 
 
-    async def upsert_products(self, products: List[Dict[str, Any]]) -> int:
-        """Insert or update products from API response.
+    # The catalogue, the managers and, in `core/repositories/`, the offers, the
+    # stock levels and the expense types: what the sync fetched, handed to the
+    # Rust worker, which writes it, and its answer read back
+    # (`core/k2_executor.py`). Nothing here writes them. Each raises what the
+    # hand-over raises, and an empty batch is answered without one: the worker
+    # would answer it 0. The orders and the buyers are handed over in
+    # `core.sync_service` (`land_orders`, `land_buyers`), beside their steps.
 
-        The payload — including pulling `brand` out of KeyCRM's custom fields —
-        is read by `core.landing_rows`. Step 05 hands the same rows to
-        Postgres, and brand is exactly the rule that must not acquire a second
-        reading: it is typed by a human into a custom field, 6% of goods have
-        none, and the dashboard's `Unknown` bucket is built on what this
-        returns.
-        """
+    async def upsert_products(self, products: List[Dict[str, Any]]) -> int:
+        """The whole product catalogue, as KeyCRM serves it; how many products
+        were written. The worker keeps the chain's record of its write
+        instants and the catalogue's history (`app.catalogue_versions`)."""
         if not products:
             return 0
+        from core import k2_executor
 
-        # К2 step 4: switched to Rust, the worker writes the catalogue live —
-        # the chain's record of its write instants, and the catalogue's
-        # history after it — and answers the count (`core/k2_executor.py`);
-        # None is Python's write, below.
-        from core import k2_executor, k2_journal
-
-        answer = await k2_executor.hand_over("products", products)
-        if answer is not None:
-            written = int(answer["products"])
-            logger.info(f"Upserted {written} products to Postgres (chain 6, Rust)")
-            return written
-
-        # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-        await k2_journal.record("products", products)
-
-        from core.landing_rows import product_rows
-
-        rows = product_rows(products)
-
-        # Chain 6: the parsed rows are the Postgres write
-        # (`core/pg_catalogue_write.py`) — after the parse, so a product is
-        # read one way. DuckDB's copy stopped at the chain's flip, and its
-        # writer went with step 14's S14-09.
-        from core import pg_catalogue_write
-
-        count = await pg_catalogue_write.upsert_products(rows)
-        logger.info(f"Upserted {count} products to Postgres (chain 6)")
-        return count
+        written = int((await k2_executor.hand_over("products", products))["products"])
+        logger.info(f"Upserted {written} products to Postgres (chain 6, Rust)")
+        return written
 
     async def upsert_categories(self, categories: List[Dict[str, Any]]) -> int:
-        """Insert or update categories from API response.
-
-        The payload is read by `core.landing_rows`, not here: step 05 hands the
-        same rows to Postgres, and a store that reads the payload for itself is
-        a second home for the rule (charter rule 1). `synced_at` stays local —
-        it is this copy's bookkeeping, not a fact about the category.
-        """
+        """The whole category tree, as KeyCRM serves it; how many categories
+        were written."""
         if not categories:
             return 0
+        from core import k2_executor
 
-        # К2 step 4: switched to Rust, the worker writes the tree live, the
-        # chain's record of its write instants included, and answers the count
-        # (`core/k2_executor.py`); None is Python's write, below.
-        from core import k2_executor, k2_journal
-
-        answer = await k2_executor.hand_over("categories", categories)
-        if answer is not None:
-            written = int(answer["categories"])
-            logger.info(f"Upserted {written} categories to Postgres (chain 6, Rust)")
-            return written
-
-        await k2_journal.record("categories", categories)
-
-        from core.landing_rows import category_rows
-
-        rows = category_rows(categories)
-
-        from core import pg_catalogue_write
-
-        count = await pg_catalogue_write.upsert_categories(rows)
-        logger.info(f"Upserted {count} categories to Postgres (chain 6)")
-        return count
+        written = int((await k2_executor.hand_over("categories", categories))["categories"])
+        logger.info(f"Upserted {written} categories to Postgres (chain 6, Rust)")
+        return written
 
     async def upsert_managers(self, managers: List[Dict[str, Any]]) -> int:
-        """Insert or update managers from KeyCRM API response.
+        """The managers, as KeyCRM serves them; how many were written.
 
         `is_retail` is seeded from RETAIL_MANAGER_IDS for managers we have
         never seen, and **left alone** for managers we already hold. It used
@@ -275,76 +229,20 @@ class AnalyticsStore(
         column unfixable: KeyCRM does not know whether a manager is retail,
         wholesale, internal or a blogger, so the only source for that is a
         human — and whatever a human set was overwritten within the minute.
-        The list has not grown since it was written; managers 3, 5, 6, 7, 10,
-        28, 34 and 40 have been selling into `sales_type='other'` ever since,
-        ₴3.1M of it, invisible on every page.
-
-        Args:
-            managers: List of manager/user dicts from KeyCRM API
-
-        Returns:
-            Number of managers upserted
         """
         if not managers:
             return 0
+        from core import k2_executor
 
-        # К2 step 4: switched to Rust, the worker writes the batch live and
-        # answers the step's count (`core/k2_executor.py`); None is Python's
-        # write, below.
-        from core import k2_executor, k2_journal
-
-        answer = await k2_executor.hand_over("managers", managers)
-        if answer is not None:
-            return int(answer["managers"])
-
-        await k2_journal.record("managers", managers)
-
-        # One reading of the payload for both stores (`core.landing_rows`):
-        # the name's fallbacks and the retail seed are spelled there once.
-        from core.landing_rows import manager_rows
-
-        rows = manager_rows(managers)
-
-        # Chain 5: the managers land in Postgres with their baselines
-        # (`core/pg_managers_write.py`). Since step 14's S14-11 nothing is
-        # asked first: DuckDB's branch, and the copy of it `replicate_managers`
-        # shipped after it, went with `KS_WRITE_MANAGERS`.
-        from datetime import timezone
-
-        from core import pg_managers_write
-
-        return await pg_managers_write.upsert_managers(
-            rows, set_at=datetime.now(timezone.utc))
+        return int((await k2_executor.hand_over("managers", managers))["managers"])
 
     # How many buyers the admin's sync-all hands over per portion
     # (`web/routes/api/admin.py`, `_sync_all_buyers`), each under the
     # heavy-job lock. It was DuckDB's transaction size — 6 500 buyers
     # committed in 22 s under the production 4 GB limit and 8 000 ran out of
-    # memory — and stays the portion the route takes the lock for; chain 4's
-    # own writer splits each portion again (`pg_buyers_write.WRITE_PORTION`).
+    # memory — and stays the portion the route takes the lock for; the worker
+    # splits it again, 500 a transaction.
     BUYER_WRITE_PORTION = 1000
-
-    async def upsert_buyers(self, buyers: List["Buyer"], *,
-                            skipped_out: Optional[List[int]] = None) -> int:
-        """Write buyers to Postgres — chain 4's writer
-        (`core/pg_buyers_write.py`), which writes the buyers, their contacts
-        and their gender verdicts in Postgres alone. `skipped_out` is filled
-        with the buyers Postgres would refuse, which the chain skips rather
-        than raising for.
-
-        Until step 14's S14-11 this wrote DuckDB in portions and mirrored each
-        portion to Postgres (`pg_buyers.mirror_buyers`) whenever the chain's
-        flag said duckdb; S14-00 made the answer `postgres`, a constant, and
-        S14-11 deleted the DuckDB tail (`_upsert_buyer_portion`) with the
-        flag.
-
-        Returns:
-            Number of buyers upserted
-        """
-        from core import pg_buyers_write
-
-        return await pg_buyers_write.upsert_buyers(
-            buyers or [], skipped_out=skipped_out)
 
     async def get_missing_buyer_ids(self, limit: int = 100) -> List[int]:
         """Get buyer IDs from orders that need syncing.
@@ -385,10 +283,9 @@ class AnalyticsStore(
                 ORDER BY has_return DESC, latest_order DESC, buyer_id DESC
                 LIMIT ?
             """
-        # Postgres, and nowhere else (step 14, S14-07). Chain 4 writes the
-        # buyers there (`core/pg_buyers_write.py`), so DuckDB's copy has
-        # stopped, and selecting from it would fetch the same buyers from
-        # KeyCRM every hour for ever. Neither the chain's mode nor
+        # Postgres, and nowhere else (step 14, S14-07). The buyers are written
+        # there alone, so DuckDB's copy has stopped, and selecting from it
+        # would fetch the same buyers from KeyCRM every hour for ever. Neither the chain's mode nor
         # `KS_READ_BUYER_SYNC` is asked any more: the first is `postgres`, a
         # constant since S14-00, and the second chose DuckDB before it. No
         # fallback — `core/pg_buyer_sync_read.py` says why, and where a

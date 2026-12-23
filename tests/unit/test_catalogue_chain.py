@@ -30,6 +30,8 @@ from core import pg_chain_invariants as inv
 from core import write_chains
 from core.landing_rows import CategoryRow, ProductRow, product_rows
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 UTC = timezone.utc
 
@@ -270,11 +272,10 @@ class TestTheFullCatalogueContract:
     left out read as retired. Walked, never listed: a new caller fails here."""
 
     @pytest.mark.parametrize("attr", ["upsert_products", "upsert_categories"])
-    def test_the_writer_is_reached_from_the_repository_alone(self, attr):
-        # `core/store.py` since step 14's S14-18 (`core/duckdb_store.py`
-        # before it, then a shim of the name until the final stage).
-        assert _walk_callers(attr, on="pg_catalogue_write") == {
-            ("core/store.py", attr)}
+    def test_pythons_writer_is_reached_from_nowhere(self, attr):
+        """The Rust worker writes the catalogue (К2 step 5c): the store's two
+        methods hand it over, and nothing calls Python's writer."""
+        assert _walk_callers(attr, on="pg_catalogue_write") == set()
 
     @pytest.mark.parametrize("attr,sites", [
         # `incremental_sync` wrote the products itself on DuckDB's path, until

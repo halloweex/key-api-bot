@@ -34,6 +34,8 @@ from tests.helpers.orders_sync import (
 )
 from tests.integration.pg_tab_seed import needs_postgres
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 
 AS_OF = datetime(2026, 8, 24, 3, 0, tzinfo=timezone.utc)
 START, END = date(2026, 5, 26), date(2026, 8, 24)

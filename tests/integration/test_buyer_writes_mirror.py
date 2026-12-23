@@ -26,13 +26,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 
+from core import pg_buyers_write
 from core.store import AnalyticsStore
 from core.models import Buyer
 
 asyncpg = pytest.importorskip("asyncpg")
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 STATES = ("bronze.buyers", "bronze.buyer_contacts")
 
@@ -78,8 +80,8 @@ async def stores(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_a_changed_buyer_reaches_postgres(stores):
     store, pool = stores
-    await store.upsert_buyers([_buyer("Олена Стара", ["+380500000001", "+380500000002"])])
-    await store.upsert_buyers([_buyer("Олена Нова", ["+380500000003"])])   # sync-all's call
+    await pg_buyers_write.upsert_buyers([_buyer("Олена Стара", ["+380500000001", "+380500000002"])])
+    await pg_buyers_write.upsert_buyers([_buyer("Олена Нова", ["+380500000003"])])   # sync-all's call
 
     async with pool.acquire() as conn:
         name = await conn.fetchval("SELECT full_name FROM bronze.buyers WHERE id = 9500001")

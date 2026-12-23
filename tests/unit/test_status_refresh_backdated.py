@@ -31,6 +31,8 @@ from tests.helpers.orders_sync import (
     keycrm_serving_orders, order_payload, orders_held, orders_in_postgres, versions_of)
 from tests.pg_orders_seed import insert_orders, needs_pg, pg_orders  # noqa: F401 — the fixture
 
+pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
+
 KYIV = ZoneInfo("Europe/Kyiv")
 
 

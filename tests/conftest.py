@@ -286,3 +286,16 @@ def admin_client(monkeypatch):
          "auth_date": str(int(time.time()))}, role="admin")))
     yield client
     limiter.reset()
+
+
+@pytest.fixture
+def the_worker_stands_in(monkeypatch):
+    """A К2 batch written by `tests/helpers/worker_stand_in.py` in the Rust
+    worker's place: no worker runs in this suite, and nothing else writes
+    К2's landings. For a module that drives the steps to the database:
+    `pytestmark = pytest.mark.usefixtures("the_worker_stands_in")`."""
+    from core import k2_executor
+    from tests.helpers.worker_stand_in import hand_over
+
+    monkeypatch.setattr(k2_executor, "hand_over", hand_over)
+    monkeypatch.setattr(k2_executor, "_seen_waiting", set())

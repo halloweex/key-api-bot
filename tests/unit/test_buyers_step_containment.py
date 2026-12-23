@@ -26,18 +26,6 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo(DEFAULT_TIMEZONE)
 
 
-@pytest.fixture(autouse=True)
-def _not_switched(monkeypatch):
-    """The buyers' write is the store's, as with `executor:k2:buyers` unset.
-    The hand-over reads that switch from Postgres (`core.k2_executor`), which
-    this module stands in for: unpatched, the suite's Postgres in CI would
-    open the process's pool on one test's event loop for the next to inherit.
-    The hand-over's own tests are `test_k2_buyers_live.py`."""
-    from core import k2_executor
-
-    monkeypatch.setattr(k2_executor, "hand_over", AsyncMock(return_value=None))
-
-
 class _Buyer:
     def __init__(self, bid, birthday=None):
         self.id = bid
@@ -58,15 +46,20 @@ def _service(monkeypatch, *, upsert=None, getter=None):
     store.get_last_sync_time = getter or AsyncMock(side_effect=lambda k: due.get(k, stale))
     store.set_last_sync_time = AsyncMock()
     store.get_missing_buyer_ids = AsyncMock(return_value=[3, 1, 2])
-    store.upsert_buyers = upsert or AsyncMock(return_value=3)
+    # The step's one write call: the worker's, stood in for.
+    store.land_buyers = upsert or AsyncMock(return_value=3)
+    monkeypatch.setattr(mod, "land_buyers", store.land_buyers)
     store.mark_warehouse_dirty = AsyncMock()
     store.refresh_sku_inventory_status = AsyncMock(return_value=0)
     store.record_sku_inventory_snapshot = AsyncMock()
     store.record_inventory_snapshot = AsyncMock()
 
+    async def fetch(ids, *, errors_out=None, raw_out=None):
+        raw_out.extend({"id": bid} for bid in ids)
+        return [_Buyer(2), _Buyer(3, "0000-00-00"), _Buyer(1)]
+
     client = MagicMock()
-    client.fetch_buyers_by_ids = AsyncMock(
-        return_value=[_Buyer(2), _Buyer(3, "0000-00-00"), _Buyer(1)])
+    client.fetch_buyers_by_ids = AsyncMock(side_effect=fetch)
     monkeypatch.setattr(mod, "get_async_client", AsyncMock(return_value=client))
 
     svc = SyncService(store=store)
@@ -149,7 +142,7 @@ class TestAFailedWriteIsContained:
 
         async def upsert(buyers, skipped_out=None):
             if refusal == "every_buyer_skipped":
-                skipped_out.extend(b.id for b in buyers)
+                skipped_out.extend(answer["id"] for answer in buyers)
                 return 0
             raise asyncpg.exceptions.NumericValueOutOfRangeError("out of range")
 
@@ -218,7 +211,7 @@ class TestAKeyCRMOutageIsAFailureNotAnEmptySelection:
         assert state.consecutive_failures == 0          # KeyCRM: the age pages
         assert svc._buyers_retry_in() is not None
         assert not _buyers_stamped(store)
-        store.upsert_buyers.assert_not_awaited()
+        store.land_buyers.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_every_buyer_gone_is_an_empty_selection_not_an_outage(
@@ -252,8 +245,8 @@ class TestAKeyCRMOutageIsAFailureNotAnEmptySelection:
 
         await svc.incremental_sync()
 
-        written = store.upsert_buyers.await_args.args[0]
-        assert [b.id for b in written] == [1, 3]
+        written = store.land_buyers.await_args.args[0]
+        assert [answer["id"] for answer in written] == [1, 3]
         assert _buyers_stamped(store)      # buyer 2 is still missing: re-selected
 
     @pytest.mark.asyncio
@@ -348,7 +341,7 @@ class TestTheStepItself:
         svc, store, client = _service(monkeypatch)
         await svc.sync_missing_buyers()
         assert client.fetch_buyers_by_ids.await_args.args[0] == [1, 2, 3]
-        assert [b.id for b in store.upsert_buyers.await_args.args[0]] == [1, 2, 3]
+        assert [a["id"] for a in store.land_buyers.await_args.args[0]] == [1, 2, 3]
 
     @pytest.mark.asyncio
     async def test_a_success_records_what_it_did(self, monkeypatch):

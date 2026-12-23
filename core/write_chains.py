@@ -51,6 +51,20 @@ WRITE_CHAINS = (pg_inventory_write, pg_expenses_write, pg_goals_write,
                 pg_weekly_ledger_write, pg_traffic_ledger_write)
 
 
+# The chain each of К2's landings writes (`core.k2_journal.LANDINGS`): the
+# Rust worker writes the batch and checks this chain's owner rows, which it
+# may not write itself (`k2_live::owned`).
+LANDING_CHAINS: Dict[str, ModuleType] = {
+    "expense-types": pg_expense_types_write,
+    "managers": pg_managers_write,
+    "categories": pg_catalogue_write,
+    "products": pg_catalogue_write,
+    "offers": pg_inventory_write,
+    "stocks": pg_inventory_write,
+    "orders": pg_orders_write,
+    "buyers": pg_buyers_write,
+}
+
 # The analysts' captures (revision 0036): each capture table and the one
 # module that writes it, read off `core.analytics_captures.CAPTURES`.
 # Deliberately NOT a chain's `CHAIN_TABLES` (the design's §3.3): a chain's

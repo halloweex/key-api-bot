@@ -165,50 +165,41 @@ ORDERS_WATERMARK_TIMEOUT_S = 10
 
 async def land_orders(orders: list, *, force_update: bool = False,
                       skip_products: bool = False) -> tuple:
-    """Chain 3's write of one batch: `(UpsertResult, expense_count)`, what
-    `pg_orders_write.upsert_orders_with_expenses` returns, whoever wrote it.
+    """Chain 3's write of one batch, for every order step: what the write did
+    and how many expenses are in their state, `(UpsertResult, expense_count)`.
 
-    К2 step 4: while `executor:k2:orders` says rust, the Rust worker writes
-    the batch live — the decision under lock, the versions archived, the
-    expenses deleted and kept, the watermarks and the derivation's mark — and
-    its answer is read back as the writer's own (`core/k2_executor.py`,
-    `pg_orders_write.result_of_live_answer`). None — not switched, a batch it
-    leaves to Python — is Python's write, below, as before step 4. An empty
-    batch is Python's without asking: the writer answers it without a
-    connection. Raises what the writer raises, and since step 5b
-    `k2_executor.BatchWaits` — the worker has a batch of orders unanswered,
-    and this one is fetched again — and `k2_executor.BatchRefused`.
+    The Rust worker writes it — the decision under lock, the versions
+    archived, the expenses KeyCRM dropped deleted and kept, the watermarks and
+    the derivation's mark — and this reads its answer back
+    (`core/k2_executor.py`, `pg_orders_write.result_of_live_answer`). An
+    empty batch is answered without it. Raises `k2_executor.BatchWaits` — the
+    worker has a batch of orders unanswered, and this one is fetched again —
+    `k2_executor.BatchRefused`, and what the hand-over raises.
 
     The orders an earlier batch left with the worker wrote once Python had
     stopped waiting (`k2_executor.LATE`) count among this batch's
     `changed_ids`, which the adaptive backoff reads.
     """
-    from core import k2_journal, pg_orders_write
+    from core import pg_orders_write
 
-    if orders:
-        answer = await k2_executor.hand_over(
-            "orders", orders, force_update=force_update, skip_products=skip_products)
-        if answer is not None:
-            result, expense_count = pg_orders_write.result_of_live_answer(answer)
-            late = late_changed_ids(answer, result.changed_ids)
-            if late:
-                logger.info("К2: %d order(s) the worker wrote late count with this batch",
-                            len(late))
-                result = replace(result, changed_ids=[*result.changed_ids, *late])
-            logger.info(
-                "Upserted %d orders to Postgres (chain 3, Rust: written=%d, "
-                "skipped_unchanged=%d, deferred_to_full_sync=%d, expenses=%d, "
-                "expenses_deleted=%d)", result.count, len(result.changed_ids),
-                result.skipped_unchanged, result.deferred_to_full_sync, expense_count,
-                result.expenses_deleted)
-            return result, expense_count
-
-    # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`).
-    await k2_journal.record("orders", orders, force_update=force_update,
-                            skip_products=skip_products)
-    return await pg_orders_write.upsert_orders_with_expenses(
-        orders, force_update=force_update, skip_products=skip_products,
-    )
+    if not orders:
+        return pg_orders_write.UpsertResult(
+            count=0, changed_ids=[], skipped_unchanged=0, failed=0), 0
+    answer = await k2_executor.hand_over(
+        "orders", orders, force_update=force_update, skip_products=skip_products)
+    result, expense_count = pg_orders_write.result_of_live_answer(answer)
+    late = late_changed_ids(answer, result.changed_ids)
+    if late:
+        logger.info("К2: %d order(s) the worker wrote late count with this batch",
+                    len(late))
+        result = replace(result, changed_ids=[*result.changed_ids, *late])
+    logger.info(
+        "Upserted %d orders to Postgres (chain 3, Rust: written=%d, "
+        "skipped_unchanged=%d, deferred_to_full_sync=%d, expenses=%d, "
+        "expenses_deleted=%d)", result.count, len(result.changed_ids),
+        result.skipped_unchanged, result.deferred_to_full_sync, expense_count,
+        result.expenses_deleted)
+    return result, expense_count
 
 
 def late_changed_ids(answer: dict, changed_ids: list) -> list:
@@ -224,48 +215,38 @@ def late_changed_ids(answer: dict, changed_ids: list) -> list:
     return late
 
 
-async def land_buyers(store, answers: list, buyers: list, *, skipped_out: list) -> int:
-    """Chain 4's write of the buyers step's batch: how many buyers were
-    written, the ids it skipped appended to `skipped_out` — what
-    `AnalyticsStore.upsert_buyers` returns and fills, whoever wrote.
+async def land_buyers(answers: list, *, skipped_out: list) -> int:
+    """Chain 4's write of one batch of buyers: how many were written, the ids
+    it skipped appended to `skipped_out`.
 
-    `answers` are KeyCRM's answers as they came, `buyers` the step's reading
-    of them. К2 step 4: while `executor:k2:buyers` says rust, the Rust worker
-    writes the answers live — the buyers, their contacts, the derivation's
-    mark, and each buyer's gender verdict decided in the same transaction by
-    the classifier's Rust copy — and its answer is read back as the writer's
-    own (`core/k2_executor.py`, `pg_buyers_write.result_of_live_answer`).
-    None — not switched, a batch it leaves to Python, a worker that is down —
-    is Python's write, below, as before step 4: journalled for the shadow,
-    then written. A batch with no answers to hand over is Python's without
-    asking (only a stand-in for KeyCRM gives the step buyers without them).
-    Raises what the writer raises, and since step 5b `k2_executor.BatchWaits`
-    and `k2_executor.BatchRefused` (`land_orders`). A late answer is said: the
-    buyers it wrote are in the table, which is all the step's selection reads.
+    `answers` are KeyCRM's payloads as they came. The Rust worker writes them —
+    the buyers, their contacts, the derivation's mark, and each buyer's gender
+    verdict decided in the same transaction by the classifier's Rust copy —
+    and this reads its answer back (`core/k2_executor.py`,
+    `pg_buyers_write.result_of_live_answer`). No answers are no batch, and
+    nothing is handed over. Raises what `land_orders` raises. A late answer is
+    said: the buyers it wrote are in the table, which is all the step's
+    selection reads.
 
-    Only the buyers step comes here. The admin's sync of every buyer writes
-    through the store in portions of its own, is not journalled, and stays
-    Python's.
+    The one write of buyers, with two callers: the buyers step, and the
+    admin's sync of every buyer, a portion at a time
+    (`web.routes.api.admin._sync_all_buyers`). Both hold the heavy-job lock.
+    `tests/unit/test_sync_all_buyers_hands_over.py` walks for a third way in.
     """
-    from core import k2_journal, pg_buyers_write
+    from core import pg_buyers_write
 
-    if answers:
-        answer = await k2_executor.hand_over("buyers", answers)
-        if answer is not None:
-            late = answer.get(k2_executor.LATE) or ()
-            if late:
-                logger.info("К2: the worker wrote %d batch(es) of buyers late: %s",
-                            len(late), [a.get("buyers") for a in late])
-            written, skipped = pg_buyers_write.result_of_live_answer(answer)
-            skipped_out.extend(skipped)
-            logger.info("Upserted %d buyers to Postgres (chain 4, Rust: skipped=%d)",
-                        written, len(skipped))
-            return written
-
-    # What the Rust worker replays into its shadow (К2, `core/k2_journal.py`):
-    # KeyCRM's answers, which its port reads the way this step does.
-    await k2_journal.record("buyers", answers)
-    return await store.upsert_buyers(buyers, skipped_out=skipped_out)
+    if not answers:
+        return 0
+    answer = await k2_executor.hand_over("buyers", answers)
+    late = answer.get(k2_executor.LATE) or ()
+    if late:
+        logger.info("К2: the worker wrote %d batch(es) of buyers late: %s",
+                    len(late), [a.get("buyers") for a in late])
+    written, skipped = pg_buyers_write.result_of_live_answer(answer)
+    skipped_out.extend(skipped)
+    logger.info("Upserted %d buyers to Postgres (chain 4, Rust: skipped=%d)",
+                written, len(skipped))
+    return written
 
 
 class OrdersStepState:
@@ -740,12 +721,10 @@ class SyncService:
         Returns:
             Tuple of (order_count, expense_count)
 
-        Chain 3 (`core/pg_orders_write.py`): the orders and their expenses
-        are written to Postgres in one transaction. Raises what the chain
-        raises (OD-13 (a)). DuckDB's two writers, and the mirror of what they
-        wrote, went with step 14's S14-09. Every order step reaches the write
-        through here and `land_orders`, where К2 step 4 hands it to the Rust
-        worker once `executor:k2:orders` says rust.
+        Chain 3: the orders and their expenses are written to Postgres in one
+        transaction, by the Rust worker, and every order step reaches the
+        write through here and `land_orders`. Raises what that raises
+        (OD-13 (a)): there is no second store and no second writer.
         """
         result, expense_count = await land_orders(
             orders, force_update=force_update, skip_products=skip_products)
@@ -930,9 +909,8 @@ class SyncService:
             logger.info(f"Fetching {len(missing_ids)} missing buyers from KeyCRM...")
             client = await get_async_client()
             fetch_errors: list = []
-            # KeyCRM's answers as they came, for the К2 journal and the
-            # worker's live write: its port reads them the way this step does
-            # (`core/k2_journal.py`, `land_buyers`).
+            # KeyCRM's answers as they came: what the worker is handed, and
+            # reads the way this step does (`land_buyers`).
             answers: list = []
             buyers = await client.fetch_buyers_by_ids(
                 missing_ids, errors_out=fetch_errors, raw_out=answers)
@@ -958,13 +936,10 @@ class SyncService:
                     "written and the failed ids stay selected for next time")
 
             if buyers:
-                # Chain 4 writes Postgres alone, portion by portion, and a
-                # buyer Postgres would refuse is skipped by id rather than
-                # failing the batch. `land_buyers` hands the answers to the
-                # Rust worker while `executor:k2:buyers` says rust, and is
-                # the store's write, journalled for the shadow, otherwise.
+                # Portion by portion, and a buyer Postgres would refuse is
+                # skipped by id rather than failing the batch.
                 skipped: list = []
-                count = await land_buyers(self.store, answers, buyers, skipped_out=skipped)
+                count = await land_buyers(answers, skipped_out=skipped)
                 if not count and skipped:
                     raise BuyersRefused(
                         f"all {len(skipped)} buyer(s) fetched were refused by "

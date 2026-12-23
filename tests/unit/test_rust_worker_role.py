@@ -111,7 +111,7 @@ LIVE_WRITE_GRANTED = {
     if re.search(r"\b(?:INSERT|UPDATE|DELETE)\b", privileges)
     for name in clause.split(",")}
 # The landings the worker writes live, as Python names them
-# (`core.k2_executor.LIVE_LANDINGS`), and the renderings of each module's live
+# (`core.k2_journal.LANDINGS`), and the renderings of each module's live
 # constants its live write uses. Any other rendering of a live table is a
 # write nothing granted and nothing hands over.
 LIVE_WRITES = {
@@ -268,9 +268,9 @@ def test_k2s_shadows_and_journal_are_the_revisions():
                 assert any(rendered_live in mine for mine in ported), (module, rendered_live)
     # A live write is handed over only for a landing Python knows the worker
     # writes, and every live table such a write names is granted by 0042.
-    from core import k2_executor
+    from core import k2_journal
 
-    assert set(k2_executor.LIVE_LANDINGS) == {landing for landing, _ in LIVE_WRITES.values()}
+    assert set(k2_journal.LANDINGS) == {landing for landing, _ in LIVE_WRITES.values()}
     for module in LIVE_WRITES:
         source = _module_source(module)
         for table in re.findall(r'^pub const LIVE_[A-Z_]*: &str = "([a-z_]+\.[a-z_]+)";',

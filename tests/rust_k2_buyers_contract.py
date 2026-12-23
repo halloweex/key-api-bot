@@ -64,14 +64,17 @@ CLAIM = "<chain_latch.claim>"
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
-async def run_step(payloads: List[Any]) -> Dict[str, Any]:
+async def run_step(payloads: List[Any], hand_over: Any = None) -> Dict[str, Any]:
     """What the buyers step does with KeyCRM's answers `payloads`: the count
     it returns, or the class of the failure it records.
 
     The step, its fetch's filter, `Buyer.from_api`, the sort and the writer
     are the app's. Around them: the selection names one id per answer, KeyCRM
-    serves the answers in that order, and the watermark's stamp is not
-    written. The writer reaches whatever `core.pg.get_pool` gives."""
+    serves the answers in that order, the watermark's stamp is not written,
+    and the hand-over is `hand_over`, Python's own write unless one is given
+    (`tests/helpers/worker_stand_in.py`). The writer reaches whatever
+    `core.pg.get_pool` gives."""
+    from tests.helpers import worker_stand_in
     from core.keycrm import KeyCRMClient
     from core.store import AnalyticsStore
     from core.sync_service import SyncService
@@ -87,6 +90,7 @@ async def run_step(payloads: List[Any]) -> Dict[str, Any]:
             patch.object(store, "get_missing_buyer_ids",
                          AsyncMock(return_value=list(range(len(payloads))))), \
             patch.object(store, "set_last_sync_time", AsyncMock()), \
+            patch("core.k2_executor.hand_over", hand_over or worker_stand_in.hand_over), \
             patch("core.sync_service.get_async_client", AsyncMock(return_value=client)):
         written = await service.sync_missing_buyers()
     error = service.buyer_sync_state.last_error_class

@@ -103,14 +103,14 @@ by them).
 
 THE RUST WORKER'S WRITE (К2 STEP 4)
 
-While a person has `executor:k2:buyers` saying rust, the buyers step hands
-KeyCRM's answers to the Rust worker in place of this writer
-(`core.sync_service.land_buyers`). The worker writes them as `upsert_buyers`
+While a person has `executor:k2:buyers` saying rust, the buyers step and the
+admin's sync of every buyer hand KeyCRM's answers to the Rust worker in place
+of this writer (`core.sync_service.land_buyers`). The worker writes them as `upsert_buyers`
 does — the same portions and transactions, the verdicts decided by the
 classifier's Rust copy (`gender.rs`) in each portion's transaction — and its
 answer is read back as this writer's return (`result_of_live_answer`). A
-batch it leaves to Python is written here, as before. The admin's sync of
-every buyer, the hourly `derive_gender_pg` and `scripts/backfill_gender.py`
+batch it leaves to Python is written here, as before. The hourly
+`derive_gender_pg` and `scripts/backfill_gender.py` write verdicts alone and
 are not handed over: they stay Python's.
 """
 from __future__ import annotations

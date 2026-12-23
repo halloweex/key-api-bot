@@ -33,7 +33,8 @@ import pytest_asyncio
 from core import pg_orders_write as chain
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 BASE = 990_700
 GOOD, NO_PRICE, BAD_TOTAL, NO_QTY = BASE, BASE + 1, BASE + 2, BASE + 3

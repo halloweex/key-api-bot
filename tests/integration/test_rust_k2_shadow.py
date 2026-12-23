@@ -27,9 +27,10 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from core import k2_journal
+from core import k2_executor, k2_journal
 from core import rust_k2_shadow as shadow
 from tests import migration_replay as replay
+from tests.helpers import worker_stand_in
 from tests.integration import test_rust_k2_buyers as k2_buyers
 from tests.integration import test_rust_k2_categories as k2_categories
 from tests.integration import test_rust_k2_expense_types as k2_types
@@ -93,11 +94,23 @@ async def stores(monkeypatch):
                 await conn.execute(grant)
     await _clean(pool)
     monkeypatch.setenv(k2_journal.SHADOW_ENV, "ch_sync,k2")
+    monkeypatch.setattr(k2_executor, "hand_over", _journalled_and_written)
     with patch("core.pg.get_pool", new=AsyncMock(return_value=pool)), \
             patch("core.pg.require_revision", new=AsyncMock()):
         yield pool
     await _clean(pool)
     await pool.close()
+
+
+async def _journalled_and_written(landing: str, payloads: List[Any], *,
+                                  force_update: bool = False,
+                                  skip_products: bool = False) -> Dict[str, Any]:
+    """A batch as the shadow's nights had it: journalled for the replay, then
+    written by Python. Nothing in the app does either since step 5c."""
+    await k2_journal.record(landing, payloads, force_update=force_update,
+                            skip_products=skip_products)
+    return await worker_stand_in.hand_over(landing, payloads, force_update=force_update,
+                                           skip_products=skip_products)
 
 
 def _replay() -> Dict[str, Any]:
@@ -155,7 +168,7 @@ async def _write_everything(phase: int) -> None:
         refreshed = [{**o, "status_id": 19} for o in orders[:5]]
         await service._upsert_orders_with_expenses(refreshed, force_update=True,
                                                    skip_products=True)
-    written = await run_step(buyers)
+    written = await run_step(buyers, _journalled_and_written)
     assert written.get("written"), written
 
 

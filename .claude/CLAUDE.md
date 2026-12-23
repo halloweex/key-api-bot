@@ -564,8 +564,11 @@ only through that revision's own module, and an older migrate image has none.
    worker's journal, which hold nothing the live tables do not). For one
    between 0041's and 0042's, `… alembic downgrade 0041_k2_shadow`, which
    revokes the worker's live grants and drops two columns of its journal
-   (0042, К2's live write): set every `executor:k2:*` switch back to
-   `python` first. For one between 0042's and 0043's, `… alembic downgrade
+   (0042, К2's live write). An image that knows the switch, 0042's and up to
+   К2 step 5c, writes a landing itself once `executor:k2:<landing>` says
+   `python`: set them with that image's own `scripts/job_executor.py` once it
+   runs, because a web since step 5c refuses to. For one between 0042's and
+   0043's, `… alembic downgrade
    0042_k2_live`. In every case the ad spend imported from Meta (0043,
    three tables) stays, an image below 0043 has no import and no
    `/api/marketing/ad-spend`, and the next run of a 0043 image after the
@@ -574,8 +577,8 @@ only through that revision's own module, and an older migrate image has none.
    0043_ad_spend`. Every step down through 0044 drops the two functions
    through which the worker keeps the catalogue's record and revokes its
    grants on the catalogue's history (0044, the catalogue written live):
-   set `executor:k2:categories` and `executor:k2:products` back to
-   `python` first.
+   `executor:k2:categories` and `executor:k2:products` are among the ones to
+   set to `python` in the older image.
 2. **The images, at once**: tag the target as `latest` for web, bot and
    migrate — `…:rollback-step14`, or `docker pull …/keycrm-<image>:<VERSION>`
    for an earlier version by number, which every deploy pushes beside
@@ -696,7 +699,7 @@ Five jobs of the web scheduler, every ten minutes on the clock
 
 | Job | Watches | An incident when |
 |---|---|---|
-| `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 230 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`); 350 until the page GTM left on 2026-12-21 |
+| `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 140 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`); 350 until 2026-12-21, 230 until the GTM custom pixel was disconnected on 2026-12-23 |
 | `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, **off**) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
 | `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-24 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
 | `checkout_script_watch` (`KS_CHECKOUT_WATCH_SCRIPT`, on) | the shop's cart page as this server gets it: the `<script>` tags that load Chekly's script | not exactly one, 2 readings in a row (`KS_CHECKOUT_SCRIPT_FAILURES`) |
@@ -2743,7 +2746,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
   the worker's. The worker's copy is judged at night by
   `rust_shadow_check`, which reads the live copy against Postgres whenever
   the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
-- **К2's shadow** (revision 0041, the Rust plan's К2 step 3). While
+- **К2's shadow** (revision 0041, the Rust plan's К2 step 3). **Nothing
+  feeds it since step 5c**: Python has no К2 writer whose batches could be
+  journalled, every landing is the worker's, and the night compares nothing
+  and reads the live batches alone. What follows is how it worked. While
   `KS_WORKER_SHADOW` lists `k2` (web and the worker read the same `.env`),
   every call of a К2 writer — the eight `upsert_*` and the buyers step's
   answers from KeyCRM — is journalled before it writes (`core/k2_journal.py`:
@@ -2757,118 +2763,92 @@ to a Rust worker on its own, and no job runs in two processes at once.
   shadows under the writers' leases; nothing is replayed before it.
   `rust_k2_shadow_check` holds the same leases, lets the worker catch up and
   compares every pair and the movements since the seed; after a judged night
-  it deletes what the previous night compared. The admin's sync of every
-  buyer and the UTM comment restore write outside the journal: a run of
-  either during the shadow shows up as a difference, and is cured by a seed.
-- **К2's live write** (revision 0042, К2 step 4). Fetching from KeyCRM and
-  the sync's schedule stay Python's until К5; what moves is the write, one
-  landing at a time. A landing is switched by a person, live, with nothing
-  deployed: `docker exec keycrm-web python /app/scripts/job_executor.py set
-  k2:<landing> rust`, and back with `python` (the row `executor:k2:<landing>`
-  of `meta.chain_watermarks`, K0's shape; `show` lists them). The script
-  refuses a landing the worker does not write live
-  (`core.k2_executor.LIVE_LANDINGS`: `expense-types`, `managers`, `categories`,
-  `products`, `offers`, `stocks`, `orders` and `buyers`, all eight of К2's
-  landings since chain 4's buyers). A switched
-  writer journals its batch `live` and waits for the answer; the worker's
-  live loop (`k2_live.rs`, in `run`) looks every second and claims the
-  oldest live batch it may — one left with it (`waits`, step 5b) at any age,
-  any other only while younger than 30 s
-  (`claimed_at`), re-reads the switch and the revision, checks the chain's
-  owner rows instead of claiming them, writes it as Python's writer does and
-  stamps its answer, which Python returns as its own. A catalogue write
-  (revision 0044) keeps chain 6's record of its write instants, the row
-  `writes:<table>`, through two SECURITY DEFINER functions that run Python's
-  own record statements on that row alone and only the worker's login may
-  call (`meta.k2_catalogue_record_open`/`_close`, `k2_catalogue.rs`); after
-  a products write commits, the worker keeps the catalogue's history,
-  `app.catalogue_versions`, as Python does and by the same
-  `KS_ANALYTICS_CAPTURES` (`catalogue_versions.rs`), and a history that
-  fails is stamped on its row and said at ERROR, never refusing the batch.
+  it deletes what the previous night compared. The UTM comment restore writes
+  outside the journal: a run of it during the shadow shows up as a
+  difference, and is cured by a seed.
+- **К2's landings are written by the Rust worker alone** (revision 0042, К2
+  step 4; with no Python write behind it since step 5c, 2026-12). Fetching
+  from KeyCRM and the sync's schedule stay Python's until К5; what the worker
+  has is the write of all eight landings (`core.k2_journal.LANDINGS`):
+  `expense-types`, `managers`, `categories`, `products`, `offers`, `stocks`,
+  `orders` with their lines and expenses, and `buyers`. A step hands its
+  batch over (`core.k2_executor.hand_over`): it journals the batch `live` in
+  `meta.k2_journal` and waits. The worker's live loop (`k2_live.rs`, in
+  `run`) looks every second and claims the oldest live batch it may
+  (`claimed_at`), re-reads the landing's row and the revision, checks the
+  chain's owner rows, writes the batch with every side effect the landing
+  has, and stamps its answer, which the step returns as its own write's.
+  Every other writer of these tables is a repair or a fact KeyCRM does not
+  serve, and stays Python's: a manager's classification and statistics
+  (`pg_managers_write`), the stock photographs (`pg_inventory_write`), the
+  comment and discount restores and the misses' ledger (`pg_orders_write`),
+  the hourly gender verdicts (`pg_buyers_write`).
+  A catalogue write (revision 0044) keeps chain 6's record of its write
+  instants, the row `writes:<table>`, through two SECURITY DEFINER functions
+  that run the record's statements on that row alone and only the worker's
+  login may call (`meta.k2_catalogue_record_open`/`_close`,
+  `k2_catalogue.rs`); after a products write commits, the worker keeps the
+  catalogue's history, `app.catalogue_versions`, by `KS_ANALYTICS_CAPTURES`
+  (`catalogue_versions.rs`), and a history that fails is stamped on its row
+  and said at ERROR, never refusing the batch.
   The inventory chain's two (`landing/offers.rs`, `landing/stocks.rs`)
-  check all six of its owner rows, as each of Python's two writes claims
-  all six, and a stocks write names its movements from the live allocator,
-  `app.stock_movements_id_seq`, after Python's floor puts it above every
-  stored id: one writer of `app.stock_movements` at a time, and the
-  landing's switch says which. Revision 0042's grants cover both; nothing
-  is added. Switch `stocks` before `offers`, or both in one sitting: the
-  stocks shadow reads the offers' shadow for each movement's product, a
-  switched landing's shadow is fed no longer, and with `offers` alone
-  switched an offer new since would show at night as
-  `rust_k2_movements_differ`, a difference of the shadow and not of the
-  live tables.
+  check all six of its owner rows, and a stocks write names its movements
+  from the live allocator, `app.stock_movements_id_seq`, after a floor puts
+  it above every stored id: one writer of `app.stock_movements`.
   The orders (chain 3, `landing/orders/live.rs`) are handed over at the one
   call every order step makes, `core.sync_service.land_orders`: the minute's
   window, the full sync's chunks, the 05:15 refresh and the repairs by id,
-  under the locks they already hold. The worker runs Python's transaction
-  statement for statement: the read before the latch (an idle batch answers
-  from it, no owner row looked at), the 60 s statement timeout, chain 3's
-  four owner rows checked, the decision under lock, the stale expenses
-  deleted and kept in `app.expense_deletions` with their stamp (by
-  `KS_ANALYTICS_CAPTURES`), the expenses written, the headers, a version of
-  every header that moved archived in `app.order_versions` by Python's own
-  statement, the lines, the watermarks and the derivation's mark in a
-  savepoint inside a savepoint. Its answer is `UpsertResult` and the
-  expenses in their state, read back as the writer's own return
-  (`pg_orders_write.result_of_live_answer`); its refused orders are under
-  `refused_orders`, never `refused`, the protocol's word. Since К2 step 5
-  an order refused costs that order alone: one Python's parse or judgement
-  refuses is answered `[id, why]` and the rest written, in Python's words
-  (`_row_refusal`, `pg_numeric.refusal`, held by `contract/orders.json`)
-  and, where Python's are CPython's exception text, the worker's own behind
-  the same `unparseable: ` — nothing parses them; the repairs ledger them in
+  under the locks they already hold. The worker reads before the latch (an
+  idle batch answers from it, no owner row looked at), then in one
+  transaction checks chain 3's four owner rows, decides under lock, deletes
+  the stale expenses and keeps them in `app.expense_deletions` with their
+  stamp (by `KS_ANALYTICS_CAPTURES`), writes the expenses and the headers,
+  archives a version of every header that moved in `app.order_versions`,
+  writes the lines, the watermarks and the derivation's mark in a savepoint
+  inside a savepoint. Its answer is `UpsertResult` and the expenses in their
+  state (`pg_orders_write.result_of_live_answer`); its refused orders are
+  under `refused_orders`, never `refused`, the protocol's word. An order
+  refused costs that order alone, answered `[id, why]` and the rest written;
+  nothing parses the words, and the repairs ledger them in
   `app.order_backfill_misses` behind `Postgres refused: `. An order holding
   a value the port does not read (`discount_data` with two keys that are one
-  without NUL or a whole number of 2^63 or more), which Python writes, is
-  refused alone, `unparseable by this port: …`, and counted unparseable. A
-  capture of the deleted expenses that fails is rolled back alone, stamped
-  on `capture.app.expense_deletions` in sqlx's words, and the write goes on,
-  as Python's. It refuses a batch whose JSON serde_json does not read, an
-  expense listing under an order id past int4, and a batch Python's write
-  raises on, which since step 5b nobody writes (below). Revision 0042's grants
-  cover it; nothing is added. Orders are switched only after seven clean
-  nights of their shadow, and never before the owner's yes.
-  The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the
-  buyers step's write, `core.sync_service.land_buyers`, and only there: the
-  admin's sync of every buyer is not journalled and stays Python's. The
-  worker runs `upsert_buyers`' transaction for each portion of 500: the 30 s
-  statement timeout, chain 4's three owner rows checked, the buyers upserted
-  in id order and each one's contacts deleted and written again, the
-  derivation's mark in a savepoint inside a savepoint, then the verdicts in
-  a savepoint of their own. Each verdict is decided by the gender
-  classifier's Rust copy and written by Python's own statement: beside the
-  name it was decided from, never over a human's decision, never a rewrite
-  of an equal verdict, stamped once for the batch by the worker's UTC clock.
-  A Postgres error there marks the portion's verdicts stale
-  (`rules_version = 0`) for the hourly `derive_gender_pg`, which stays
-  Python's. A portion Postgres refuses with a data error is written again
-  buyer by buyer. The write waits 10 s for its connection and has 120 s
-  from it, Python's two limits. Its answer is `upsert_buyers`' return and the
-  ids it skipped, `{"buyers", "skipped"}`, read back as the writer's own
-  (`pg_buyers_write.result_of_live_answer`), so `BuyersRefused` and the
-  watermark are what Python's write makes them. It refuses a batch its
-  shadow refuses or cannot say, one holding a `-0.0`, a classifier whose
-  tables the build cannot use, and any failure but a data error, a lock the
-  worker's login gives up after its 5 s included, which since step 5b nobody
-  writes (below). Revision 0042's grants
-  cover it; nothing is added. Buyers are switched only after seven clean
-  nights of their shadow, and never before the owner's yes.
-  **Since К2 step 5b (the owner's decision of 2026-12-08) the worker's
-  write is the only one**, for every landing. `categories` and
-  `expense-types`, which the weekly full sync alone writes, kept step 4's
-  reserve, below (`k2_executor.TAKES_BACK`), until their first live write,
-  in the full sync of 2026-12-13; the set is empty since. For all eight:
-  - A batch is journalled carrying `waits` in its answer, and the worker
-    claims such a batch at any age. One unclaimed after 30 s, or claimed and
-    unanswered 120 s later, is left with the worker (`left`) and the step
-    skips the tick: no failure, no retry window, its watermark where it was,
-    its data fetched again once the batch is written. While a landing has
-    such a batch, its step asks before it fetches (`k2_executor.waiting`)
-    and journals nothing, so batches land in the order they were fetched.
-    The next hand-over collects a late answer: said, the state row stamped,
-    the orders' `changed_ids` counted with its own batch (the adaptive
-    backoff reads them); the search index and the buyers' selection read the
-    tables themselves.
+  without NUL or a whole number of 2^63 or more) is refused alone,
+  `unparseable by this port: …`, and counted unparseable. A capture of the
+  deleted expenses that fails is rolled back alone, stamped on
+  `capture.app.expense_deletions` in sqlx's words, and the write goes on. It
+  refuses a batch whose JSON serde_json does not read, and an expense listing
+  under an order id past int4.
+  The buyers (chain 4, `landing/buyers/live.rs`) are handed over at the one
+  call that writes them, `core.sync_service.land_buyers`: the buyers step's,
+  and the admin's sync of every buyer's (`POST /api/sync/sync-all-buyers`), a
+  portion of 1 000 at a time under the heavy-job lock. A portion the worker
+  does not answer in time is left with it and stops that run, one it refuses
+  fails it, and `Full buyer sync:` in web's log says which. Each transaction
+  of 500 carries the 30 s statement timeout, chain 4's three owner rows
+  checked, the buyers upserted in id order and each one's contacts deleted
+  and written again, the derivation's mark in a savepoint inside a savepoint,
+  then the verdicts in a savepoint of their own. Each verdict is decided by
+  the gender classifier's Rust copy: beside the name it was decided from,
+  never over a human's decision, never a rewrite of an equal verdict, stamped
+  once for the batch by the worker's UTC clock. A Postgres error there marks
+  the portion's verdicts stale (`rules_version = 0`) for the hourly
+  `derive_gender_pg`, which stays Python's. A portion Postgres refuses with a
+  data error is written again buyer by buyer. The write waits 10 s for its
+  connection and has 120 s from it. Its answer is the count and the ids it
+  skipped (`pg_buyers_write.result_of_live_answer`), so `BuyersRefused` and
+  the watermark read them. It refuses a batch it cannot read, one holding a
+  `-0.0`, and a classifier whose tables the build cannot use.
+  **The worker's write is the only one** (the owner's decision of
+  2026-12-08), for every landing:
+  - A batch carries `waits` in its answer, and the worker claims it at any
+    age. One unclaimed after 30 s, or claimed and unanswered 120 s later, is
+    left with the worker (`left`) and the step skips the tick: no failure,
+    no retry window, its watermark where it was, its data fetched again once
+    the batch is written. While a landing has such a batch, its step asks
+    before it fetches (`k2_executor.waiting`) and journals nothing, so
+    batches land in the order they were fetched. The next hand-over collects
+    a late answer: said, the state row stamped, the orders' `changed_ids`
+    counted with its own batch (the adaptive backoff reads them).
   - A claim the worker left unanswered — a deploy or a crash between its
     claim and its stamp — is the next worker's: a batch left with it,
     unanswered and claimed before the worker started, is claimed again,
@@ -2876,49 +2856,37 @@ to a Rust worker on its own, and no job runs in two processes at once.
     as written). A stop (SIGTERM) claims nothing more and gives the batch in
     flight 8 s to finish, under Docker's ten (`k2_live::STOP_GRACE`).
   - A refusal is nobody's write: `BatchRefused`, the step failing as a
-    failed write fails it, the data fetched again by the next sync. Two are
-    Python's on every landing (`k2_executor.PYTHON_WRITES`): `switch`, and
-    `owner`, a chain whose owner rows do not stand — its first write takes
-    the latch, and only Python takes it.
+    failed write fails it, the data fetched again by the next sync.
   - A batch waiting over 10 minutes raises `rust_k2_live_waits`, a refusal
     `rust_k2_live_refused`, both through the alert gate, one bucket and
     group per landing, resolved by that landing's next written batch; the
     night names both in the digest (WARN).
-  - `set k2:<landing> python` is the lever for both. Python writes, and the
-    batches left with the worker that it has not claimed, or claimed over
-    120 s ago and never answered, are stamped refused `switch` by Python:
-    none is written later over Python's write, nor holds the step once the
-    switch says rust again.
   - Pruning never deletes a batch left with the worker (`waits`) not yet
-    answered. A live batch without `waits` nobody answered goes after an
-    hour (`rust_k2_shadow.ORPHAN_AGE_S`), past any hand-over: a step 4 batch
-    web gave up on, or one journalled before step 5b and never claimed.
+    answered.
+  - **The row `executor:k2:<landing>` chooses nothing any more.** Web hands
+    a batch over whatever it says; the worker reads it and refuses a batch
+    `switch` while it says anything but `rust`, because a web from before
+    step 5c writes the landing itself once it says `python`. That image is
+    the way back to Python's write: roll web back to it, then `docker exec
+    keycrm-web python /app/scripts/job_executor.py set k2:<landing> python`,
+    that image's own script. This build's script refuses `python`.
+  - **A database nobody has loaded** has no such rows and no owner rows, and
+    the worker refuses every batch, `switch` then `owner`. `job_executor.py
+    set k2:<landing> rust`, once for each of the eight, claims the chain's
+    owner rows and sets the row.
 
-  For a landing in the reserve (`categories` and `expense-types` until
-  2026-12-13, none since), Python writes the batch itself when
-  the worker refuses it (`answer.reason`: `write`, `owner`, `payloads` —
-  named; `switch`, `revision`, `unported` — the protocol), or has not
-  claimed it in 30 s (taken back; then Python asks nobody for 5 minutes),
-  and so it does on any landing for `owner`. Each is said at ERROR, counted
-  on `meta.mirror_state['rust_k2.live']` (but `owner` on a landing outside
-  the reserve), and named by the night as `rust_k2_live_fallback` (WARN,
-  digest). A claimed batch never answered raises in the writer after 120 s
-  more, as a failed write does. The night skips a switched landing's
-  shadows; with every landing switched it compares nothing, holds no
-  writer, and journals a whole night with what the live batches say. The worker may write no
-  `meta.chain_watermarks` row (no `executor:` switch is its to write). The
-  loop takes the worker's own pool and opens no connection of its own: the
-  login `ks_rust_worker` has four, the pool's two (`KS_PG_POOL_MAX`) and the
-  run's lease's one. #444 gave it a pool of two beside them, and from its
-  deploy on 2026-12-05 the shadow's replay could not connect
-  (`too many connections for role`) until the fix;
+  The worker may write no `meta.chain_watermarks` row (no `executor:` switch
+  is its to write). The loop takes the worker's own pool and opens no
+  connection of its own: the login `ks_rust_worker` has four, the pool's two
+  (`KS_PG_POOL_MAX`) and the run's lease's one. #444 gave it a pool of two
+  beside them, and from its deploy on 2026-12-05 the shadow's replay could
+  not connect (`too many connections for role`) until the fix;
   `tests/unit/test_rust_worker_connections.py` adds them up.
 - **The gender classifier's Rust copy** (`rust/crates/ks-worker/src/gender.rs`,
-  the owner's decision of 2026-12-05). Once `buyers` is switched, chain 4's
-  live write decides each buyer's verdict with it in its own transaction, as
-  Python's `upsert_buyers` does, so `core.gender.classify` has a second copy;
-  the hourly `derive_gender_pg` keeps Python's, and so does every batch the
-  worker leaves to Python. Beside the live write, two commands call it:
+  the owner's decision of 2026-12-05). Chain 4's write decides each buyer's
+  verdict with it in its own transaction, so `core.gender.classify` has a
+  second copy; the hourly `derive_gender_pg` keeps Python's. Beside the live
+  write, two commands call it:
   `ks-worker gender --names FILE` (a JSON list of names in, the four stored
   values of each out) and `ks-worker gender-check`, which decides again,
   read-only, on one connection, as the worker's login, every stored verdict of

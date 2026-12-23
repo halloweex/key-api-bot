@@ -1351,16 +1351,13 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
      "tomorrow night compares again"),
     ("rust_k2_refused",
      "meta.k2_journal's answer says why; a refusal Python made too changes no row"),
-    ("rust_k2_live_fallback",
-     "meta.k2_journal (live) and the worker's log say why; Python wrote each. "
-     "Repeating: scripts/job_executor.py set k2:<landing> python"),
-    # Step 5b: no Python reserve (`core/k2_executor.py`).
+    # The worker alone writes К2's landings (`core/k2_executor.py`).
     ("rust_k2_live_waits",
-     "Check docker logs ks-rust-worker; scripts/job_executor.py set k2:<landing> python "
-     "has Python write it"),
+     "Check docker logs ks-rust-worker and bring it back: nothing else writes К2's "
+     "landings, and it writes what waits, oldest first"),
     ("rust_k2_live_refused",
-     "Read the batch's answer in meta.k2_journal; repeating: scripts/job_executor.py set "
-     "k2:<landing> python"),
+     "Read the batch's answer in meta.k2_journal: `switch` or `owner` needs "
+     "job_executor.py set k2:<landing> rust; any other, a fix of the worker"),
     # К3's shadow (`core/rust_k3_shadow.py`): WARN in the digest, never a page.
     # The live tables are Python's job's, and nothing here writes them.
     ("rust_k3_differs",
