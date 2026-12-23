@@ -311,6 +311,19 @@ mod tests {
 
     use crate::trend::LineFilter;
 
+    /// Gold holds both grains in one table, and a read of both looks right by
+    /// accident: the index hands a day's roll-up over last, and the last row
+    /// of a day is the one kept.
+    #[test]
+    fn all_sources_is_the_roll_up_and_one_source_its_own_row() {
+        for all in [ONE_TYPE_ALL_SOURCES, ALL_TYPES_ALL_SOURCES] {
+            assert!(all.contains(" AND source_id IS NULL "), "{all}");
+        }
+        for one in [ONE_TYPE_ONE_SOURCE, ALL_TYPES_ONE_SOURCE] {
+            assert!(one.contains(" AND source_id = $3 "), "{one}");
+        }
+    }
+
     #[test]
     fn the_lines_query_binds_in_the_order_it_names() {
         let (sql, binds) = silver_statement(&SilverFilter {
