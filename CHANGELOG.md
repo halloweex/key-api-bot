@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.425
+
+- fix(k3): what the review of the live derivation found
+- docs(k3): what a later change of the grants needs; room for a slow runner
+- docs(soak): D2 says whose log to read once the Rust worker derives
+- feat(k3): the Rust worker can run the warehouse derivation, once a person switches it
+
+
 ## 3.0.424
 
 - fix(sync): a sync started by hand says a batch waits, instead of a 500
