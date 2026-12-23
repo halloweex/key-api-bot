@@ -3,23 +3,19 @@
 //! `bronze.order_products`, and the expenses they carry, `bronze.expenses`.
 //! A batch is parsed as `core.landing_rows.landed_orders` parses it, judged
 //! as `core.pg_orders_write` judges it, decided as `decide` decides it, and
-//! written as `pg_landing._write_order_rows` writes it: into the shadows
-//! beside the live tables, [`SHADOW_TABLE`], [`SHADOW_LINES`] and
-//! [`SHADOW_EXPENSES`]. The live tables stay Python's. Nothing here writes
-//! them, and only the contract test names them.
+//! written as `pg_landing._write_order_rows` writes it ([`live`]).
 //!
 //! THE HEADERS, THEIR LINES AND THEIR EXPENSES ARE ONE UNIT
 //!
 //! As in Python (DN-22a): a line Postgres would refuse refuses its order,
 //! and an order's lines are replaced in the transaction that writes its
 //! header. A line's id is `order_id * 1000 + position`, so the lines are
-//! deleted and laid down again, never upserted, and the shadow of the lines
-//! is the first К2 shadow this worker deletes from. The order-level
-//! expenses land in the same transactions, by rules of their own
-//! ([`expenses`]): an `expenses` that is true and not a list of objects
-//! raises in the parse and refuses its order, an expense is written when it
-//! is new or has moved, and what KeyCRM no longer lists under an order is
-//! deleted (owner decision O2 (a)).
+//! deleted and laid down again, never upserted. The order-level expenses land
+//! in the same transactions, by rules of their own ([`expenses`]): an
+//! `expenses` that is true and not a list of objects raises in the parse and
+//! refuses its order, an expense is written when it is new or has moved, and
+//! what KeyCRM no longer lists under an order is deleted (owner decision
+//! O2 (a)).
 //!
 //! WHAT PYTHON DOES, AND THIS DOES
 //!
@@ -65,23 +61,21 @@
 //!
 //! WHAT IS NOT PORTED
 //!
-//! Each refuses the batch loudly, with nothing written and a failure
-//! counted on [`SHADOW_STATE`]: never a different row. The live write
-//! ([`live`], [`Gaps::Order`]) refuses only the order holding one of the
-//! values below, and writes the rest.
+//! Each is refused loudly: never a different row.
 //!
 //! - A timestamp with no offset when the worker's zone is one this build
-//!   cannot name ([`NAIVE_UNKNOWN_ZONE`]).
+//!   cannot name ([`NAIVE_UNKNOWN_ZONE`]): the batch.
 //! - The values [`py`] does not read: in `discount_data`, an integral
 //!   number of 2^63 or more and two keys that are one without NUL;
-//!   `Decimal()` of text whose exponent is 10^9 or more.
+//!   `Decimal()` of text whose exponent is 10^9 or more. The order holding
+//!   one, the rest of its batch written ([`UNREAD`]).
 //! - JSON that Python's `json` reads and serde_json does not: `NaN`,
 //!   `Infinity`, a number past f64, a lone surrogate, nesting deeper than
-//!   128. The file is refused before the parse.
+//!   128. The batch, before the parse.
 //!
 //! `-0` is read as Python's `json` reads the text, the integer 0
-//! (`Landing::ship_text`); a `-0.0` is Python's float, refused as one where
-//! an integer is judged.
+//! (`Landing::ship_live_text`); a `-0.0` is Python's float, refused as one
+//! where an integer is judged.
 //!
 //! An integer past u64 is a float to serde_json and an int to Python; as an
 //! id either is refused, though where two such ids collide in a float and
@@ -90,16 +84,15 @@
 //! The expenses' own gaps, and the one batch Python's write raises on that
 //! this port refuses too ([`Refused::Raises`]), are [`expenses`]'.
 //!
-//! LEFT TO THE SWITCH
+//! THE LIVE WRITE
 //!
 //! Python's transaction also claims the chain's owner rows, archives a
 //! version of every header that moved (`app.order_versions`), keeps the
 //! expenses it deletes (`app.expense_deletions`) and raises the derivation
 //! signal, which Silver needs; before it, it reads whether the batch would
-//! write anything, so that an idle tick takes no latch. The shadows take
-//! none of these; the live write ([`live`]), once a person has switched the
-//! landing to the worker (К2 step 4), takes every one, the claim checked
-//! rather than written. The contract test names each.
+//! write anything, so that an idle tick takes no latch. The live write
+//! ([`live`]) does every one, the claim checked rather than written. The
+//! contract test names each.
 
 pub mod expenses;
 pub mod live;
@@ -108,41 +101,27 @@ pub mod py;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDateTime, Utc};
-use ks_core::pg::{PgError, within};
-use ks_core::watermark;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
 
 use super::{got, truthy};
 use crate::py::{PyDateTime, fromisoformat};
 use expenses::{Expense, ExpenseRow};
 use py::{Dec, Int, Raise};
 
-/// The live tables, Python's (chain 3). Named for the contract test alone.
+/// The live tables (chain 3): the headers, their lines, and the order
+/// expenses, which [`expenses`] judges and the orders' transactions write.
 pub const LIVE_TABLE: &str = "bronze.orders";
 pub const LIVE_LINES: &str = "bronze.order_products";
+pub const LIVE_EXPENSES: &str = "bronze.expenses";
 /// Why a stamp without an offset is refused: the worker's `TZ` names a zone
 /// this build cannot (`crate::py::local_zone`), so the instant asyncpg
 /// sends in Python's is unknown.
 pub const NAIVE_UNKNOWN_ZONE: &str =
     "a timestamp with no offset, in a local zone this build cannot name";
 
-/// The shadows: the live names with `_rust`, as the other К2 shadows are.
-pub const SHADOW_TABLE: &str = "bronze.orders_rust";
-pub const SHADOW_LINES: &str = "bronze.order_products_rust";
-/// The shadows' rows in `meta.mirror_state`: the headers', where a failure
-/// is counted too, and the lines'.
-pub const SHADOW_STATE: &str = "rust_shadow.bronze.orders";
-pub const SHADOW_LINES_STATE: &str = "rust_shadow.bronze.order_products";
-/// The order expenses: Python's table, its shadow, which [`expenses`] judges
-/// and the orders' transactions write, and the shadow's state row.
-pub const LIVE_EXPENSES: &str = "bronze.expenses";
-pub const SHADOW_EXPENSES: &str = "bronze.expenses_rust";
-pub const SHADOW_EXPENSES_STATE: &str = "rust_shadow.bronze.expenses";
 /// `core.landing_rows.EXPENSE_COLUMNS`.
 pub const EXPENSE_COLUMNS: [&str; 8] = [
     "id",
@@ -209,10 +188,8 @@ pub const LINE_DISCOUNTS: [(&str, (u32, u32)); 6] = [
 ];
 /// `pg_orders_write._MONEY`: `grand_total` and `price_sold`.
 pub const MONEY: (u32, u32) = (12, 2);
-/// The answer's keys: the sync's `stats["orders"]`, and the failure its
-/// order step records.
+/// The answer's key: the sync's `stats["orders"]`.
 pub const ANSWER_KEY: &str = "orders";
-pub const ERROR_KEY: &str = "orders_error";
 /// What a refusal by Postgres is called, as Python names it.
 pub const POSTGRES_REFUSED: &str = "Postgres refused: DataError";
 
@@ -224,7 +201,7 @@ pub struct Mode {
     pub skip_products: bool,
 }
 
-/// A batch this port does not read: the file is refused whole.
+/// A value this port does not read that refuses the batch whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gap {
     pub index: usize,
@@ -241,8 +218,7 @@ impl fmt::Display for Gap {
     }
 }
 
-/// Why [`plan`] refuses a batch whole: nothing is written, and the failure
-/// is counted on [`SHADOW_STATE`].
+/// Why [`plan`] refuses a batch whole: nothing is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// A value this port does not read; Python writes the batch.
@@ -1056,27 +1032,12 @@ impl Refusals {
         self.order.is_empty()
     }
 
-    /// The ids, in the dict's order.
-    pub fn keys(&self) -> impl Iterator<Item = &Int> {
-        self.order.iter()
-    }
-
     /// `refusals.items()`: each id and its words, in the dict's order.
     pub fn iter(&self) -> impl Iterator<Item = (&Int, &str)> {
         self.order
             .iter()
             .map(|key| (key, self.words.get(key).map_or("", String::as_str)))
     }
-}
-
-/// What a value this port does not read costs ([`Gaps`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gaps {
-    /// The batch, refused whole: the shadow's rule.
-    Batch,
-    /// The order holding it, refused alone and counted unparseable: the
-    /// live write's, since К2 step 5 (`live`).
-    Order,
 }
 
 /// How an order the parse refuses, its expense list or a value this port
@@ -1099,15 +1060,9 @@ fn key_of(value: &Value, index: usize) -> Result<Option<Int>, Gap> {
 }
 
 /// The batch as Python handles it, up to its transaction. `Err` refuses
-/// the batch.
+/// the batch. A value the parse does not read costs the order holding it,
+/// refused alone and counted unparseable.
 pub fn plan(payloads: &[Value], mode: Mode) -> Result<Plan, Refused> {
-    plan_into(payloads, mode, "the shadow", Gaps::Batch)
-}
-
-/// [`plan`], what it refuses or skips said as not written `into` the
-/// shadow, or into Postgres for the live write ([`live`]); a value this
-/// port does not read costing what `gaps` says.
-pub fn plan_into(payloads: &[Value], mode: Mode, into: &str, gaps: Gaps) -> Result<Plan, Refused> {
     let mut plan = Plan::default();
     // `landed_orders`: every payload on its own.
     let mut landed: Vec<(usize, Header)> = Vec::new();
@@ -1119,14 +1074,14 @@ pub fn plan_into(payloads: &[Value], mode: Mode, into: &str, gaps: Gaps) -> Resu
         };
         let parsed = match parse(payload, !mode.skip_products) {
             Ok(parsed) => parsed,
-            Err(why) if gaps == Gaps::Order => {
+            Err(why) => {
                 // Python writes this order; the worker cannot write it as
                 // Python would, and writes the rest. Refused as the parse
                 // refuses, its expenses and its listing with it.
                 match key_of(&id, index)? {
                     Some(key) => {
                         tracing::error!(
-                            "orders: order {} not written to {into}: {UNREAD}: {why}",
+                            "orders: order {} not written to Postgres: {UNREAD}: {why}",
                             key.text()
                         );
                         plan.refusals
@@ -1137,7 +1092,6 @@ pub fn plan_into(payloads: &[Value], mode: Mode, into: &str, gaps: Gaps) -> Resu
                 }
                 continue;
             }
-            Err(why) => return Err(gap_at(index, why).into()),
         };
         match parsed {
             Parse::Landed(header, mine) => {
@@ -1253,7 +1207,7 @@ pub fn plan_into(payloads: &[Value], mode: Mode, into: &str, gaps: Gaps) -> Resu
             Err(Judged::Gap(why)) => return Err(gap_at(index, why).into()),
             Err(refused) => {
                 tracing::error!(
-                    "orders: order {} not written to {into}: {}",
+                    "orders: order {} not written to Postgres: {}",
                     key.text(),
                     refused.text()
                 );
@@ -1269,7 +1223,7 @@ pub fn plan_into(payloads: &[Value], mode: Mode, into: &str, gaps: Gaps) -> Resu
             Ok(row) => plan.expenses.push(row),
             Err(Judged::Gap(why)) => return Err(gap_at(index, why).into()),
             Err(refused) => tracing::error!(
-                "orders: expense {} not written to {into}: {}",
+                "orders: expense {} not written to Postgres: {}",
                 expense.id,
                 refused.text()
             ),
@@ -1395,22 +1349,10 @@ pub fn stored_sql(table: &str) -> String {
     format!("SELECT id, updated_at FROM {table} WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE")
 }
 
-/// The shadows' statements, made once. sqlx takes only `&'static str` for a
+/// The live tables' statements, made once; the two unlocked reads are Python's
+/// read before the latch ([`live`]). sqlx takes only `&'static str` for a
 /// query, so that a text built from data cannot reach one: these are built
 /// from the constants above and nothing else.
-static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
-static SHADOW_STORED: LazyLock<String> = LazyLock::new(|| stored_sql(SHADOW_TABLE));
-static SHADOW_LINES_DELETE: LazyLock<String> = LazyLock::new(|| lines_delete_sql(SHADOW_LINES));
-static SHADOW_LINES_INSERT: LazyLock<String> = LazyLock::new(|| lines_insert_sql(SHADOW_LINES));
-static SHADOW_EXPENSES_STORED: LazyLock<String> =
-    LazyLock::new(|| expenses::stored_sql(SHADOW_EXPENSES));
-static SHADOW_EXPENSES_DELETE: LazyLock<String> =
-    LazyLock::new(|| expenses::delete_sql(SHADOW_EXPENSES));
-static SHADOW_EXPENSES_UPSERT: LazyLock<String> =
-    LazyLock::new(|| expenses::upsert_sql(SHADOW_EXPENSES));
-
-/// The live tables' statements, made once, as the shadows' are; the two
-/// unlocked reads are Python's read before the latch ([`live`]).
 static LIVE_STORED: LazyLock<String> = LazyLock::new(|| stored_sql(LIVE_TABLE));
 static LIVE_STORED_IDLE: LazyLock<String> = LazyLock::new(|| unlocked(&stored_sql(LIVE_TABLE)));
 static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
@@ -1434,45 +1376,6 @@ pub fn unlocked(locked: &str) -> String {
         .to_owned()
 }
 
-/// The batch into the shadows. The answer carries `UpsertResult`'s counts:
-/// `{"orders": n, …}`, or `{"orders_error": why}` with the failure counted.
-pub async fn ship_shadow(
-    pool: &PgPool,
-    timeout: Duration,
-    payloads: &[Value],
-    mode: Mode,
-) -> Value {
-    match write(pool, timeout, payloads, mode).await {
-        Ok(answer) => answer,
-        Err(error) => refused(pool, timeout, &error).await,
-    }
-}
-
-/// A batch that never reached the parse, a file that is not JSON this port
-/// reads or not a list, counted on the headers' state row like any other
-/// failure, as the sync's order step records its own.
-pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
-    watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
-    json!({ ERROR_KEY: error })
-}
-
-/// A transaction's failure: a value Postgres refuses, or anything else.
-enum Failure {
-    Data(String),
-    Other(String),
-}
-
-fn failure(error: PgError) -> Failure {
-    match &error {
-        PgError::Sql(sqlx::Error::Database(database))
-            if database.code().is_some_and(|code| code.starts_with("22")) =>
-        {
-            Failure::Data(error.to_string())
-        }
-        _ => Failure::Other(error.to_string()),
-    }
-}
-
 fn utc(instant: Option<NaiveDateTime>) -> Option<DateTime<Utc>> {
     instant.map(|instant| instant.and_utc())
 }
@@ -1485,7 +1388,7 @@ fn in_range(row: &OrderRow) -> bool {
         .all(|instant| (1..=9999).contains(&instant.year()))
 }
 
-/// An expense as the shadow returns it.
+/// An expense as Postgres returns it.
 type StoredExpense = (
     i32,
     i32,
@@ -1590,222 +1493,6 @@ impl Group {
     }
 }
 
-/// What one transaction did.
-#[derive(Default)]
-struct Done {
-    written: Vec<i32>,
-    skipped: Vec<i32>,
-    deferred: usize,
-    /// The expenses it was given, in their state once it committed.
-    expenses: usize,
-    deleted: Vec<Deleted>,
-}
-
-/// One transaction of the batch: the decisions under lock, then the rows
-/// and the stamps.
-async fn write_group(
-    pool: &PgPool,
-    timeout: Duration,
-    plan: &Plan,
-    group: &Group,
-    mode: Mode,
-) -> Result<Done, Failure> {
-    let orders: Vec<&(OrderRow, Vec<LineRow>)> =
-        group.orders.iter().map(|&i| &plan.orders[i]).collect();
-    let costs: Vec<&ExpenseRow> = group.expenses.iter().map(|&i| &plan.expenses[i]).collect();
-    let mut tx = within(timeout, pool.begin()).await.map_err(failure)?;
-    // The orders' decision; `_stored_stamps` reads nothing for no ids.
-    let mut ids: Vec<i32> = orders.iter().map(|(row, _)| row.id).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let mut stored: HashMap<i32, Option<NaiveDateTime>> = HashMap::new();
-    if !ids.is_empty() {
-        let held: Vec<(i32, Option<DateTime<Utc>>)> = within(
-            timeout,
-            sqlx::query_as(SHADOW_STORED.as_str())
-                .bind(&ids)
-                .fetch_all(&mut *tx),
-        )
-        .await
-        .map_err(failure)?;
-        stored = held
-            .into_iter()
-            .map(|(id, at)| (id, at.map(|at| at.naive_utc())))
-            .collect();
-    }
-    let rows: Vec<&OrderRow> = orders.iter().map(|(row, _)| row).collect();
-    let (write, skipped, deferred) = decide(&rows, &stored, mode);
-    // The expenses' decision, read under lock too when the transaction has
-    // expenses or listings.
-    let (changed, stale) = if costs.is_empty() && group.listed.is_empty() {
-        (Vec::new(), Vec::new())
-    } else {
-        let listed: Vec<i32> = group.listed.iter().copied().collect();
-        let mut expense_ids: Vec<i32> = costs.iter().map(|cost| cost.id).collect();
-        expense_ids.sort_unstable();
-        expense_ids.dedup();
-        let held: Vec<StoredExpense> = within(
-            timeout,
-            sqlx::query_as(SHADOW_EXPENSES_STORED.as_str())
-                .bind(&listed)
-                .bind(&expense_ids)
-                .fetch_all(&mut *tx),
-        )
-        .await
-        .map_err(failure)?;
-        let held: Vec<ExpenseRow> = held.into_iter().map(stored_expense).collect();
-        expenses::changes(&costs, &group.listed, &plan.all_listed, &held)
-    };
-    if let Some(&bad) = write.iter().find(|&&i| !in_range(&orders[i].0)) {
-        return Err(Failure::Data(format!(
-            "order {}: a timestamp whose instant is outside years 1..9999",
-            orders[bad].0.id
-        )));
-    }
-    if let Some(bad) = changed.iter().find(|cost| !cost.sendable()) {
-        return Err(Failure::Data(unsendable(bad)));
-    }
-    // The expenses first, as Python writes them: the stale deleted, the
-    // rest written, and the state row stamped with what was written.
-    let mut deleted: Vec<Deleted> = Vec::new();
-    if !stale.is_empty() {
-        deleted = within(
-            timeout,
-            sqlx::query_as(SHADOW_EXPENSES_DELETE.as_str())
-                .bind(&stale)
-                .fetch_all(&mut *tx),
-        )
-        .await
-        .map_err(failure)?;
-    }
-    if !changed.is_empty() || !stale.is_empty() {
-        for cost in &changed {
-            within(
-                timeout,
-                sqlx::query(SHADOW_EXPENSES_UPSERT.as_str())
-                    .bind(cost.id)
-                    .bind(cost.order_id)
-                    .bind(cost.expense_type_id)
-                    .bind(cost.sent.amount)
-                    .bind(&cost.description)
-                    .bind(&cost.status)
-                    .bind(utc(cost.sent.payment_date))
-                    .bind(utc(cost.sent.created_at))
-                    .execute(&mut *tx),
-            )
-            .await
-            .map_err(failure)?;
-        }
-        within(
-            timeout,
-            sqlx::query(watermark::MARK_OK_SQL)
-                .bind(SHADOW_EXPENSES_STATE)
-                .bind(i64::try_from(changed.len()).unwrap_or(i64::MAX))
-                .execute(&mut *tx),
-        )
-        .await
-        .map_err(failure)?;
-    }
-    let written: Vec<i32> = write.iter().map(|&i| orders[i].0.id).collect();
-    if !write.is_empty() {
-        for &i in &write {
-            let row = &orders[i].0;
-            within(
-                timeout,
-                sqlx::query(SHADOW_UPSERT.as_str())
-                    .bind(row.id)
-                    .bind(row.source_id)
-                    .bind(row.status_id)
-                    .bind(row.status_group_id)
-                    .bind(row.grand_total)
-                    .bind(utc(row.ordered_at))
-                    .bind(utc(row.created_at))
-                    .bind(utc(row.updated_at))
-                    .bind(row.buyer_id)
-                    .bind(row.manager_id)
-                    .bind(&row.manager_comment)
-                    .bind(&row.promocode)
-                    .bind(row.discounts[0])
-                    .bind(row.discounts[1])
-                    .bind(row.discounts[2])
-                    .bind(row.discounts[3])
-                    .bind(&row.discount_data)
-                    .execute(&mut *tx),
-            )
-            .await
-            .map_err(failure)?;
-        }
-        let mut handed = 0usize;
-        if !mode.skip_products {
-            within(
-                timeout,
-                sqlx::query(SHADOW_LINES_DELETE.as_str())
-                    .bind(&written)
-                    .execute(&mut *tx),
-            )
-            .await
-            .map_err(failure)?;
-            // One row per line id, the later one's, where the first stood.
-            let mut kept: Vec<&LineRow> = Vec::new();
-            let mut at: HashMap<i64, usize> = HashMap::new();
-            for line in write.iter().flat_map(|&i| &orders[i].1) {
-                handed += 1;
-                match at.get(&line.id) {
-                    Some(&slot) => kept[slot] = line,
-                    None => {
-                        at.insert(line.id, kept.len());
-                        kept.push(line);
-                    }
-                }
-            }
-            for line in kept {
-                within(
-                    timeout,
-                    sqlx::query(SHADOW_LINES_INSERT.as_str())
-                        .bind(line.id)
-                        .bind(line.order_id)
-                        .bind(line.product_id)
-                        .bind(&line.name)
-                        .bind(line.quantity)
-                        .bind(line.price_sold)
-                        .bind(line.discounts[0])
-                        .bind(line.discounts[1])
-                        .bind(line.discounts[2])
-                        .bind(line.discounts[3])
-                        .bind(line.discounts[4])
-                        .bind(line.discounts[5])
-                        .execute(&mut *tx),
-                )
-                .await
-                .map_err(failure)?;
-            }
-        }
-        let mut stamps = vec![(SHADOW_STATE, written.len())];
-        if !mode.skip_products {
-            stamps.push((SHADOW_LINES_STATE, handed));
-        }
-        for (state, rows) in stamps {
-            within(
-                timeout,
-                sqlx::query(watermark::MARK_OK_SQL)
-                    .bind(state)
-                    .bind(i64::try_from(rows).unwrap_or(i64::MAX))
-                    .execute(&mut *tx),
-            )
-            .await
-            .map_err(failure)?;
-        }
-    }
-    within(timeout, tx.commit()).await.map_err(failure)?;
-    Ok(Done {
-        written,
-        skipped,
-        deferred,
-        expenses: costs.len(),
-        deleted,
-    })
-}
-
 /// A Python int for an answer, a JSON number: exactly while it fits 64 bits,
 /// else as the float it was read from (serde_json reads such an int as one),
 /// which `int()` reads back.
@@ -1821,78 +1508,6 @@ pub(crate) fn int_json(key: &Int) -> Value {
         .ok()
         .and_then(serde_json::Number::from_f64)
         .map_or_else(|| Value::String(key.text().to_owned()), Value::Number)
-}
-
-/// The whole batch: the plan, then one transaction, or, after a value
-/// Postgres refuses, one transaction per order and one for the rest.
-async fn write(
-    pool: &PgPool,
-    timeout: Duration,
-    payloads: &[Value],
-    mode: Mode,
-) -> Result<Value, String> {
-    let mut plan = plan(payloads, mode).map_err(|refused| refused.to_string())?;
-    let mut done = Done::default();
-    let mut groups: VecDeque<Group> = VecDeque::new();
-    if !(plan.orders.is_empty() && plan.expenses.is_empty() && plan.listed.is_empty()) {
-        groups.push_back(Group::all(&plan));
-    }
-    let mut one_by_one = false;
-    while let Some(group) = groups.pop_front() {
-        match write_group(pool, timeout, &plan, &group, mode).await {
-            Ok(one) => {
-                done.written.extend(one.written);
-                done.skipped.extend(one.skipped);
-                done.deferred += one.deferred;
-                done.expenses += one.expenses;
-                done.deleted.extend(one.deleted);
-            }
-            Err(Failure::Data(why)) if !one_by_one => {
-                tracing::warn!(
-                    "orders: a batch of {} order(s) was refused ({why}); writing it order by order",
-                    plan.orders.len()
-                );
-                one_by_one = true;
-                groups = Group::one_by_one(&plan);
-            }
-            Err(Failure::Data(why)) => match group.orders.first() {
-                Some(&i) => {
-                    let id = plan.orders[i].0.id;
-                    tracing::error!("orders: order {id} refused by Postgres: {why}");
-                    plan.refusals
-                        .insert(Int::of_i128(i128::from(id)), POSTGRES_REFUSED.to_owned());
-                }
-                None => {
-                    let ids: Vec<i32> = group
-                        .expenses
-                        .iter()
-                        .map(|&i| plan.expenses[i].id)
-                        .collect();
-                    tracing::error!("orders: expense(s) {ids:?} refused by Postgres: {why}");
-                }
-            },
-            Err(Failure::Other(error)) => return Err(error),
-        }
-    }
-    // Logged once the transactions that deleted them have committed.
-    for (id, order_id, _, amount) in &done.deleted {
-        tracing::info!(
-            "orders: expense {id} of order {order_id} deleted from the shadow, amount {amount}: \
-             KeyCRM no longer lists it"
-        );
-    }
-    let failed = plan.refusals.len() + plan.unidentified;
-    Ok(json!({
-        ANSWER_KEY: done.written.len() + done.skipped.len(),
-        "written": done.written,
-        "skipped_unchanged": done.skipped.len(),
-        "deferred_to_full_sync": done.deferred,
-        "failed": failed,
-        "unparseable": plan.unparsed.len() + plan.unidentified,
-        "refused": plan.refusals.keys().map(int_json).collect::<Vec<_>>(),
-        "expenses": done.expenses,
-        "expenses_deleted": done.deleted.len(),
-    }))
 }
 
 #[cfg(test)]
@@ -2108,7 +1723,7 @@ mod tests {
         )
         .unwrap();
         assert!(plan.orders.is_empty(), "{:?}", plan.orders);
-        let refused: Vec<&str> = plan.refusals.keys().map(Int::text).collect();
+        let refused: Vec<&str> = plan.refusals.iter().map(|(id, _)| id.text()).collect();
         assert_eq!(refused, ["7", "8", "9"]);
         assert_eq!(plan.unparsed.len(), 1);
     }
@@ -2263,18 +1878,17 @@ mod tests {
     }
 
     #[test]
-    fn the_statements_name_the_tables_they_are_given() {
-        let upsert = upsert_sql(SHADOW_TABLE);
-        assert!(upsert.starts_with("\nINSERT INTO bronze.orders_rust\n"));
+    fn the_live_statements_name_the_live_tables() {
+        assert!(LIVE_UPSERT.starts_with("\nINSERT INTO bronze.orders\n"));
         assert!(
-            upsert
-                .contains("COALESCE(EXCLUDED.manager_comment, bronze.orders_rust.manager_comment)")
+            LIVE_UPSERT
+                .contains("COALESCE(EXCLUDED.manager_comment, bronze.orders.manager_comment)")
         );
-        assert!(
-            lines_insert_sql(SHADOW_LINES)
-                .starts_with("\nINSERT INTO bronze.order_products_rust\n")
-        );
-        assert!(lines_delete_sql(SHADOW_LINES).contains(SHADOW_LINES));
-        assert!(stored_sql(SHADOW_TABLE).contains(SHADOW_TABLE));
+        assert!(LIVE_LINES_INSERT.starts_with("\nINSERT INTO bronze.order_products\n"));
+        assert!(LIVE_LINES_DELETE.starts_with("DELETE FROM bronze.order_products WHERE "));
+        assert!(LIVE_STORED.starts_with("SELECT id, updated_at FROM bronze.orders WHERE "));
+        assert!(LIVE_EXPENSES_UPSERT.starts_with("\nINSERT INTO bronze.expenses (id, order_id, "));
+        assert!(LIVE_EXPENSES_STORED.contains(" FROM bronze.expenses WHERE "));
+        assert!(LIVE_EXPENSES_DELETE.starts_with("DELETE FROM bronze.expenses WHERE "));
     }
 }

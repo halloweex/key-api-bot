@@ -561,8 +561,10 @@ only through that revision's own module, and an older migrate image has none.
    and no `planned_promotions`, and a [Немає] tapped meanwhile is refused by
    a bot that does not know the button. For an image between 0040's PR and
    0041's, `… alembic downgrade 0040_promotion_source_sms_auto`; that one
-   also drops К2's shadow (0041: the thirteen `*_rust` tables and the Rust
-   worker's journal, which hold nothing the live tables do not). For one
+   also drops the Rust worker's journal (0041), a working buffer. Every step
+   down through 0051 makes К2's thirteen `*_rust` shadow tables again, empty
+   (0051 dropped them); nothing reads them until somebody seeds them there,
+   and 0041's own way down drops them for good. For one
    between 0041's and 0042's, `… alembic downgrade 0041_k2_shadow`, which
    revokes the worker's live grants and drops two columns of its journal
    (0042, К2's live write). An image that knows the switch, 0042's and up to
@@ -594,8 +596,8 @@ wait for `migrate` to complete successfully; the older migrate image's own
 `alembic upgrade head` exits 255 ("Can't locate revision identified by" the
 database's revision, `'0036_analytics_captures'`, `'0037_frozen_month_goals'`,
 `'0038_order_discounts'`, `'0039_promotions'`, `'0040_promotion_source_sms_auto'`,
-`'0041_k2_shadow'`, `'0042_k2_live'` or `'0043_ad_spend'`), so web and bot are
-left `Created`, not running
+`'0041_k2_shadow'`, `'0042_k2_live'`, `'0043_ad_spend'` or a later one), so web
+and bot are left `Created`, not running
 (measured with Compose 2.23). A revert deployed first is the same outage for
 the whole CI build and deploy, and by then `latest` is the older migrate
 image, which cannot step down. The other order costs seconds: between steps
@@ -2674,7 +2676,7 @@ What each figure is, and why it is not the obvious one:
 | `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
 | `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
 | `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
-| `rust_k2_shadow_check` | 02:40–04:40 hourly | К2's shadow: every landing table against the `*_rust` shadow the Rust worker replays from the journal of what Python's writers were handed, and the stock movements since the seed, tolerance zero. It holds the leases of the jobs that write them (`incremental_sync`, `full_sync_weekly`, the three order repairs and `dq_reconciliation`), so those skip a tick or two, and waits for the worker to catch up. The first attempt that compares everything or finds a difference journals layer `rust_k2_shadow`, the last journals what it has; WARN only, read in the 09:00 digest. With every landing switched (К2 step 5b) there is no shadow to compare: it holds nothing and journals a whole night with the live batches' findings, trimming the journal. Stands down unless `KS_WORKER_SHADOW` lists `k2` (`core/rust_k2_shadow.py`) |
+| `k2_journal_trim` | daily 04:10 | The bound of `meta.k2_journal`, through which every batch goes to the Rust worker: batches answered over a day ago go, and payloads no batch names; one the worker still owes, a late answer not yet collected and the newest 50 refusals of each landing stay (`core/k2_journal.py`). Two nights missed are a WARN, `k2_journal_untrimmed`, in the digest |
 | `rust_trend_shadow_check` | 20:40–22:40 hourly | The page's 1 170 trend requests, and up to 288 under the header's filters (values read from web's own lookups, rotating daily; Rust asked with `X-Pilot-Filters: serve`, as nginx will ask once they are switched), asked of web itself and of `ks-rust-api` on production's data, each as Python, Rust, Python, and compared byte for byte the harness's way: Rust held to two Python answers that agree, every 501 hand-over a finding. The first attempt that asks everything or finds something journals layer `rust_trend_shadow`, the last journals what it has. Stands down without `KS_RUST_API_URL`; WARN only, read in the 09:00 digest (`core/rust_trend_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
 | `month_goal_freeze` | hourly at :30 outside the windows kept clear (`goal_freeze.RUN_HOURS`, 00:30 first), and 4 min after a start | freeze the Kyiv month's automatic goal for every sales type, once, in `app.frozen_month_goals` (revision 0037): never before 00:30 on the 1st nor before a validated derivation started at 00:05 on it or later (`waiting` until then), one SELECT once the month is frozen, a refused read defers the whole month to the next run, an answer whose ML signal rests on part of a forecast waits (`waiting`) and is read live; stands down without `KS_PG_DSN` |
@@ -2747,26 +2749,6 @@ to a Rust worker on its own, and no job runs in two processes at once.
   the worker's. The worker's copy is judged at night by
   `rust_shadow_check`, which reads the live copy against Postgres whenever
   the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
-- **К2's shadow** (revision 0041, the Rust plan's К2 step 3). **Nothing
-  feeds it since step 5c**: Python has no К2 writer whose batches could be
-  journalled, every landing is the worker's, and the night compares nothing
-  and reads the live batches alone. What follows is how it worked. While
-  `KS_WORKER_SHADOW` lists `k2` (web and the worker read the same `.env`),
-  every call of a К2 writer — the eight `upsert_*` and the buyers step's
-  answers from KeyCRM — is journalled before it writes (`core/k2_journal.py`:
-  `meta.k2_journal`, each payload once in `meta.k2_payloads` by its sha256),
-  and the worker replays the journal every minute into the thirteen `*_rust`
-  tables (`ks-worker k2-replay`, lease `k2:shadow`). Journalling never fails
-  or slows a write past 5 s; a batch it loses is counted on
-  `meta.mirror_state['rust_shadow.k2.journal']`, and it stops at 10 000
-  unreplayed batches or 1 GiB of bodies. `python -m core.rust_k2_shadow seed`
-  (in web, once, after the variable is set) copies the live tables into the
-  shadows under the writers' leases; nothing is replayed before it.
-  `rust_k2_shadow_check` holds the same leases, lets the worker catch up and
-  compares every pair and the movements since the seed; after a judged night
-  it deletes what the previous night compared. The UTM comment restore writes
-  outside the journal: a run of it during the shadow shows up as a
-  difference, and is cured by a seed.
 - **К2's landings are written by the Rust worker alone** (revision 0042, К2
   step 4; with no Python write behind it since step 5c, 2026-12). Fetching
   from KeyCRM and the sync's schedule stay Python's until К5; what the worker
@@ -2874,15 +2856,26 @@ to a Rust worker on its own, and no job runs in two processes at once.
     failed write fails it, the data fetched again by the next sync.
   - A batch waiting over 10 minutes raises `rust_k2_live_waits`, a refusal
     `rust_k2_live_refused`, both through the alert gate, one bucket and
-    group per landing, resolved by that landing's next written batch; the
-    night names both in the digest (WARN).
-  - Pruning never deletes a batch left with the worker (`waits`) not yet
-    answered.
+    group per landing, resolved by that landing's next written batch. The
+    landing's step says it when it next runs, which for `categories` and
+    `expense-types` is a week later, so the integrity job (01, 07, 13, 19)
+    asks the journal itself and the 09:00 digest carries what it finds
+    (`core/k2_watch.py`, WARN, never a page).
+  - The journal is trimmed nightly by `k2_journal_trim`, which never deletes
+    a batch the worker still owes an answer to. A hand-over and the trim take
+    one advisory lock, shared and alone, so a payload is never deleted while a
+    batch that names it is being written.
+  - **The shadow the worker was proven on is gone** (revision 0051): the
+    thirteen `*_rust` tables beside the landings, their nightly judge and
+    `ks-worker k2-replay`. A `k2` left in `KS_WORKER_SHADOW` is nothing to
+    do, for web and for the worker. К1's shadow (`ch_sync`) and К3's
+    (`derive`) are their own.
   - **The row `executor:k2:<landing>` chooses nothing any more.** Web hands
     a batch over whatever it says; the worker reads it and refuses a batch
     `switch` while it says anything but `rust`, because a web from before
     step 5c writes the landing itself once it says `python`. That image is
-    the way back to Python's write: roll web back to it, then `docker exec
+    the way back to Python's write: roll web back to it, over the revision it
+    requires ("Before any rollback" above), then `docker exec
     keycrm-web python /app/scripts/job_executor.py set k2:<landing> python`,
     that image's own script. This build's script refuses `python`.
   - **A database nobody has loaded** has no such rows and no owner rows, and

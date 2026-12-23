@@ -12,11 +12,9 @@
 use ks_worker::landing::offers::{self, COLUMNS, Field, LIVE_TABLE, OWNED};
 use serde_json::Value;
 
-/// What Python's transaction sends besides the upsert and the stamp, and the
-/// shadow leaves out: the claim of the inventory chain's owner rows, which
-/// the live write checks instead. A statement that matches none of these is
-/// one the port neither makes nor names.
-const LEFT_TO_THE_SWITCH: [&str; 1] = ["<chain_latch.claim>"];
+/// The claim of the inventory chain's owner rows, named in the contract where
+/// Python runs it: the live write checks them there.
+const CLAIM: &str = "<chain_latch.claim>";
 
 fn contract() -> Value {
     serde_json::from_str(include_str!("../../../contract/offers.json"))
@@ -49,7 +47,7 @@ fn the_live_write_checks_the_owner_rows_python_claims_then_writes_as_it_does() {
         offers::synced_sql(LIVE_TABLE),
     ];
     let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
-    assert_eq!(sent.first(), Some(&LEFT_TO_THE_SWITCH[0]), "{sent:#?}");
+    assert_eq!(sent.first(), Some(&CLAIM), "{sent:#?}");
     assert_eq!(sent[1..], ours[..], "Python's transaction, in its order");
 }
 
@@ -64,32 +62,14 @@ fn the_table_its_columns_and_both_statements_are_pythons() {
         .map(text)
         .collect();
     assert_eq!(columns, COLUMNS);
-    let upsert = offers::upsert_sql(LIVE_TABLE);
-    let synced = offers::synced_sql(LIVE_TABLE);
-    assert_eq!(upsert, text(&contract["upsert_sql"]));
-    assert_eq!(synced, text(&contract["synced_sql"]));
-    let sent: Vec<&str> = contract["transaction"]
-        .as_array()
-        .expect("the transaction")
-        .iter()
-        .map(text)
-        .collect();
-    let at = |statement: &str| sent.iter().position(|sent| *sent == statement);
-    let (Some(landed), Some(stamped)) = (at(&upsert), at(&synced)) else {
-        panic!("Python's transaction lost a write: {sent:#?}");
-    };
-    assert!(landed < stamped, "the stamp covers what the upsert landed");
-    for statement in sent {
-        if statement == upsert || statement == synced {
-            continue;
-        }
-        assert!(
-            LEFT_TO_THE_SWITCH
-                .iter()
-                .any(|named| statement.contains(named)),
-            "Python's transaction sends a statement the port neither makes nor names: {statement}"
-        );
-    }
+    assert_eq!(
+        offers::upsert_sql(LIVE_TABLE),
+        text(&contract["upsert_sql"])
+    );
+    assert_eq!(
+        offers::synced_sql(LIVE_TABLE),
+        text(&contract["synced_sql"])
+    );
 }
 
 #[test]

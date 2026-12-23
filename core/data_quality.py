@@ -1335,22 +1335,6 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
      "docker logs ks-rust-api; its /stats names the reasons it handed requests to Python"),
     ("rust_trend_unwatched",
      "Check that ks-rust-api answers /readyz; tomorrow evening's comparison asks again"),
-    # К2's shadow (`core/rust_k2_shadow.py`): WARN in the digest, never a page.
-    # The live tables are Python's until a switch, and nothing here writes them.
-    ("rust_k2_differs",
-     "Port the difference the finding's keys show (batches in meta.k2_journal), then "
-     "python -m core.rust_k2_shadow seed"),
-    ("rust_k2_movements_differ",
-     "Compare app.stock_movements after the seed's movement_id with "
-     "app.stock_movements_rust in id order; port the difference, then reseed"),
-    ("rust_k2_journal_lost",
-     "meta.mirror_state 'rust_shadow.k2.journal' names the last loss; fix it, then "
-     "python -m core.rust_k2_shadow seed"),
-    ("rust_k2_unwatched",
-     "docker logs ks-rust-worker (the К2 replay lines) and the job's result in /api/jobs; "
-     "tomorrow night compares again"),
-    ("rust_k2_refused",
-     "meta.k2_journal's answer says why; a refusal Python made too changes no row"),
     # The worker alone writes К2's landings (`core/k2_executor.py`).
     ("rust_k2_live_waits",
      "Check docker logs ks-rust-worker and bring it back: nothing else writes К2's "
@@ -1358,6 +1342,10 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("rust_k2_live_refused",
      "Read the batch's answer in meta.k2_journal: `switch` or `owner` needs "
      "job_executor.py set k2:<landing> rust; any other, a fix of the worker"),
+    ("k2_journal_untrimmed",
+     "/api/jobs shows how k2_journal_trim ended; run it there, POST /api/jobs/k2_journal_trim/trigger"),
+    ("k2_live_unwatched",
+     "The finding names the error; the next integrity run asks meta.k2_journal again"),
     # К3's shadow (`core/rust_k3_shadow.py`): WARN in the digest, never a page.
     # The live tables are Python's job's, and nothing here writes them.
     ("rust_k3_differs",
@@ -1489,10 +1477,10 @@ from core import rust_trend_shadow as _trend_shadow  # noqa: E402
 
 HUMAN_CHECK_NAMES.update(_trend_shadow.HUMAN_NAMES)
 
-# К2's shadow, named by the module that files it.
-from core import rust_k2_shadow as _k2_shadow  # noqa: E402
+# The batches handed to the Rust worker, named by the module that files them.
+from core import k2_watch as _k2_watch  # noqa: E402
 
-HUMAN_CHECK_NAMES.update(_k2_shadow.HUMAN_NAMES)
+HUMAN_CHECK_NAMES.update(_k2_watch.HUMAN_NAMES)
 
 # К3's shadow, named by the module that files it.
 from core import rust_k3_shadow as _k3_shadow  # noqa: E402
@@ -1872,10 +1860,8 @@ DIGEST_MAX_AGE_HOURS = {
     # The Rust trend's daily comparison (core/rust_trend_shadow.py), an
     # evening's run read at 09:00: a missed day is past this by the next one.
     "rust_trend_shadow": 30,
-    # К2's nightly verdict (core/rust_k2_shadow.py), in the digest only while
-    # KS_WORKER_SHADOW lists k2: a night plus grace.
-    "rust_k2_shadow": 30,
-    # К3's, the same way while it lists derive (core/rust_k3_shadow.py).
+    # К3's nightly verdict (core/rust_k3_shadow.py), in the digest only while
+    # KS_WORKER_SHADOW lists derive: a night plus grace.
     "rust_k3_shadow": 30,
 }
 
@@ -1899,7 +1885,7 @@ def blindness_names() -> FrozenSet[str]:
     reacts to that this set lacks.
     """
     from core import (
-        analytics_captures, ch_history, ch_silver, pg_chain_invariants,
+        analytics_captures, ch_history, ch_silver, k2_watch, pg_chain_invariants,
         pg_warehouse_dq,
     )
 
@@ -1911,6 +1897,7 @@ def blindness_names() -> FrozenSet[str]:
         ch_history.HISTORY_UNREACHABLE,
         # Both hold the capture conditions through the finding's `unverified`.
         analytics_captures.UNWATCHED, analytics_captures.SWITCHED_OFF,
+        k2_watch.UNWATCHED,
     })
 
 
@@ -2007,7 +1994,12 @@ def build_digest(
     body: List[str] = []
     news = False           # something a reader does not already know
     standing = False       # a finding worth restating on the weekly beat
-    blindness = blindness_names()
+    # And a batch the Rust worker refused is counted over the last day, so each
+    # morning's is that day's own; one that waits holds its landing until
+    # somebody acts. Neither is an old story at yesterday's count.
+    from core import k2_watch
+
+    always_news = blindness_names() | {k2_watch.REFUSED, k2_watch.WAITS}
 
     for s in sorted(sections, key=lambda x: x.layer):
         if s.run is None:
@@ -2035,7 +2027,7 @@ def build_digest(
                     standing = True
                     # A check that could not look is news every morning it
                     # stands, unchanged or not (O10 (c)).
-                    if note != "=" or i["check_name"] in blindness:
+                    if note != "=" or i["check_name"] in always_news:
                         news = True
                 # Одна строка на находку, человеческим именем и с дельтой.
                 # 200-символьные описания владелец назвал визуальным шумом —

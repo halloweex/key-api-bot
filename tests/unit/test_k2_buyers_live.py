@@ -28,8 +28,7 @@ ANSWER: Dict[str, Any] = {"buyers": 2, "skipped": [5.0, True, "7", None, 1700]}
 
 def _rust_keys() -> List[str]:
     """The answer's keys as the worker names them: `ANSWER_KEY` in
-    `buyers.rs` (whose `ERROR_KEY` is the shadow's), then every `*_KEY`
-    constant of `buyers/live.rs`, in order."""
+    `buyers.rs`, then every `*_KEY` constant of `buyers/live.rs`, in order."""
     count = re.search(r'pub const ANSWER_KEY: &str = "(\w+)";', BUYERS_RS.read_text())
     assert count, "buyers.rs lost ANSWER_KEY"
     rest = re.findall(r'pub const [A-Z_]+_KEY: &str = "(\w+)";', LIVE_RS.read_text())

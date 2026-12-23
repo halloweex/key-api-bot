@@ -8,8 +8,8 @@
 //!
 //! WHAT PYTHON'S WRITER DOES, IN ITS ORDER, AND THIS DOES
 //!
-//! 1. The parse, the judgement and the batch's rules: the shadow's
-//!    ([`plan_into`]), what is skipped said as not written to Postgres.
+//! 1. The parse, the judgement and the batch's rules ([`plan`]), what is
+//!    skipped said as not written to Postgres.
 //! 2. A batch with no order, expense or listing left answers before a
 //!    connection is taken.
 //! 3. The read before the latch (`_already_in_state`), on the connection
@@ -80,12 +80,12 @@
 //! WHAT IS LEFT TO PYTHON
 //!
 //! Refused whole, before anything is written or with what was begun rolled
-//! back, for Python to write the batch itself:
+//! back, and written by nobody:
 //!
-//! - a batch the shadow refuses for a reason that is not one order's: JSON
-//!   serde_json does not read, a timestamp without an offset where the
-//!   worker's zone is one this build cannot name, an expense listing under
-//!   an order id past int4, or a batch Python's write raises on;
+//! - a batch refused for a reason that is not one order's: JSON serde_json
+//!   does not read, a timestamp without an offset where the worker's zone is
+//!   one this build cannot name, an expense listing under an order id past
+//!   int4, or a batch Python's write raises on;
 //! - any statement that fails other than with a data error. A failure that
 //!   passes (a lost connection, a lock or a deadlock) is written again by
 //!   the live loop first (`k2_live::RETRY_BUDGET`);
@@ -108,10 +108,10 @@ use sqlx::{Acquire, PgConnection, PgPool, Postgres, Transaction};
 
 use super::expenses::{self, ExpenseRow};
 use super::{
-    ANSWER_KEY, Deleted, Gaps, Group, LIVE_EXPENSES_DELETE, LIVE_EXPENSES_STORED,
+    ANSWER_KEY, Deleted, Group, LIVE_EXPENSES_DELETE, LIVE_EXPENSES_STORED,
     LIVE_EXPENSES_STORED_IDLE, LIVE_EXPENSES_UPSERT, LIVE_LINES_DELETE, LIVE_LINES_INSERT,
     LIVE_STORED, LIVE_STORED_IDLE, LIVE_UPSERT, LineRow, Mode, OrderRow, POSTGRES_REFUSED, Plan,
-    StoredExpense, decide, in_range, int_json, plan_into, stored_expense, unsendable, utc,
+    StoredExpense, decide, in_range, int_json, plan, stored_expense, unsendable, utc,
 };
 #[cfg(doc)]
 use super::{UNPARSEABLE_EXPENSES, UNREAD};
@@ -126,9 +126,6 @@ pub const OWNED: [&str; 4] = [
     "bronze.expenses",
     "app.order_backfill_misses",
 ];
-/// Where a skipped order or expense is said not to be written, as Python's
-/// writer says it.
-pub const INTO: &str = "Postgres";
 /// `f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"`.
 pub const STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '60s'";
 /// The archive of order versions, and what a header that moved is called
@@ -207,8 +204,8 @@ impl Written {
 }
 
 /// Why a transaction stopped: a value Postgres refuses, which Python meets
-/// by writing the batch order by order, or a refusal for Python to write
-/// the batch itself (`k2_live::refusal`).
+/// by writing the batch order by order, or a refusal of the batch
+/// (`k2_live::refusal`).
 enum Stop {
     Data(String),
     Refused(Value),
@@ -231,9 +228,9 @@ fn stopped(error: PgError) -> Stop {
 }
 
 /// К2 step 4: the batch into the live tables as Python's writer writes it,
-/// and its answer; or a refusal (`k2_live::refusal`) for Python to write it.
+/// and its answer; or a refusal (`k2_live::refusal`).
 pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value], mode: Mode) -> Value {
-    let plan = match plan_into(payloads, mode, INTO, Gaps::Order) {
+    let plan = match plan(payloads, mode) {
         Ok(plan) => plan,
         Err(refused) => return k2_live::refusal(Reason::Write, refused.to_string()),
     };
@@ -848,7 +845,6 @@ mod tests {
     //! texts the contract's (`tests/k2_orders_contract.rs`).
 
     use super::*;
-    use crate::landing::orders::plan;
 
     fn order(id: Value) -> Value {
         json!({
@@ -859,8 +855,8 @@ mod tests {
         })
     }
 
-    fn live(payloads: &[Value]) -> Plan {
-        plan_into(payloads, Mode::default(), INTO, Gaps::Order).unwrap()
+    fn planned(payloads: &[Value]) -> Plan {
+        plan(payloads, Mode::default()).unwrap()
     }
 
     #[test]
@@ -871,7 +867,7 @@ mod tests {
         unread["products"] = Value::Null;
         let mut costs = order(json!(6));
         costs["expenses"] = json!("x");
-        let batch = live(&[
+        let batch = planned(&[
             order(json!(1)),
             nameless,
             json!("not an order"),
@@ -901,7 +897,7 @@ mod tests {
         let mut large = order(json!(8));
         large["discount_data"] = json!({ "a": 1e19 });
         large["expenses"] = json!([{ "id": 81, "amount": 1 }]);
-        let batch = live(&[order(json!(1)), keys, large]);
+        let batch = planned(&[order(json!(1)), keys, large]);
         let ids: Vec<i32> = batch.orders.iter().map(|(row, _)| row.id).collect();
         assert_eq!(ids, [1]);
         assert!(
@@ -928,19 +924,11 @@ mod tests {
             ])
         );
         assert_eq!(answered[UNPARSEABLE_KEY], 2);
-        let shadow = plan(&[order(json!(1)), order(json!(7))], Mode::default());
-        assert!(shadow.is_ok());
-        let mut gap = order(json!(9));
-        gap["discount_data"] = json!({ "a": 1e19 });
-        assert!(
-            plan(&[order(json!(1)), gap], Mode::default()).is_err(),
-            "the shadow still refuses the batch"
-        );
     }
 
     #[test]
     fn a_whole_number_past_64_bits_is_worded_as_pythons_int() {
-        let batch = live(&[serde_json::from_str(
+        let batch = planned(&[serde_json::from_str(
             r#"{"id": 100000000000000000000, "source_id": 4, "status_id": 1,
                 "ordered_at": "2026-02-01T10:00:00Z"}"#,
         )
@@ -955,7 +943,7 @@ mod tests {
     fn a_refused_expense_changes_no_answer_and_is_written_round() {
         let mut costs = order(json!(5));
         costs["expenses"] = json!([{ "id": 51, "amount": 1 }, { "id": 52, "amount": "x" }]);
-        let batch = plan(&[costs], Mode::default()).unwrap();
+        let batch = planned(&[costs]);
         assert!(batch.refusals.is_empty());
         let ids: Vec<i32> = batch.expenses.iter().map(|row| row.id).collect();
         assert_eq!(ids, [51]);
@@ -975,7 +963,7 @@ mod tests {
 
     #[test]
     fn the_answer_is_upsert_results_and_never_the_protocols_refusal() {
-        let batch = plan(&[order(json!(1))], Mode::default()).unwrap();
+        let batch = planned(&[order(json!(1))]);
         let written = Written {
             written: vec![1],
             skipped: 2,

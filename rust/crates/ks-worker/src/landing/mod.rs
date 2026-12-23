@@ -13,11 +13,6 @@
 //! contracts under `contract/`, frozen from them, for the parse and the
 //! statements, and `tests/integration/golden/k2_live.json.gz`, their writes
 //! of every batch of the harness (`tests/integration/test_rust_k2_live.py`).
-//! Where a doc says a batch is Python's to write, it was: a refusal is
-//! nobody's write since step 5b.
-//!
-//! The shadow beside each table ([`Landing::ship`]) is how the ports were
-//! proven in production before their switch. Nothing feeds it any more.
 
 use std::time::Duration;
 
@@ -50,9 +45,8 @@ pub(crate) fn truthy(value: &Value) -> bool {
     }
 }
 
-/// К2's tables, each by the worker's command for it: what a batch file is
-/// shipped by (`ks-worker <command> --payloads FILE`) and what a row of the
-/// journal names (`meta.k2_journal.landing`, revision 0041).
+/// К2's tables, each by the name a row of the journal gives it
+/// (`meta.k2_journal.landing`, revision 0041).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landing {
     Buyers,
@@ -67,32 +61,22 @@ pub enum Landing {
 }
 
 impl Landing {
-    /// The landing a command names, the orders with neither flag.
-    pub fn from_command(command: &str) -> Option<Landing> {
-        Some(match command {
+    /// The landing a journal row names, the orders with the row's two flags.
+    pub fn of_row(name: &str, force_update: bool, skip_products: bool) -> Option<Landing> {
+        Some(match name {
             "buyers" => Landing::Buyers,
             "expense-types" => Landing::ExpenseTypes,
             "managers" => Landing::Managers,
             "categories" => Landing::Categories,
-            "orders" => Landing::Orders(orders::Mode::default()),
+            "orders" => Landing::Orders(orders::Mode {
+                force_update,
+                skip_products,
+            }),
             "products" => Landing::Products,
             "offers" => Landing::Offers,
             "stocks" => Landing::Stocks,
             _ => return None,
         })
-    }
-
-    pub fn command(self) -> &'static str {
-        match self {
-            Landing::Buyers => "buyers",
-            Landing::ExpenseTypes => "expense-types",
-            Landing::Managers => "managers",
-            Landing::Categories => "categories",
-            Landing::Orders(_) => "orders",
-            Landing::Products => "products",
-            Landing::Offers => "offers",
-            Landing::Stocks => "stocks",
-        }
     }
 
     /// What one payload is, as a refusal names it.
@@ -109,67 +93,9 @@ impl Landing {
         }
     }
 
-    pub fn error_key(self) -> &'static str {
-        match self {
-            Landing::Buyers => buyers::ERROR_KEY,
-            Landing::ExpenseTypes => expense_types::ERROR_KEY,
-            Landing::Managers => managers::ERROR_KEY,
-            Landing::Categories => categories::ERROR_KEY,
-            Landing::Orders(_) => orders::ERROR_KEY,
-            Landing::Products => products::ERROR_KEY,
-            Landing::Offers => offers::ERROR_KEY,
-            Landing::Stocks => stocks::ERROR_KEY,
-        }
-    }
-
-    pub async fn ship(self, pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
-        match self {
-            Landing::Buyers => buyers::ship_shadow(pool, timeout, payloads).await,
-            Landing::ExpenseTypes => expense_types::ship_shadow(pool, timeout, payloads).await,
-            Landing::Managers => managers::ship_shadow(pool, timeout, payloads).await,
-            Landing::Categories => categories::ship_shadow(pool, timeout, payloads).await,
-            Landing::Orders(mode) => orders::ship_shadow(pool, timeout, payloads, mode).await,
-            Landing::Products => products::ship_shadow(pool, timeout, payloads).await,
-            Landing::Offers => offers::ship_shadow(pool, timeout, payloads).await,
-            Landing::Stocks => stocks::ship_shadow(pool, timeout, payloads).await,
-        }
-    }
-
-    pub async fn refused(self, pool: &PgPool, timeout: Duration, why: &str) -> Value {
-        match self {
-            Landing::Buyers => buyers::refused(pool, timeout, why).await,
-            Landing::ExpenseTypes => expense_types::refused(pool, timeout, why).await,
-            Landing::Managers => managers::refused(pool, timeout, why).await,
-            Landing::Categories => categories::refused(pool, timeout, why).await,
-            Landing::Orders(_) => orders::refused(pool, timeout, why).await,
-            Landing::Products => products::refused(pool, timeout, why).await,
-            Landing::Offers => offers::refused(pool, timeout, why).await,
-            Landing::Stocks => stocks::refused(pool, timeout, why).await,
-        }
-    }
-
-    /// A batch as text — a file's bytes, a journal row's bodies — into the
-    /// shadow: a JSON list is shipped, anything else refused whole and
-    /// counted on the shadow's state row like any other refusal.
-    pub async fn ship_text(self, pool: &PgPool, timeout: Duration, text: &[u8]) -> Value {
-        let kind = self.kind();
-        match serde_json::from_slice::<Value>(&python_zero(text)) {
-            Ok(Value::Array(payloads)) => self.ship(pool, timeout, &payloads).await,
-            Ok(_) => {
-                let why = format!("the {kind} payloads are not a JSON list");
-                self.refused(pool, timeout, &why).await
-            }
-            Err(error) => {
-                let why = format!("the {kind} payloads are not JSON this port reads: {error}");
-                self.refused(pool, timeout, &why).await
-            }
-        }
-    }
-
     /// The live write of a batch, with every side effect of Python's writer
     /// (К2 step 4, [`crate::k2_live`]): the writer's answer, or
-    /// `{"refused": why}` for Python to write the batch itself. Every К2
-    /// landing is written live; which ones are is a person's switch.
+    /// `{"refused": why}`, and then nobody wrote it.
     pub async fn ship_live(self, pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
         match self {
             Landing::Buyers => buyers::live::ship_live(pool, timeout, payloads).await,
@@ -183,9 +109,8 @@ impl Landing {
         }
     }
 
-    /// [`Landing::ship_live`] of a batch as text, as [`Landing::ship_text`]
-    /// reads one; a text that is not a JSON list is refused, nothing counted:
-    /// Python writes it.
+    /// [`Landing::ship_live`] of a batch as text, the journal row's bodies: a
+    /// JSON list is written, anything else refused whole.
     pub async fn ship_live_text(self, pool: &PgPool, timeout: Duration, text: &[u8]) -> Value {
         let kind = self.kind();
         match serde_json::from_slice::<Value>(&python_zero(text)) {
@@ -208,8 +133,8 @@ impl Landing {
 /// or `:` — and is followed by neither a fraction, an exponent nor a digit
 /// (Python reads the first two as the float -0.0, and refuses the third, as
 /// serde_json does) loses its sign; nothing else changes. Python's
-/// `k2_journal.encode` never writes one, since `json.dumps(0)` is `0`: this
-/// is the text a file or a harness hands over.
+/// `k2_journal.encode` never writes one, since `json.dumps(0)` is `0`: only a
+/// body another hand journalled can hold it.
 pub fn python_zero(text: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     if !text.windows(2).any(|pair| pair == b"-0") {
         return std::borrow::Cow::Borrowed(text);
@@ -247,8 +172,40 @@ pub fn python_zero(text: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 #[cfg(test)]
-mod python_zero_tests {
-    use super::python_zero;
+mod tests {
+    use super::{Landing, orders, python_zero};
+
+    #[test]
+    fn a_row_names_its_landing_and_the_orders_their_flags() {
+        for (name, landing) in [
+            ("buyers", Landing::Buyers),
+            ("categories", Landing::Categories),
+            ("expense-types", Landing::ExpenseTypes),
+            ("managers", Landing::Managers),
+            ("offers", Landing::Offers),
+            ("orders", Landing::Orders(orders::Mode::default())),
+            ("products", Landing::Products),
+            ("stocks", Landing::Stocks),
+        ] {
+            assert_eq!(Landing::of_row(name, false, false), Some(landing), "{name}");
+        }
+        assert_eq!(
+            Landing::of_row("orders", true, false),
+            Some(Landing::Orders(orders::Mode {
+                force_update: true,
+                skip_products: false,
+            }))
+        );
+        assert_eq!(
+            Landing::of_row("orders", false, true),
+            Some(Landing::Orders(orders::Mode {
+                force_update: false,
+                skip_products: true,
+            }))
+        );
+        assert_eq!(Landing::of_row("stocks", true, true), Some(Landing::Stocks));
+        assert_eq!(Landing::of_row("expense_types", false, false), None);
+    }
 
     #[test]
     fn minus_zero_is_pythons_integer_and_nothing_else_moves() {

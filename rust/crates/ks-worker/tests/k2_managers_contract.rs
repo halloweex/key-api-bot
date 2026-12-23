@@ -14,21 +14,6 @@ use ks_worker::landing::managers::{
 };
 use serde_json::Value;
 
-/// What Python's transaction sends besides the upsert and the baseline, and
-/// the shadows leave to the switch (the module's docs): the statement
-/// timeout, the chain's advisory lock, the claim of the two tables' owner
-/// rows, and the derivation signal with the lock timeout it sets and puts
-/// back around itself. A statement that matches none of these is one the
-/// port neither makes nor names.
-const LEFT_TO_THE_SWITCH: [&str; 6] = [
-    "SET LOCAL statement_timeout = ",
-    "SELECT pg_advisory_xact_lock($1)",
-    "<chain_latch.claim>",
-    "SELECT current_setting('lock_timeout')",
-    "SELECT set_config('lock_timeout', $1, true)",
-    "meta.derivation_signal",
-];
-
 fn contract() -> Value {
     serde_json::from_str(include_str!("../../../contract/managers.json"))
         .expect("contract/managers.json is JSON")
@@ -66,7 +51,7 @@ fn the_tables_the_row_and_the_seed_are_pythons() {
 }
 
 #[test]
-fn both_statements_are_pythons_and_the_rest_of_its_transaction_is_named() {
+fn both_statements_are_pythons_in_its_order() {
     let contract = contract();
     let upsert = managers::upsert_sql(LIVE_TABLE);
     let baseline = managers::baseline_sql(LIVE_TABLE, LIVE_CLASSIFICATIONS);
@@ -81,17 +66,6 @@ fn both_statements_are_pythons_and_the_rest_of_its_transaction_is_named() {
         upserted < seeded,
         "the baseline reads the managers the upsert wrote"
     );
-    for statement in sent {
-        if statement == upsert || statement == baseline {
-            continue;
-        }
-        assert!(
-            LEFT_TO_THE_SWITCH
-                .iter()
-                .any(|named| statement.contains(named)),
-            "Python's transaction sends a statement the port neither makes nor names: {statement}"
-        );
-    }
 }
 
 /// The live write's steps in the order its source takes them.

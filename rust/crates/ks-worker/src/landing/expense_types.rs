@@ -2,10 +2,8 @@
 //! `bronze.expense_types`, the names of every order-level cost on /expenses.
 //! A KeyCRM payload is parsed as `core.landing_rows.expense_type_row` parses
 //! it, its four parameters are typed as asyncpg types them, and the batch is
-//! written as `core.pg_expense_types_write.upsert_expense_types` writes it —
-//! into the shadow beside the live table, [`SHADOW_TABLE`]. The live table
-//! stays Python's: nothing here writes it, and only the contract test names
-//! it.
+//! written as `core.pg_expense_types_write.upsert_expense_types` writes it
+//! ([`ship_live`]).
 //!
 //! WHY THIS TABLE FIRST
 //!
@@ -57,29 +55,21 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use ks_core::pg::within;
-use ks_core::watermark;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{got, truthy};
 
-/// The live table, Python's (chain 6a). Named for the contract test alone.
+/// The live table (chain 6a).
 pub const LIVE_TABLE: &str = "bronze.expense_types";
-/// The shadow: the live name with `_rust`, as К1's ClickHouse shadow is
-/// named. In `bronze` itself, because `ks_app`, which runs the migrations,
-/// owns that schema and cannot create another.
-pub const SHADOW_TABLE: &str = "bronze.expense_types_rust";
-/// The shadow's row in `meta.mirror_state`: К1's prefix on the live name.
-pub const SHADOW_STATE: &str = "rust_shadow.bronze.expense_types";
 /// `core.landing_rows._LOCALISATION_PREFIX`.
 pub const LOCALISATION_PREFIX: &str = "dictionaries.expense_types.";
 /// `core.landing_rows.EXPENSE_TYPE_COLUMNS`: the write order.
 pub const COLUMNS: [&str; 4] = ["id", "name", "alias", "is_active"];
 /// The name of a payload that carries none.
 pub const UNKNOWN_NAME: &str = "Unknown";
-/// The answer's keys: `SyncService.full_sync`'s `stats`.
+/// The answer's key, in `SyncService.full_sync`'s `stats`.
 pub const ANSWER_KEY: &str = "expense_types";
-pub const ERROR_KEY: &str = "expense_types_error";
 
 /// Which part of a payload a refusal is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,38 +258,17 @@ pub fn upsert_sql(table: &str) -> String {
 /// 6a): the live write checks they stand instead (`k2_live::owned`).
 pub const OWNED: [&str; 1] = [LIVE_TABLE];
 
-/// The live table's statement, made once, as the shadow's is.
-static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
-
-/// The shadow's statement, made once. sqlx takes only `&'static str` for a
-/// query, so that a text built from data cannot reach one: this one is built
+/// The live table's statement, made once. sqlx takes only `&'static str` for
+/// a query, so that a text built from data cannot reach one: this one is built
 /// from the constants above and nothing else.
-static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
-
-/// The batch into the shadow, then the shadow's state row. The answer is in
-/// `full_sync`'s keys: `{"expense_types": n}`, or `{"expense_types_error":
-/// why}` with nothing written and the failure counted.
-pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
-    match write(
-        pool,
-        timeout,
-        SHADOW_UPSERT.as_str(),
-        SHADOW_STATE,
-        payloads,
-    )
-    .await
-    {
-        Ok(written) => json!({ ANSWER_KEY: written }),
-        Err(error) => refused(pool, timeout, &error).await,
-    }
-}
+static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
 
 /// К2 step 4: the batch into the live table, as
 /// `pg_expense_types_write.upsert_expense_types` writes it — one transaction,
 /// the owner rows first, the rows in Python's order, no state row — and
 /// `full_sync`'s answer, `{"expense_types": n}`, `n` the payloads written as
 /// Python counts them. A batch Python would refuse, or a write that fails, is
-/// refused whole, nothing written, for Python to write (or refuse) itself.
+/// refused whole, nothing written.
 pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
     let rows = match rows(payloads) {
         Ok(rows) => rows,
@@ -336,57 +305,6 @@ async fn write_live(
     }
     within(timeout, tx.commit()).await.map_err(failed)?;
     Ok(())
-}
-
-/// A batch that never reached the parse — a file that is not JSON this port
-/// reads, or not a list — counted on the shadow's state row like any other
-/// refusal.
-pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
-    watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
-    json!({ ERROR_KEY: error })
-}
-
-/// One transaction: the rows in Python's order, then the state row, so the
-/// two land together or neither does. A batch of none writes the state row
-/// alone, as Python's sync stamps its watermark after storing nothing.
-async fn write(
-    pool: &PgPool,
-    timeout: Duration,
-    upsert: &'static str,
-    state_row: &str,
-    payloads: &[Value],
-) -> Result<usize, String> {
-    let rows = rows(payloads).map_err(|refusal| refusal.to_string())?;
-    let mut tx = within(timeout, pool.begin())
-        .await
-        .map_err(|error| error.to_string())?;
-    for row in &rows {
-        within(
-            timeout,
-            sqlx::query(upsert)
-                .bind(row.id)
-                .bind(&row.name)
-                .bind(&row.alias)
-                .bind(row.is_active)
-                .execute(&mut *tx),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    let written = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-    within(
-        timeout,
-        sqlx::query(watermark::MARK_OK_SQL)
-            .bind(state_row)
-            .bind(written)
-            .execute(&mut *tx),
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    within(timeout, tx.commit())
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(rows.len())
 }
 
 /// asyncpg's `int4_encode`: an int as it is; anything else with `__int__`,
@@ -506,8 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn the_statement_names_the_table_it_is_given() {
-        assert!(upsert_sql(SHADOW_TABLE).starts_with("INSERT INTO bronze.expense_types_rust ("));
-        assert!(!upsert_sql(SHADOW_TABLE).contains("bronze.expense_types "));
+    fn the_live_statement_names_the_live_table() {
+        assert!(LIVE_UPSERT.starts_with("INSERT INTO bronze.expense_types ("));
     }
 }

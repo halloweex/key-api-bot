@@ -21,11 +21,9 @@ use ks_worker::landing::stocks::{
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
-/// What Python's transaction sends besides the six statements the port
-/// sends to its shadows and, switched, to the live tables: the claim of the
-/// inventory chain's owner rows, which the shadow leaves out and the live
-/// write checks instead.
-const LEFT_TO_THE_SWITCH: [&str; 1] = ["<chain_latch.claim>"];
+/// The claim of the inventory chain's owner rows, named in the contract where
+/// Python runs it: the live write checks them there.
+const CLAIM: &str = "<chain_latch.claim>";
 
 fn contract() -> Value {
     serde_json::from_str(include_str!("../../../contract/stocks.json"))
@@ -113,12 +111,7 @@ fn the_tables_their_columns_and_every_statement_are_pythons() {
     // Python's transaction is the claim, then exactly these, in this order.
     let sent = texts(&contract["transaction"]);
     let (claimed, rest) = sent.split_first().expect("Python's transaction");
-    assert!(
-        LEFT_TO_THE_SWITCH
-            .iter()
-            .any(|named| claimed.contains(named)),
-        "Python's transaction starts with a statement the port neither makes nor names: {claimed}"
-    );
+    assert_eq!(*claimed, CLAIM);
     let ours: Vec<&str> = ours
         .iter()
         .map(|(_, statement)| statement.as_str())

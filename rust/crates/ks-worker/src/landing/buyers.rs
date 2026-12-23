@@ -4,10 +4,7 @@
 //! KeyCRM's answers: each read as `core.models.Buyer.from_api` reads it, the
 //! batch sorted by id, each buyer parsed as `core.landing_rows.parse_buyers`
 //! parses it, judged as `core.pg_buyers_write._refusal` judges it, and
-//! written as `upsert_buyers` writes it: into the two shadows beside the
-//! live tables, [`SHADOW_TABLE`] and [`SHADOW_CONTACTS`]. The live tables
-//! are written only by [`live`], and only for a batch Python hands over once
-//! a person has switched the landing to Rust.
+//! written as `upsert_buyers` writes it ([`live`]).
 //!
 //! A BATCH IS THE STEP'S
 //!
@@ -52,9 +49,8 @@
 //!   sent: it does not send that portion whole, writes it buyer by buyer
 //!   from the start, and skips the buyer ([`Carried::Unsent`]). The
 //!   portions and their transactions are Python's;
-//! - nothing written and a buyer skipped is `BuyersRefused`: a failure;
-//! - an empty batch, and every success, stamps the state row, as the step
-//!   stamps `last_sync_buyers` after the write and outside it.
+//! - nothing written and a buyer skipped is `BuyersRefused`, a failure: the
+//!   step raises it on the answer, none written and the ids skipped.
 //!
 //! WHAT STOPS A BATCH
 //!
@@ -78,7 +74,7 @@
 //!
 //! - JSON that Python's `json` reads and serde_json does not: `NaN`,
 //!   `Infinity`, a number past f64's range, a lone surrogate escape, nesting
-//!   deeper than 128. Python reads such a batch; this refuses the file.
+//!   deeper than 128. Python reads such a batch; this refuses it.
 //! - An integer past u64 or below i64, a float to serde_json, as a phone or
 //!   an email: Python stores its digits, and a float of the same value is
 //!   written otherwise (`1e+20`), so this skips the buyer. KeyCRM's integers
@@ -90,56 +86,45 @@
 //!
 //! A buyer skipped for one of these keeps its place in its portion, so the
 //! portions stay Python's, and its portion's other buyers are written as
-//! Python writes them: the one buyer is named, never the batch refused.
-//! Nothing written at all and such a buyer skipped is a refusal here, where
-//! Python writes it.
+//! Python writes them: the one buyer is named, never the batch refused. A
+//! batch of such buyers alone is `BuyersRefused` at the step, where Python
+//! wrote them.
 //!
-//! What step 5a reads as Python does: `-0` in a file is the integer 0 (the
-//! text is read as Python's `json` reads it, `Landing::ship_text`), and a
-//! `-0.0` the float it is; a loyalty figure in digits outside ASCII
-//! ([`crate::py::float_of_text`]); a stamp without a zone, above.
+//! What step 5a reads as Python does: the text `-0` is the integer 0
+//! (`Landing::ship_live_text`), and a `-0.0` the float it is; a loyalty figure
+//! in digits outside ASCII ([`crate::py::float_of_text`]); a stamp without a
+//! zone, above.
 //!
 //! THE LIVE WRITE
 //!
 //! Python's transaction also sets its statement timeout, claims the three
 //! tables' owner rows, raises the derivation signal, and writes each buyer's
 //! gender verdict beside the name it was decided from (`app.buyer_gender`).
-//! None of them belongs to the shadows'. They are the live write's
-//! ([`live`], К2 step 4): the verdicts decided by the classifier's Rust copy
+//! The live write does each ([`live`]): the owner rows checked rather than
+//! written, the verdicts decided by the classifier's Rust copy
 //! ([`crate::gender`], the owner's decision of 2026-12-05), and the write's
 //! two clocks, which hold the step's heavy-job lock — the 10 s wait for a
 //! connection and the 120 s deadline on the write phase. The contract test
-//! holds each statement to Python's, so a statement Python adds to that
-//! transaction fails it. Each statement here is bounded by `KS_PG_TIMEOUT`.
+//! holds each statement to Python's, so a statement added to that transaction
+//! fails it. Each statement is bounded by `KS_PG_TIMEOUT`.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
-use std::sync::LazyLock;
-use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use ks_core::pg::{PgError, within};
-use ks_core::watermark;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Map, Number, Value, json};
-use sqlx::{PgConnection, PgPool};
 
 use super::{got, truthy};
 use crate::py::{self, FloatText, PyDateTime};
 
 pub mod live;
 
-/// The live tables, Python's (chain 4), which [`live`] writes once switched.
+/// The live tables (chain 4), which [`live`] writes.
 pub const LIVE_TABLE: &str = "bronze.buyers";
 pub const LIVE_CONTACTS: &str = "bronze.buyer_contacts";
-/// The shadows: the live names with `_rust`, as the other К2 shadows are.
-pub const SHADOW_TABLE: &str = "bronze.buyers_rust";
-pub const SHADOW_CONTACTS: &str = "bronze.buyer_contacts_rust";
-/// The shadows' row in `meta.mirror_state`, one for the two: they are
-/// written by one batch.
-pub const SHADOW_STATE: &str = "rust_shadow.bronze.buyers";
 /// `core.landing_rows.BUYER_COLUMNS`: the write order.
 pub const COLUMNS: [&str; 17] = [
     "id",
@@ -171,10 +156,8 @@ pub const WRITE_PORTION: usize = 500;
 /// and scale.
 pub const LOYALTY_DISCOUNT_NUMERIC: (u32, u32) = (5, 2);
 pub const LOYALTY_AMOUNT_NUMERIC: (u32, u32) = (12, 2);
-/// The answer's keys: the count the step returns, and the failure it
-/// records.
+/// The answer's key: the count the step returns.
 pub const ANSWER_KEY: &str = "buyers";
-pub const ERROR_KEY: &str = "buyers_error";
 
 /// DuckDB's six whitespace characters, which `core.landing_rows` strips from
 /// a birthday's start.
@@ -334,30 +317,6 @@ impl fmt::Display for Refusal {
             ),
         }
     }
-}
-
-/// A batch this port writes nothing of.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Refused {
-    /// Python raises (or, when the reason is a gap, this port cannot say
-    /// what it does).
-    Batch(Refusal),
-    /// Every buyer skipped: `BuyersRefused`.
-    EveryBuyer(Vec<Refusal>),
-}
-
-impl fmt::Display for Refused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Refused::Batch(refusal) => write!(f, "{refusal}"),
-            Refused::EveryBuyer(skipped) => write!(f, "{}", every_buyer(skipped.len())),
-        }
-    }
-}
-
-/// `BuyersRefused`' text.
-fn every_buyer(count: usize) -> String {
-    format!("all {count} buyer(s) fetched were refused by Postgres; their ids are in the log above")
 }
 
 /// `core.models.Buyer` as `from_api` builds it: what the parse reads.
@@ -720,29 +679,6 @@ pub fn bind(index: usize, parsed: &Parsed) -> Result<BuyerRow, Refusal> {
     })
 }
 
-/// The batch as the step handles it (the module's docs), the shadow's rule
-/// on a batch that writes no buyer included: [`plan`], then nothing sent
-/// and a buyer skipped is [`Refused::EveryBuyer`], `BuyersRefused`.
-pub fn batch(payloads: &[Value]) -> Result<Batch, Refused> {
-    let planned = plan(payloads).map_err(Refused::Batch)?;
-    let sends_one = planned.portions.iter().flatten().any(|c| c.row().is_some());
-    if sends_one || (planned.portions.is_empty() && planned.skipped.is_empty()) {
-        return Ok(planned);
-    }
-    let mut skipped = planned.skipped;
-    skipped.extend(
-        planned
-            .portions
-            .into_iter()
-            .flatten()
-            .filter_map(|carried| match carried {
-                Carried::Unsent(refusal) => Some(refusal),
-                Carried::Row(_) => None,
-            }),
-    );
-    Err(Refused::EveryBuyer(skipped))
-}
-
 /// The batch as the step handles it, up to what each of Python's portions
 /// carries, or the payload that stops it: the step's reading of KeyCRM's
 /// answers, the parse, `_refusal`, one row per id, and the portions in id
@@ -851,218 +787,6 @@ pub fn insert_contact_sql(table: &str) -> String {
         "\nINSERT INTO {table} ({})\nVALUES ($1, $2, $3, $4)\n",
         CONTACT_COLUMNS.join(", ")
     )
-}
-
-/// The shadows' statements, made once. sqlx takes only `&'static str` for a
-/// query, so that a text built from data cannot reach one: these are built
-/// from the constants above and nothing else.
-static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
-static SHADOW_DELETE_CONTACTS: LazyLock<String> =
-    LazyLock::new(|| delete_contacts_sql(SHADOW_CONTACTS));
-static SHADOW_INSERT_CONTACT: LazyLock<String> =
-    LazyLock::new(|| insert_contact_sql(SHADOW_CONTACTS));
-
-/// The batch into the shadows, then their state row. The answer is in the
-/// step's keys: `{"buyers": n}`, or `{"buyers_error": why}` with the failure
-/// counted.
-pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
-    match write(pool, timeout, payloads).await {
-        Ok(written) => json!({ ANSWER_KEY: written }),
-        Err(error) => refused(pool, timeout, &error).await,
-    }
-}
-
-/// A batch that never reached the parse, a file that is not JSON this port
-/// reads or not a list, counted on the shadows' state row like any other
-/// refusal.
-pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
-    watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
-    json!({ ERROR_KEY: error })
-}
-
-/// Python's portions, each its own transaction, then the state row, as the
-/// step stamps its watermark after the writer returns. A portion that
-/// committed stays committed when a later one fails, as in Python.
-async fn write(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Result<usize, String> {
-    let batch = batch(payloads).map_err(|refused| refused.to_string())?;
-    if !batch.unreadable_birthdays.is_empty() {
-        let ids: Vec<String> = batch
-            .unreadable_birthdays
-            .iter()
-            .map(Value::to_string)
-            .collect();
-        tracing::warn!(
-            "buyers: {} unreadable birthday(s) stored as NULL, ids [{}]",
-            ids.len(),
-            ids.join(", ")
-        );
-    }
-    for refusal in &batch.skipped {
-        tracing::error!("buyers: {refusal}; not written to the shadow");
-    }
-    let mut written = 0;
-    let mut unwritten = batch.skipped.len();
-    for portion in &batch.portions {
-        for carried in portion {
-            if let Carried::Unsent(refusal) = carried {
-                tracing::error!("buyers: {refusal}; not written to the shadow");
-                unwritten += 1;
-            }
-        }
-        let rows: Vec<&BuyerRow> = portion.iter().filter_map(Carried::row).collect();
-        if rows.is_empty() {
-            continue;
-        }
-        if portion.iter().any(Carried::fails_the_portion) {
-            // Python sends it, asyncpg raises, and the portion rolls back.
-            tracing::warn!(
-                "buyers: a portion of {} holds a stamp asyncpg refuses; writing it buyer by buyer",
-                portion.len()
-            );
-        } else {
-            match write_portion(pool, timeout, &rows).await {
-                Ok(()) => {
-                    written += rows.len();
-                    continue;
-                }
-                Err(error) if is_data_error(&error) => tracing::warn!(
-                    "buyers: a portion of {} was refused ({}); writing it buyer by buyer",
-                    portion.len(),
-                    sqlstate(&error)
-                ),
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        for row in rows {
-            match write_portion(pool, timeout, &[row]).await {
-                Ok(()) => written += 1,
-                Err(error) if is_data_error(&error) => {
-                    // The id only: the value may be somebody's phone.
-                    tracing::error!(
-                        "buyers: buyer {} refused by Postgres: {}",
-                        row.id,
-                        sqlstate(&error)
-                    );
-                    unwritten += 1;
-                }
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-    }
-    if written == 0 && unwritten > 0 {
-        return Err(every_buyer(unwritten));
-    }
-    let rows = i64::try_from(written).unwrap_or(i64::MAX);
-    watermark::mark_ok(pool, timeout, SHADOW_STATE, rows)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(written)
-}
-
-/// One portion in one transaction: the buyers upserted in id order, then
-/// each one's contacts deleted and written again.
-async fn write_portion(
-    pool: &PgPool,
-    timeout: Duration,
-    rows: &[&BuyerRow],
-) -> Result<(), PgError> {
-    let mut tx = within(timeout, pool.begin()).await?;
-    let shadows = Statements {
-        upsert: SHADOW_UPSERT.as_str(),
-        delete_contacts: SHADOW_DELETE_CONTACTS.as_str(),
-        insert_contact: SHADOW_INSERT_CONTACT.as_str(),
-    };
-    write_rows(&mut tx, timeout, shadows, rows).await?;
-    within(timeout, tx.commit()).await?;
-    Ok(())
-}
-
-/// The three statements a portion's rows are written by, rendered for one
-/// pair of tables: the shadows here, the live tables in [`live`].
-#[derive(Clone, Copy, Debug)]
-struct Statements {
-    upsert: &'static str,
-    delete_contacts: &'static str,
-    insert_contact: &'static str,
-}
-
-/// `_write_buyer_rows`' rows, on the caller's transaction: the buyers
-/// upserted in the portion's id order, then each one's contacts deleted and
-/// written again.
-async fn write_rows(
-    conn: &mut PgConnection,
-    timeout: Duration,
-    statements: Statements,
-    rows: &[&BuyerRow],
-) -> Result<(), PgError> {
-    for row in rows {
-        within(
-            timeout,
-            sqlx::query(statements.upsert)
-                .bind(row.id)
-                .bind(&row.full_name)
-                .bind(row.birthday)
-                .bind(&row.note)
-                .bind(&row.phone)
-                .bind(&row.email)
-                .bind(row.manager_id)
-                .bind(row.company_id)
-                .bind(&row.company_name)
-                .bind(&row.city)
-                .bind(&row.region)
-                .bind(&row.loyalty_program_name)
-                .bind(&row.loyalty_level_name)
-                .bind(row.loyalty_discount_sent())
-                .bind(row.loyalty_amount_sent())
-                .bind(row.created_at)
-                .bind(row.updated_at)
-                .execute(&mut *conn),
-        )
-        .await?;
-    }
-    for row in rows {
-        within(
-            timeout,
-            sqlx::query(statements.delete_contacts)
-                .bind(row.id)
-                .execute(&mut *conn),
-        )
-        .await?;
-        for contact in &row.contacts {
-            within(
-                timeout,
-                sqlx::query(statements.insert_contact)
-                    .bind(row.id)
-                    .bind(contact.contact_type)
-                    .bind(&contact.value)
-                    .bind(contact.is_primary)
-                    .execute(&mut *conn),
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-/// asyncpg's `DataError` from the server: SQLSTATE class 22.
-fn is_data_error(error: &PgError) -> bool {
-    match error {
-        PgError::Sql(sqlx::Error::Database(database)) => {
-            database.code().is_some_and(|code| code.starts_with("22"))
-        }
-        _ => false,
-    }
-}
-
-/// The error's SQLSTATE, never its text: that may quote the value.
-fn sqlstate(error: &PgError) -> String {
-    match error {
-        PgError::Sql(sqlx::Error::Database(database)) => database.code().map_or_else(
-            || "a data error".to_owned(),
-            |code| format!("SQLSTATE {code}"),
-        ),
-        _ => "a data error".to_owned(),
-    }
 }
 
 /// A stamp as `from_api` reads it: false is `None`, text goes through
@@ -1550,7 +1274,7 @@ mod tests {
     #[test]
     fn serde_json_reads_a_huge_integer_as_a_float_and_minus_zero_is_pythons_float() {
         // `-0` reaches here as Python reads it, the integer 0
-        // (`Landing::ship_text`); `-0.0` is Python's float.
+        // (`Landing::ship_live_text`); `-0.0` is Python's float.
         let minus_zero: Value = serde_json::from_str("-0.0").unwrap();
         assert_eq!(
             reason(json!({ "id": minus_zero })),
@@ -1649,7 +1373,7 @@ mod tests {
 
     #[test]
     fn a_batch_keeps_the_later_payload_by_pythons_equality_in_portions() {
-        let batch = batch(&[
+        let batch = plan(&[
             json!({"id": 9, "full_name": "nine"}),
             json!({"id": 1, "full_name": "first"}),
             json!(null),
@@ -1667,7 +1391,7 @@ mod tests {
         assert_eq!(rows, [(1, "second"), (9, "nine")]);
         assert!(batch.skipped.is_empty());
         let many: Vec<Value> = (0..1100).rev().map(|id| json!({ "id": id })).collect();
-        let many = super::batch(&many).unwrap();
+        let many = plan(&many).unwrap();
         let sizes: Vec<usize> = many.portions.iter().map(Vec::len).collect();
         assert_eq!(sizes, [500, 500, 100]);
         // The step sorts the buyers by id before the parse: 0..499 first.
@@ -1676,7 +1400,7 @@ mod tests {
 
     #[test]
     fn a_buyer_skipped_late_keeps_its_place_in_its_portion() {
-        let batch = batch(&[
+        let batch = plan(&[
             json!({"id": 3, "created_at": "2024-01-05T10:00:00"}),
             json!({"id": 2, "created_at": "0001-01-01T00:00:00+04:00"}),
             json!({"id": 1}),
@@ -1702,7 +1426,7 @@ mod tests {
         assert_eq!(batch.skipped.len(), 1, "the note, before any portion");
         // `-0.0` is Python's float: refused as an id, before any portion,
         // and one key with 0.
-        let zero = super::batch(&[json!({"id": 5}), json!({"id": -0.0})]).unwrap();
+        let zero = plan(&[json!({"id": 5}), json!({"id": -0.0})]).unwrap();
         assert_eq!(
             zero.portions[0]
                 .iter()
@@ -1712,16 +1436,14 @@ mod tests {
         );
         assert_eq!(zero.skipped.len(), 1);
         assert!(!zero.portions[0].iter().any(Carried::fails_the_portion));
-        let one_key = super::batch(&[json!({"id": 0, "full_name": "x"}), json!({"id": -0.0})]);
-        assert!(matches!(one_key, Err(Refused::EveryBuyer(skipped)) if skipped.len() == 1));
+        let one_key = plan(&[json!({"id": 0, "full_name": "x"}), json!({"id": -0.0})]).unwrap();
+        assert!(one_key.portions.is_empty(), "nobody is sent");
+        assert_eq!(one_key.skipped.len(), 1);
     }
 
     #[test]
     fn what_stops_a_batch() {
-        let stopped = |payloads: &[Value]| match batch(payloads).unwrap_err() {
-            Refused::Batch(refusal) => refusal.reason,
-            Refused::EveryBuyer(_) => panic!("refused as every buyer"),
-        };
+        let stopped = |payloads: &[Value]| plan(payloads).unwrap_err().reason;
         assert_eq!(
             stopped(&[json!({"id": 1}), json!({"id": null})]),
             Reason::IdsNotComparable
@@ -1743,31 +1465,22 @@ mod tests {
             stopped(&[json!({"id": 1, "birthday": "3000000000-01-01"})]),
             Reason::YearOverflow
         );
-        assert!(matches!(
-            batch(&[json!({"id": null})]),
-            Err(Refused::EveryBuyer(_))
-        ));
-        assert!(matches!(
-            batch(&[json!({"id": "1"}), json!({"id": "2"})]),
-            Err(Refused::EveryBuyer(_))
-        ));
+        // Every buyer skipped stops nothing: nobody is sent, and each is
+        // named, which the step raises `BuyersRefused` on.
+        let every_buyer = |payloads: &[Value]| {
+            let batch = plan(payloads).unwrap();
+            assert!(batch.portions.is_empty(), "nobody is sent");
+            batch.skipped.len()
+        };
+        assert_eq!(every_buyer(&[json!({"id": null})]), 1);
+        assert_eq!(every_buyer(&[json!({"id": "1"}), json!({"id": "2"})]), 2);
         assert_eq!(
-            batch(&[]).unwrap(),
+            plan(&[]).unwrap(),
             Batch {
                 portions: vec![],
                 skipped: vec![],
                 unreadable_birthdays: vec![]
             }
         );
-    }
-
-    #[test]
-    fn the_statements_name_the_tables_they_are_given() {
-        assert!(upsert_sql(SHADOW_TABLE).starts_with("\nINSERT INTO bronze.buyers_rust ("));
-        assert_eq!(
-            delete_contacts_sql(SHADOW_CONTACTS),
-            "DELETE FROM bronze.buyer_contacts_rust WHERE buyer_id = $1"
-        );
-        assert!(insert_contact_sql(SHADOW_CONTACTS).contains("bronze.buyer_contacts_rust ("));
     }
 }

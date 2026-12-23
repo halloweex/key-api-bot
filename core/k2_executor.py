@@ -48,8 +48,8 @@ Nothing Python does writes a batch the worker does not.
 - **Said.** A batch waiting more than `WAITS_ALERT_S` raises
   `rust_k2_live_waits`, a refusal `rust_k2_live_refused`, through the alert
   gate, one bucket and one group per landing; the next batch of that landing
-  the worker writes resolves both. The nightly judge (`core.rust_k2_shadow`)
-  names them in the digest too.
+  the worker writes resolves both. The integrity job names them in the digest
+  too, and finds the ones no step has come back to (`core/k2_watch.py`).
 
 THE SWITCH'S ROW, AND THE WAY BACK
 
@@ -59,8 +59,9 @@ every landing in production, and nothing here reads it: a batch is handed
 over whatever it says. The worker still reads it, and refuses a batch
 `switch` while it says anything but `rust`, for the one image that can say
 otherwise: a web from before step 5c, which writes a landing itself once the
-row says `python`. That image is the way back to Python's write, and its own
-`scripts/job_executor.py` sets the row; this build's refuses `python`.
+row says `python`. That image is the way back to Python's write, over the
+schema it requires (`core/pg.py`), and its own `scripts/job_executor.py` sets
+the row; this build's refuses `python`.
 
 On a database nobody has loaded, no row says `rust` and no chain's owner rows
 stand, so the worker refuses every batch, `switch` and then `owner`.
@@ -97,7 +98,7 @@ WAIT_S = 30.0
 POLL_S = 0.1
 CLAIM_WAIT_S = 120.0
 
-REFUSED = "refused"
+REFUSED = k2_journal.REFUSED
 REASON = "reason"
 # The two refusals a person answers with `scripts/job_executor.py set
 # k2:<landing> rust` (the module's docs): the switch's row does not say rust,
@@ -108,8 +109,8 @@ UNSET: Tuple[str, ...] = ("switch", "owner")
 # `LEFT` once Python has stopped waiting for it; the worker merges its answer
 # into them (`k2_live::STAMP_SQL`). `LATE` is where `hand_over` hands its
 # caller the answers it collected.
-WAITS = "waits"
-LEFT = "left"
+WAITS = k2_journal.WAITS
+LEFT = k2_journal.LEFT
 LATE = "late"
 
 # A batch that has waited this long for the worker is said (`WAITS_CONDITION`).
@@ -254,6 +255,7 @@ async def _journal(conn: Any, landing: str, payloads: Sequence[Any], *,
     hashes, bodies = await asyncio.to_thread(k2_journal.encode, list(payloads))
     marker = json.dumps({WAITS: "worker"})
     async with conn.transaction():
+        await conn.execute(k2_journal._SHARE, k2_journal.PAYLOADS_LOCK_KEY)
         known = {bytes(r[0]) for r in await conn.fetch(k2_journal._KNOWN, list(bodies))}
         new = [(digest, body) for digest, body in bodies.items() if digest not in known]
         if new:
@@ -389,7 +391,8 @@ async def _collect(pool: Any, landing: str) -> List[Dict[str, Any]]:
     """The answers to `landing`'s batches stamped after Python stopped waiting
     for them, each once: said, the state row stamped, a refusal raised as an
     alert. What was written, for the caller to count. A refusal is counted
-    nowhere but the journal, which the night reads (`rust_k2_live_refused`)."""
+    nowhere but the journal, which the integrity job reads
+    (`core/k2_watch.py`)."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(_COLLECT, landing)
     late: List[Dict[str, Any]] = []

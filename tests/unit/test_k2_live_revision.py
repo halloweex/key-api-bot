@@ -64,11 +64,12 @@ def test_the_worker_claims_and_stamps_only_its_journal_columns():
 
 
 def test_every_k2_live_table_is_granted():
-    """Kills: a live write the worker's login cannot make — a refusal on every
-    batch, which Python would then write, counted, every minute."""
-    from core import rust_k2_shadow
-
-    tables = {t for ts in rust_k2_shadow.LANDING_TABLES.values() for t in ts}
+    """The landings' thirteen tables, which are the ones 0041 made a shadow of.
+    Kills: a live write the worker's login cannot make — a refusal of every
+    batch of that landing, which nobody else writes."""
+    shadows = replay.load(replay.VERSIONS / "0041_k2_shadow.py").SHADOWS
+    tables = {shadow.removesuffix("_rust") for shadow in shadows}
+    assert len(tables) == 13
     assert tables <= _granted_tables(_module().LIVE_GRANTS)
 
 

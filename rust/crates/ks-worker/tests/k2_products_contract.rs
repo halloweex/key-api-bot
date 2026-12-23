@@ -18,20 +18,6 @@ use ks_worker::landing::products::{
 };
 use serde_json::Value;
 
-/// What Python's write does besides the upsert and the watermark, and the
-/// shadow leaves to the switch (the module's docs): the statement timeout,
-/// the claim of the catalogue's owner rows, the chain's record of its own
-/// write instants, which reads `last_ok_at` before the write, and the
-/// catalogue's history, written after the commit. Anything matching none of
-/// these is a step the port neither takes nor names.
-const LEFT_TO_THE_SWITCH: [&str; 5] = [
-    "SET LOCAL statement_timeout = ",
-    "<chain_latch.claim>",
-    "meta.chain_watermarks",
-    "SELECT last_ok_at FROM meta.mirror_state WHERE table_name = $1",
-    "<run_own_transaction app.catalogue_versions>",
-];
-
 fn contract() -> Value {
     serde_json::from_str(include_str!("../../../contract/products.json"))
         .expect("contract/products.json is JSON")
@@ -68,37 +54,17 @@ fn the_table_its_columns_the_brand_field_and_the_price_are_pythons() {
 }
 
 #[test]
-fn the_upsert_and_the_watermark_are_pythons_and_the_rest_is_named() {
+fn the_upsert_and_the_watermark_are_pythons() {
     let contract = contract();
-    let upsert = products::upsert_sql(LIVE_TABLE);
-    assert_eq!(upsert, text(&contract["upsert_sql"]));
-    let stamp = text(&contract["watermark_sql"]);
-    assert_eq!(words(watermark::MARK_OK_SQL), words(stamp));
-    let sent: Vec<&str> = contract["transaction"]
-        .as_array()
-        .expect("the transaction")
-        .iter()
-        .map(text)
-        .collect();
-    let at = |statement: &str| sent.iter().position(|sent| *sent == statement);
-    let (Some(landed), Some(stamped)) = (at(&upsert), at(stamp)) else {
-        panic!("Python's transaction lost a write: {sent:#?}");
-    };
-    assert!(
-        landed < stamped,
-        "the watermark stamps what the upsert landed"
+    assert_eq!(
+        products::upsert_sql(LIVE_TABLE),
+        text(&contract["upsert_sql"])
     );
-    for statement in sent {
-        if statement == upsert || statement == stamp {
-            continue;
-        }
-        assert!(
-            LEFT_TO_THE_SWITCH
-                .iter()
-                .any(|named| statement.contains(named)),
-            "Python's write takes a step the port neither takes nor names: {statement}"
-        );
-    }
+    // One text, at another indentation.
+    assert_eq!(
+        words(watermark::MARK_OK_SQL),
+        words(text(&contract["watermark_sql"]))
+    );
 }
 
 #[test]

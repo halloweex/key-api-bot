@@ -541,13 +541,13 @@ from core import rust_trend_shadow as _trend_shadow  # noqa: E402
 for _key in _trend_shadow.CONDITIONS:
     REGISTRY[_key] = _c(_trend_shadow.CLEARS[_key])
 
-# К2's shadow judged at night (core/rust_k2_shadow.py): five conditions on its
-# own layer, WARN (what the worker refused INFO), a line in the 09:00 digest
-# and never a page. Read off the module that files them.
-from core import rust_k2_shadow as _k2_shadow  # noqa: E402
+# The batches handed to the Rust worker: raised by the hand-over
+# (core/k2_executor.py), and filed by the integrity job, WARN, for the 09:00
+# digest (core/k2_watch.py), whose list this is.
+from core import k2_watch as _k2_watch  # noqa: E402
 
-for _key in _k2_shadow.CONDITIONS:
-    REGISTRY[_key] = _c(_k2_shadow.CLEARS[_key])
+for _key in _k2_watch.CONDITIONS:
+    REGISTRY[_key] = _c(_k2_watch.CLEARS[_key])
 
 # К3's shadow judged at night (core/rust_k3_shadow.py): three conditions on
 # its own layer, WARN, a line in the 09:00 digest and never a page. Read off

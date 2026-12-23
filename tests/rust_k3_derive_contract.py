@@ -14,7 +14,7 @@ sent, and the file `rust/contract/derive.json` carries:
   rows, the advisory key);
 * `targets.shadow`: the same statements over the shadow's tables
   (`SHADOW_TABLES`, each live name with `_rust`), its state rows
-  (`rust_shadow.<table>`, as К1's and К2's), its own advisory key, and the
+  (`rust_shadow.<table>`, as К1's), its own advisory key, and the
   one statement only the shadow has: what it last built
   (`SHADOW_BUILT_SQL`), since the live signal's `built` is Python's; the
   live job's writes to the signal are not among them;

@@ -3,7 +3,7 @@
 //! Python writes them in the call and the transactions that write the
 //! headers and their lines (`core.pg_orders_write.upsert_orders_with_expenses`),
 //! and so does this port: the rules are here, and the orders' write lays the
-//! rows into the shadow [`super::SHADOW_EXPENSES`].
+//! rows down ([`super::live`]).
 //!
 //! WHAT PYTHON DOES, AND THIS DOES
 //!
@@ -41,7 +41,7 @@
 //!
 //! WHAT IS NOT PORTED
 //!
-//! Each refuses the batch, as the orders' gaps do:
+//! Each refuses the batch:
 //!
 //! - A timestamp with no offset when the worker's own zone is one this
 //!   build cannot name ([`crate::py::local_zone`]).
@@ -50,18 +50,15 @@
 //!   around it depends on the rest of the batch.
 //!
 //! `-0` as an expense's id, order or type is read as Python's `json` reads
-//! the text, the integer 0 (`Landing::ship_text`); a `-0.0` is Python's
+//! the text, the integer 0 (`Landing::ship_live_text`); a `-0.0` is Python's
 //! float, refused as one.
 //!
 //! An expense id that is a list or an object is no dict key: Python's write
 //! raises `TypeError` before it writes anything, and this port refuses the
 //! batch too ([`UNHASHABLE`]).
 //!
-//! LEFT TO THE SWITCH
-//!
-//! Python's transaction keeps what it deletes in `app.expense_deletions`, an
-//! analysts' capture under a savepoint of its own. The contract test names
-//! it.
+//! What the write deletes it keeps in `app.expense_deletions`, an analysts'
+//! capture under a savepoint of its own ([`super::live`]).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -69,10 +66,10 @@ use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 
-#[cfg(test)]
-use super::PyType;
 use super::py::{self, Int, Raise};
 use super::{EXPENSE_COLUMNS, Field, Judged, Reason, int4, text};
+#[cfg(test)]
+use super::{LIVE_EXPENSES, PyType};
 use crate::landing::stocks::{self, Key, Money};
 use crate::landing::{got, truthy};
 use crate::py::{self as shared, DecimalText, PyDateTime, fromisoformat};
@@ -620,10 +617,10 @@ mod tests {
 
     #[test]
     fn the_statements_name_the_table_they_are_given() {
-        let upsert = upsert_sql("bronze.expenses_rust");
-        assert!(upsert.starts_with("\nINSERT INTO bronze.expenses_rust (id, order_id, "));
+        let upsert = upsert_sql(LIVE_EXPENSES);
+        assert!(upsert.starts_with("\nINSERT INTO bronze.expenses (id, order_id, "));
         assert!(upsert.ends_with("created_at = EXCLUDED.created_at, mirrored_at = now()\n"));
-        assert!(stored_sql("bronze.expenses_rust").ends_with("ORDER BY id FOR UPDATE"));
-        assert!(delete_sql("bronze.expenses_rust").contains("bronze.expenses_rust WHERE"));
+        assert!(stored_sql(LIVE_EXPENSES).ends_with("ORDER BY id FOR UPDATE"));
+        assert!(delete_sql(LIVE_EXPENSES).contains("bronze.expenses WHERE"));
     }
 }

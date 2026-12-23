@@ -4,10 +4,7 @@
 //! sees them. A batch of KeyCRM payloads is parsed as
 //! `core.landing_rows.manager_row` parses it, every row is judged as
 //! `core.pg_managers_write._refusal` judges it, and the batch is written as
-//! `upsert_managers` writes it: into the two shadows beside the live tables,
-//! [`SHADOW_TABLE`] and [`SHADOW_CLASSIFICATIONS`]. The live tables stay
-//! Python's. Nothing here writes them, and only the contract test names
-//! them.
+//! `upsert_managers` writes it ([`ship_live`]).
 //!
 //! THE SEED IS WRITTEN ONCE
 //!
@@ -47,21 +44,20 @@
 //! JSON that Python's `json` reads and serde_json does not: `NaN`,
 //! `Infinity`, a number past f64's range, a lone surrogate escape, nesting
 //! deeper than 128. Python reads such a batch, skips the row it cannot store
-//! and writes the rest. Here the file is refused, so the shadows keep what
-//! they had and a failure is counted. Loud, never a row Python does not
-//! write, and the harness pins it. KeyCRM answers in JSON, and its ids are
-//! positive. `-0` is read as Python's `json` reads the text, the integer 0
-//! (`Landing::ship_text`, К2 step 5a), so a manager with id 0 is stored on
-//! both sides; a `-0.0` is Python's float, refused as one.
+//! and writes the rest. Here the batch is refused. Loud, never a row Python
+//! does not write, and the harness pins it. KeyCRM answers in JSON, and its
+//! ids are positive. `-0` is read as Python's `json` reads the text, the
+//! integer 0 (`Landing::ship_live_text`, К2 step 5a), so a manager with id 0
+//! is stored on both sides; a `-0.0` is Python's float, refused as one.
 //!
-//! LEFT TO THE SWITCH
+//! THE LIVE WRITE
 //!
 //! Python's transaction also takes the chain's advisory lock, claims the two
 //! tables' owner rows and raises the derivation signal, which Silver needs
-//! because it reads `is_retail` and the intervals. All three belong to the
-//! live write and stay out of the shadows'. The contract test names each, so
-//! a statement Python adds to that transaction fails it. The managers' order
-//! statistics, the sync step's second write, come with the step.
+//! because it reads `is_retail` and the intervals. The live write does all
+//! three, the claim checked rather than written. The contract test names each,
+//! so a statement added to that transaction fails it. The managers' order
+//! statistics, the sync step's second write, are Python's.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -70,22 +66,14 @@ use std::time::Duration;
 
 use chrono::Utc;
 use ks_core::pg::within;
-use ks_core::watermark;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{got, truthy};
 
-/// The live tables, Python's (chain 5). Named for the contract test alone.
+/// The live tables (chain 5).
 pub const LIVE_TABLE: &str = "bronze.managers";
 pub const LIVE_CLASSIFICATIONS: &str = "app.manager_classifications";
-/// The shadows: the live names with `_rust`, as the expense types' is.
-/// `ks_app`, which runs the migrations, owns both schemas.
-pub const SHADOW_TABLE: &str = "bronze.managers_rust";
-pub const SHADOW_CLASSIFICATIONS: &str = "app.manager_classifications_rust";
-/// The shadows' row in `meta.mirror_state`, one for the two: they are
-/// written in one transaction.
-pub const SHADOW_STATE: &str = "rust_shadow.bronze.managers";
 /// `core.landing_rows.ManagerRow`'s fields: the write order.
 pub const COLUMNS: [&str; 5] = ["id", "name", "email", "status", "is_retail"];
 /// `core.duckdb_constants.RETAIL_MANAGER_IDS`, the seed of a manager this
@@ -93,10 +81,8 @@ pub const COLUMNS: [&str; 5] = ["id", "name", "email", "status", "is_retail"];
 pub const RETAIL_MANAGER_IDS: [i64; 7] = [4, 8, 11, 16, 17, 19, 22];
 /// The name of a payload that carries none.
 pub const UNKNOWN_NAME: &str = "Unknown";
-/// The answer's keys: the sync's `stats["managers"]`, and the failure its
-/// managers step records.
+/// The answer's key: the sync's `stats["managers"]`.
 pub const ANSWER_KEY: &str = "managers";
-pub const ERROR_KEY: &str = "managers_error";
 
 /// Which part of a payload a refusal is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,27 +346,12 @@ pub const CHAIN_LOCK_KEY: i64 = 0x6B73_0000_0000_0005;
 /// `pg_managers_write.STATEMENT_TIMEOUT`, set as it sets it.
 const STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '15s'";
 
-/// The live tables' statements, made once, as the shadows' are.
+/// The live tables' statements, made once. sqlx takes only `&'static str` for
+/// a query, so that a text built from data cannot reach one: these are built
+/// from the constants above and nothing else.
 static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
 static LIVE_BASELINE: LazyLock<String> =
     LazyLock::new(|| baseline_sql(LIVE_TABLE, LIVE_CLASSIFICATIONS));
-
-/// The shadows' statements, made once. sqlx takes only `&'static str` for a
-/// query, so that a text built from data cannot reach one: these are built
-/// from the constants above and nothing else.
-static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
-static SHADOW_BASELINE: LazyLock<String> =
-    LazyLock::new(|| baseline_sql(SHADOW_TABLE, SHADOW_CLASSIFICATIONS));
-
-/// The batch into the shadows, then their state row. The answer is in the
-/// sync's keys: `{"managers": n}`, or `{"managers_error": why}` with nothing
-/// written and the failure counted.
-pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
-    match write(pool, timeout, payloads).await {
-        Ok(written) => json!({ ANSWER_KEY: written }),
-        Err(error) => refused(pool, timeout, &error).await,
-    }
-}
 
 /// К2 step 4: the batch into the live tables, as
 /// `pg_managers_write.upsert_managers` writes it — one transaction: the
@@ -388,7 +359,7 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -
 /// id order, the baselines, the derivation's mark; no state row — and the
 /// step's answer, `{"managers": n}`. A row Python skips is skipped and said
 /// here; a batch Python refuses, or a write that fails, is refused whole,
-/// nothing written, for Python to write (or refuse) itself.
+/// nothing written.
 pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
     let batch = match batch(payloads) {
         Ok(batch) => batch,
@@ -455,69 +426,6 @@ async fn write_live(pool: &PgPool, timeout: Duration, rows: &[ManagerRow]) -> Re
         crate::k2_live::mark_dropped(pool, timeout, &why).await;
     }
     Ok(())
-}
-
-/// A batch that never reached the parse, a file that is not JSON this port
-/// reads or not a list, counted on the shadows' state row like any other
-/// refusal.
-pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
-    watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
-    json!({ ERROR_KEY: error })
-}
-
-/// One transaction: the rows in id order, the baseline, then the state row,
-/// so they land together or not at all. A batch of none writes the state
-/// row alone: Python's store writes nothing, and its sync then stamps its
-/// watermark.
-async fn write(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Result<usize, String> {
-    let batch = batch(payloads).map_err(|refused| refused.to_string())?;
-    for refusal in &batch.skipped {
-        tracing::error!("managers: {refusal}; not written to the shadow");
-    }
-    // The writer's clock, never Postgres' `now()`: Python's store passes
-    // `datetime.now(timezone.utc)`.
-    let set_at = Utc::now();
-    let mut tx = within(timeout, pool.begin())
-        .await
-        .map_err(|error| error.to_string())?;
-    for row in &batch.rows {
-        within(
-            timeout,
-            sqlx::query(SHADOW_UPSERT.as_str())
-                .bind(row.id)
-                .bind(&row.name)
-                .bind(&row.email)
-                .bind(&row.status)
-                .bind(row.is_retail)
-                .execute(&mut *tx),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    if !batch.rows.is_empty() {
-        within(
-            timeout,
-            sqlx::query(SHADOW_BASELINE.as_str())
-                .bind(set_at)
-                .execute(&mut *tx),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    let written = i64::try_from(batch.rows.len()).unwrap_or(i64::MAX);
-    within(
-        timeout,
-        sqlx::query(watermark::MARK_OK_SQL)
-            .bind(SHADOW_STATE)
-            .bind(written)
-            .execute(&mut *tx),
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    within(timeout, tx.commit())
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(batch.rows.len())
 }
 
 /// `payload.get("id") in RETAIL_MANAGER_IDS`, by Python's `==`: `4.0` is
@@ -602,7 +510,7 @@ mod tests {
     #[test]
     fn serde_json_reads_minus_zero_and_a_huge_integer_as_floats() {
         // `-0.0` is Python's float too; the text `-0` is read as Python's 0
-        // before it gets here (`Landing::ship_text`). The huge one Python
+        // before it gets here (`Landing::ship_live_text`). The huge one Python
         // refuses as out of range.
         let minus_zero: Value = serde_json::from_str("-0.0").unwrap();
         assert!(minus_zero.is_f64());
@@ -714,16 +622,14 @@ mod tests {
     }
 
     #[test]
-    fn the_statements_name_the_tables_they_are_given() {
-        let upsert = upsert_sql(SHADOW_TABLE);
-        assert!(upsert.starts_with("INSERT INTO bronze.managers_rust ("));
+    fn the_live_statements_name_the_live_tables() {
+        assert!(LIVE_UPSERT.starts_with("INSERT INTO bronze.managers ("));
         assert!(
-            !upsert.contains("is_retail = EXCLUDED"),
+            !LIVE_UPSERT.contains("is_retail = EXCLUDED"),
             "the seed is never updated"
         );
-        let baseline = baseline_sql(SHADOW_TABLE, SHADOW_CLASSIFICATIONS);
-        assert_eq!(baseline.matches(SHADOW_CLASSIFICATIONS).count(), 2);
-        assert_eq!(baseline.matches(SHADOW_TABLE).count(), 1);
-        assert!(!baseline.contains("bronze.managers m"), "the live table");
+        assert_eq!(LIVE_BASELINE.matches(LIVE_CLASSIFICATIONS).count(), 2);
+        assert_eq!(LIVE_BASELINE.matches(LIVE_TABLE).count(), 1);
+        assert!(LIVE_BASELINE.contains("FROM bronze.managers m "));
     }
 }

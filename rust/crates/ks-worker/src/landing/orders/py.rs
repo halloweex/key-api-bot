@@ -19,8 +19,8 @@
 //! integer past u64 as a float, where Python holds an int and writes its
 //! digits, and keeps no key order to say which of the two Python keeps. A
 //! `-0.0` is Python's float: the text is read as Python's `json` reads it,
-//! `-0` the integer 0 (`Landing::ship_text`). And `Decimal()` of text whose
-//! exponent is 10^9 or more, where Python's context limits apply.
+//! `-0` the integer 0 (`Landing::ship_live_text`). And `Decimal()` of text
+//! whose exponent is 10^9 or more, where Python's context limits apply.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -37,7 +37,7 @@ pub enum Raise {
     /// `KeyError`, `AttributeError`, `ArithmeticError`): the order is
     /// unparseable.
     Caught,
-    /// CPython reads the value and this port does not: the batch is refused.
+    /// CPython reads the value and this port does not.
     Gap(&'static str),
 }
 

@@ -86,11 +86,11 @@ def collect_static_check_names() -> set:
     from core import rust_trend_shadow
 
     names |= set(rust_trend_shadow.CONDITIONS)
-    # К2's shadow, the same way: `findings` files the module's constants
-    # (tests/unit/test_rust_k2_shadow.py holds that).
-    from core import rust_k2_shadow
+    # The batches handed to the Rust worker, the same way: `judge` files the
+    # module's constants (tests/unit/test_k2_watch.py holds that).
+    from core import k2_watch
 
-    names |= set(rust_k2_shadow.CONDITIONS)
+    names |= set(k2_watch.CONDITIONS)
     # К3's shadow, the same way (tests/unit/test_rust_k3_shadow.py holds that).
     from core import rust_k3_shadow
 

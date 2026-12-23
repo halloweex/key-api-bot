@@ -888,26 +888,17 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
-        # Job: К2's shadow judged at night (the Rust plan, revision 4, К2
-        # step 3). The Rust worker replays the journal of what Python's
-        # landing writers were handed into a shadow beside each table; this
-        # holds the writers' leases, lets the worker catch up and compares
-        # the thirteen pairs and the stock movements, tolerance zero.
-        # Attempts at 02:40, 03:40 and 04:40 Kyiv; the first that compares
-        # everything, or finds a difference, journals layer `rust_k2_shadow`.
-        # Stands down unless KS_WORKER_SHADOW lists k2. WARN only, read in
-        # the 09:00 digest (core/rust_k2_shadow.py).
-        from core.rust_k2_shadow import (
-            ATTEMPT_HOURS as K2_SHADOW_HOURS,
-            ATTEMPT_MINUTE as K2_SHADOW_MINUTE,
-        )
+        # Job: the bound of the journal the Rust worker's batches go through
+        # (`core/k2_journal.py` says what stays): nightly, at a minute no
+        # other job has. A night missed to a deploy is the next one's; two
+        # are said by the integrity job (`core/k2_watch.py`).
         self._add_job(
-            job_id="rust_k2_shadow_check",
-            name="Rust shadow: К2's landing compared",
-            description="Compare the Rust worker's shadow of every К2 landing table with "
-                        "the live table, the writers held",
-            func=self._run_rust_k2_shadow_check,
-            trigger=CronTrigger(hour=K2_SHADOW_HOURS, minute=K2_SHADOW_MINUTE),
+            job_id="k2_journal_trim",
+            name="К2 journal trimmed",
+            description="Delete the batches handed to the Rust worker and answered over a "
+                        "day ago, and the payloads no batch names",
+            func=self._run_k2_journal_trim,
+            trigger=CronTrigger(hour=4, minute=10),
             max_instances=1,
             coalesce=True,
         )
@@ -1576,17 +1567,14 @@ class BackgroundScheduler:
         with correlation_context():
             return await run_daily()
 
-    async def _run_rust_k2_shadow_check(self) -> Dict[str, Any]:
-        """К2's shadow against the live landing tables, the writers held.
-
-        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
-        optional, and its faults are the run's result, not the scheduler's
-        failure history.
-        """
-        from core.rust_k2_shadow import run_nightly
+    async def _run_k2_journal_trim(self) -> Dict[str, Any]:
+        """The К2 journal's bound (`core.k2_journal.trim`). No heavy lock: it
+        deletes what is answered, and holds a hand-over up for the moment of
+        its own transaction."""
+        from core.k2_journal import run_trim
 
         with correlation_context():
-            return await run_nightly()
+            return await run_trim()
 
     async def _run_rust_k3_shadow_check(self) -> Dict[str, Any]:
         """К3's shadow derivation against the live tables, once comparable.
@@ -2440,7 +2428,15 @@ class BackgroundScheduler:
             from core import rust_api_watch
 
             rust_issues = rust_api_watch.judge(await rust_api_watch.read_facts())
-            issues = issues + pg_issues + chain_issues + capture_issues + rust_issues
+            # The batches handed to the Rust worker (core/k2_watch.py): one
+            # that waits, one refused, a journal nobody trimmed. WARN, the
+            # digest's: the hand-over raises its own alert, and this finds what
+            # no step has come back to say. Never raises.
+            from core import k2_watch
+
+            k2_issues = k2_watch.judge(await k2_watch.read_facts())
+            issues = (issues + pg_issues + chain_issues + capture_issues + rust_issues
+                      + k2_issues)
 
             # A run in which the twins and the chain invariants could look at
             # nothing is journalled failed (O10 (a), 2026-11-11), the way the
@@ -2483,9 +2479,11 @@ class BackgroundScheduler:
             # would enter its bullets and its Gate bucket, and a capture
             # stamping between two runs would deliver a standing CRITICAL
             # again as a new incident.
-            # The Rust pilot's watch is digested, never paged, for the same reason.
+            # The Rust pilot's watch and the worker's are digested, never
+            # paged, for the same reason.
             paged = [i for i in issues if not analytics_captures.is_capture_finding(i)
-                     and not rust_api_watch.is_watch_finding(i)]
+                     and not rust_api_watch.is_watch_finding(i)
+                     and not k2_watch.is_watch_finding(i)]
             if sev == Severity.CRITICAL and (
                     not error_message or pg_critical or chain_critical):
                 msg = format_alert_message(
@@ -3870,11 +3868,7 @@ class BackgroundScheduler:
             from core import rust_trend_shadow
             if rust_trend_shadow.configured():
                 layers.append(rust_trend_shadow.LAYER)
-            # К2's nightly verdict, while the shadow runs.
-            from core import rust_k2_shadow
-            if rust_k2_shadow.configured():
-                layers.append(rust_k2_shadow.LAYER)
-            # К3's, the same way.
+            # К3's nightly verdict, while the shadow runs.
             from core import rust_k3_shadow
             if rust_k3_shadow.configured():
                 layers.append(rust_k3_shadow.LAYER)

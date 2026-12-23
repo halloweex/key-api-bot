@@ -2,20 +2,17 @@
 //! catalogue, `bronze.products`. A batch is parsed as
 //! `core.landing_rows.product_row` parses it, judged as
 //! `core.pg_catalogue_write._refusal` judges it, and written as
-//! `upsert_products` writes it: into the shadow beside the live table,
-//! [`SHADOW_TABLE`], and, once a person has switched the landing to the
-//! worker (К2 step 4), into the live table itself ([`ship_live`]).
+//! `upsert_products` writes it ([`ship_live`]).
 //!
 //! THE SAME CLOCK AS THE CATEGORIES
 //!
 //! Every write is the whole catalogue, every hour, and the writer never
-//! deletes. The rows and the shadow's state row, [`SHADOW_STATE`], land in
-//! one transaction with one `now()`, stamped by Python's own watermark
-//! statement, so a carried product sits exactly on `last_ok_at` and one
-//! KeyCRM no longer serves is older: retired, and kept. An empty batch writes
-//! nothing, the clock included, and a refusal moves no clock. The batch is
-//! refused whole, never a row, because a product skipped would read as
-//! retired.
+//! deletes. The rows and the watermark land in one transaction with one
+//! `now()`, stamped by Python's own statement, so a carried product sits
+//! exactly on the watermark's `last_ok_at` and one KeyCRM no longer serves is
+//! older: retired, and kept. An empty batch writes nothing, the clock
+//! included, and a refusal moves no clock. The batch is refused whole, never a
+//! row, because a product skipped would read as retired.
 //!
 //! THE BRAND AND THE PRICE
 //!
@@ -41,7 +38,7 @@
 //! refused here; where a column would hold it, Python refuses the batch too,
 //! and anywhere else Python writes it. Loud, never a different row, and the
 //! harness pins each. `-0` is read as Python's `json` reads the text, the
-//! integer 0 (`Landing::ship_text`, К2 step 5a): both store 0 as an id, a
+//! integer 0 (`Landing::ship_live_text`, К2 step 5a): both store 0 as an id, a
 //! category or a price.
 //!
 //! THE LIVE WRITE
@@ -50,10 +47,10 @@
 //! chain's record of its own write instants, `writes:<table>` in
 //! `meta.chain_watermarks`; and after it commits, Python writes the
 //! catalogue's history, `app.catalogue_versions`, as a unit of work of its
-//! own. The shadow leaves all three out. The live write takes them as Python
-//! does: the transaction through [`crate::k2_catalogue`], then the history
-//! through [`crate::catalogue_versions`], whose failure is stamped and never
-//! changes the write's answer.
+//! own. The live write takes them as Python does: the transaction through
+//! [`crate::k2_catalogue`], then the history through
+//! [`crate::catalogue_versions`], whose failure is stamped and never changes
+//! the write's answer.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -62,7 +59,6 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use ks_core::pg::{PgError, within};
-use ks_core::watermark;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -71,13 +67,8 @@ use super::{got, truthy};
 use crate::k2_live;
 use crate::{catalogue_versions, k2_catalogue};
 
-/// The live table (chain 6): Python's, and the worker's once a person has
-/// switched the landing to it (`executor:k2:products`).
+/// The live table (chain 6).
 pub const LIVE_TABLE: &str = "bronze.products";
-/// The shadow: the live name with `_rust`, as the other К2 shadows are.
-pub const SHADOW_TABLE: &str = "bronze.products_rust";
-/// The shadow's row in `meta.mirror_state`, and its retired clock.
-pub const SHADOW_STATE: &str = "rust_shadow.bronze.products";
 /// `core.landing_rows.PRODUCT_COLUMNS`: the write order.
 pub const COLUMNS: [&str; 6] = ["id", "name", "category_id", "brand", "sku", "price"];
 /// The name of a payload that carries none.
@@ -88,9 +79,8 @@ pub const BRAND_FIELD_NAME: &str = "Brand";
 /// `core.pg_catalogue_write.PRICE_NUMERIC`: the price column's precision and
 /// scale.
 pub const PRICE_NUMERIC: (u32, u32) = (12, 2);
-/// The answer's keys: `SyncService.full_sync`'s `stats`.
+/// The answer's key, in `SyncService.full_sync`'s `stats`.
 pub const ANSWER_KEY: &str = "products";
-pub const ERROR_KEY: &str = "products_error";
 
 /// Which part of a payload a refusal is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,23 +318,10 @@ pub fn upsert_sql(table: &str) -> String {
     )
 }
 
-/// The shadow's statement, made once. sqlx takes only `&'static str` for a
-/// query, so that a text built from data cannot reach one: this one is built
+/// The live table's statement, made once. sqlx takes only `&'static str` for
+/// a query, so that a text built from data cannot reach one: this one is built
 /// from the constants above and nothing else.
-static SHADOW_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(SHADOW_TABLE));
-
-/// The live table's statement, made once, as the shadow's is.
 static LIVE_UPSERT: LazyLock<String> = LazyLock::new(|| upsert_sql(LIVE_TABLE));
-
-/// The batch into the shadow, then its state row. The answer is in
-/// `full_sync`'s keys: `{"products": n}`, or `{"products_error": why}` with
-/// nothing written and the failure counted.
-pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
-    match write(pool, timeout, payloads).await {
-        Ok(written) => json!({ ANSWER_KEY: written }),
-        Err(error) => refused(pool, timeout, &error).await,
-    }
-}
 
 /// К2 step 4: the catalogue into the live table, as
 /// `pg_catalogue_write.upsert_products` writes it — one transaction: the
@@ -355,7 +332,7 @@ pub async fn ship_shadow(pool: &PgPool, timeout: Duration, payloads: &[Value]) -
 /// answer, `{"products": n}`, `n` the distinct products. A batch of none
 /// writes nothing, as Python's writer returns before its transaction. A
 /// batch Python refuses, or a write that fails, is refused whole, nothing
-/// written and nothing captured, for Python to write (or refuse) itself.
+/// written and nothing captured.
 pub async fn ship_live(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Value {
     let rows = match rows(payloads) {
         Ok(rows) => rows,
@@ -393,56 +370,6 @@ async fn write_live(pool: &PgPool, timeout: Duration, rows: &[ProductRow]) -> Re
     k2_catalogue::close(&mut tx, timeout, LIVE_TABLE, rows.len(), &opened).await?;
     within(timeout, tx.commit()).await.map_err(failed)?;
     Ok(())
-}
-
-/// A batch that never reached the parse, a file that is not JSON this port
-/// reads or not a list, counted on the shadow's state row like any other
-/// refusal. A failure moves no `last_ok_at`, so it retires nothing.
-pub async fn refused(pool: &PgPool, timeout: Duration, error: &str) -> Value {
-    watermark::mark_failed(pool, timeout, SHADOW_STATE, error).await;
-    json!({ ERROR_KEY: error })
-}
-
-/// One transaction: the rows in id order, then the state row, with one
-/// `now()` between them, so a carried row's `mirrored_at` is the state row's
-/// `last_ok_at` exactly. A batch of none writes nothing at all.
-async fn write(pool: &PgPool, timeout: Duration, payloads: &[Value]) -> Result<usize, String> {
-    let rows = rows(payloads).map_err(|refusal| refusal.to_string())?;
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    let mut tx = within(timeout, pool.begin())
-        .await
-        .map_err(|error| error.to_string())?;
-    for row in &rows {
-        within(
-            timeout,
-            sqlx::query(SHADOW_UPSERT.as_str())
-                .bind(row.id)
-                .bind(&row.name)
-                .bind(row.category_id)
-                .bind(&row.brand)
-                .bind(&row.sku)
-                .bind(row.price)
-                .execute(&mut *tx),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    let written = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-    within(
-        timeout,
-        sqlx::query(watermark::MARK_OK_SQL)
-            .bind(SHADOW_STATE)
-            .bind(written)
-            .execute(&mut *tx),
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    within(timeout, tx.commit())
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(rows.len())
 }
 
 /// `core.pg_numeric.refusal` for `NUMERIC(12,2)`, and the value asyncpg then
@@ -684,9 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn the_statement_names_the_table_it_is_given() {
-        let upsert = upsert_sql(SHADOW_TABLE);
-        assert!(upsert.starts_with("INSERT INTO bronze.products_rust ("));
-        assert!(!upsert.contains("bronze.products "), "the live table");
+    fn the_live_statement_names_the_live_table() {
+        assert!(LIVE_UPSERT.starts_with("INSERT INTO bronze.products ("));
     }
 }

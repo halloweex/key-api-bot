@@ -338,8 +338,8 @@ def test_python_waits_on_exactly_the_rows_the_worker_may_claim():
 
 def test_the_workers_answer_keeps_the_marks_python_reads():
     """Kills: a stamp that overwrites `left`, so a late answer is never
-    collected, or `waits`, so the night cannot tell a batch left with the
-    worker."""
+    collected and the trim takes it, or `waits`, which says the batch was left
+    with the worker."""
     assert "answer = COALESCE(answer, '{}'::jsonb) || $2::jsonb" in _rust_sql("STAMP_SQL")
     assert "|| jsonb_build_object('left', now())" in k2_executor._LEAVE
     assert "AND replayed_at IS NULL" in k2_executor._LEAVE
@@ -383,10 +383,10 @@ def test_every_batch_is_journalled_live_and_left_with_the_worker():
     assert json.loads(conn.args[k2_executor._APPEND][-1]) == {k2_executor.WAITS: "worker"}
 
 
-def test_the_two_conditions_are_registered_and_named_by_the_night():
-    from core import rust_k2_shadow
+def test_the_two_conditions_are_registered_and_named_by_the_integrity_job():
+    from core import k2_watch
     from core.alerting import REGISTRY
 
     for condition in (k2_executor.WAITS_CONDITION, k2_executor.REFUSED_CONDITION):
         assert condition in REGISTRY
-        assert condition in rust_k2_shadow.CONDITIONS
+        assert condition in k2_watch.CONDITIONS
