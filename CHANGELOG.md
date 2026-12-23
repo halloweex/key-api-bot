@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.422
+
+- feat(k2): Python's landing writers are deleted
+
+
 ## 3.0.421
 
 - test(alerts): the registry guard collects the warehouse breakdown's conditions
