@@ -1506,7 +1506,7 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
     ("derivation_marks_",
      "Read meta.derivation_signal's last_error in meta.mirror_state, then meta.derivation_runs"),
     ("orders_sync_failing",
-     "Chain 3: nothing else writes orders. write_chains.pg_orders_write.sync_step names the error class (a long lock_wait_s: /api/jobs shows the heavy job); Postgres back, the 24 h window refills"),
+     "Chain 3: nothing else writes orders. write_chains.pg_orders_write.sync_step names the error class (a long lock_wait_s: /api/jobs shows web's heavy job, docker logs ks-rust-worker the worker's derivation); Postgres back, the 24 h window refills"),
     ("buyer_sync_stalled_chain",
      "Chain 4: nothing else writes buyers. 'step not reached' means the tick stops first: grep 'Incremental sync'; else buyer_sync names the error class, grep 'Buyer'"),
     ("buyer_sync_",

@@ -618,11 +618,14 @@ services:
   # Gold, the UTM verdicts and the verdict log (revision 0049, `ks-worker
   # derive --target shadow`), and web judges them at night
   # (core/rust_k3_shadow.py). Any other name in the list, `k2` among them,
-  # does nothing. Whatever the variable says, it looks every second for the
-  # К2 batches a person switched to it (`executor:k2:<landing>`, revision
-  # 0042, core/k2_executor.py) and writes them live, on the pool of
-  # KS_PG_POOL_MAX below and no connection of its own: its login has four, the
-  # pool's two and the lease's one.
+  # does nothing. Whatever the variable says, it asks every minute whose job
+  # pg_warehouse_derive is — `executor:pg_warehouse_derive`, Python's unless
+  # exactly `rust` — and runs it live while it is this worker's, under the
+  # job's lease and web's heavy-job lock (core/rust_derive_live.py); and it
+  # looks every second for the К2 batches a person switched to it
+  # (`executor:k2:<landing>`, revision 0042, core/k2_executor.py) and writes
+  # them live, on the pool of KS_PG_POOL_MAX below and no connection of its
+  # own: its login has four, the pool's two and the lease's one.
   #
   # Its own logins, both created by hand on the owner's yes, until then it
   # cannot sign in and its log says so: Postgres `ks_rust_worker`, SELECT on
@@ -644,6 +647,9 @@ services:
       # A run holds one pooled connection and the lease's own; the К2 live
       # loop takes the pool's other one while it writes a batch.
       KS_PG_POOL_MAX: "2"
+      # The derivation's floor, live and shadow, from the .env web reads it
+      # from: web's integrity twins date their grace by it.
+      KS_PG_SILVER_INTERVAL_S: ${KS_PG_SILVER_INTERVAL_S:-600}
       KS_CH_URL: ${KS_CH_URL:-}
       KS_CH_USER: ks_rust_worker
       KS_CH_PASSWORD: ${KS_RUST_WORKER_CH_PASSWORD:-}

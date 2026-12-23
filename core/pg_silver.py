@@ -119,7 +119,9 @@ FIRST_REBUILT_AT: Optional[datetime] = None
 # whole (the module docstring, and `pg_utm_parse` for silver.order_utm). (The
 # витрина's own rebuild-and-check was one of the actors until the owner's
 # decision O6.) One lock, taken by every actor for its whole
-# read-derive-write span, removes the other two. It is a coordination lock over
+# read-derive-write span, removes the other two. (A derivation the Rust worker
+# runs, К3 step 4, is outside this process and this lock: the daily comparison
+# holds that job's lease too, `_under_ch_sync_lease`.) It is a coordination lock over
 # network-bound work — deliberately NOT the DuckDB store lock, whose rule
 # ("never held across the network") stays intact.
 PG_LAYER_LOCK = asyncio.Lock()

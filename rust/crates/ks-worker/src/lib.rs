@@ -8,9 +8,9 @@
 //! copy of `core.gender`'s rules ([`gender`]), held to Python's by a contract
 //! and a seeded comparison.
 //! К3 begins with the UTM parse ([`utm`]): `core.utm_classify`'s parser and
-//! classifier, the same way; and the `pg_warehouse_derive` job as library
-//! code ([`derive`]), Python's statements sent to the shadow's tables.
-//! `src/main.rs` is the process that runs them.
+//! classifier, the same way; and the `pg_warehouse_derive` job ([`derive`]),
+//! Python's statements sent to the shadow's tables, and to the live ones once
+//! a person switches the job. `src/main.rs` is the process that runs them.
 
 pub mod catalogue_versions;
 pub mod ch_sync;

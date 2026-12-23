@@ -15,7 +15,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-use crate::config;
+use crate::{config, lease};
 
 pub const DSN_ENV: &str = "KS_PG_DSN";
 pub const APPLICATION_NAME: &str = "ks-rust-worker";
@@ -58,6 +58,8 @@ pub struct PgSettings {
     pub pool_min: u32,
     pub pool_max: u32,
     pub timeout: Duration,
+    /// How long a lease's session may stand idle (`lease::IDLE_S`).
+    pub lease_idle: Duration,
 }
 
 impl PgSettings {
@@ -78,6 +80,7 @@ impl PgSettings {
             pool_min: config::count("KS_PG_POOL_MIN", 1).map_err(setting)?,
             pool_max: config::count("KS_PG_POOL_MAX", 5).map_err(setting)?,
             timeout: config::seconds("KS_PG_TIMEOUT", 30.0).map_err(setting)?,
+            lease_idle: config::seconds(lease::IDLE_ENV, lease::IDLE_S).map_err(setting)?,
         })
     }
 

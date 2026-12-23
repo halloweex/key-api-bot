@@ -15,6 +15,7 @@
   "exhibition",
   "offline"
  ],
+ "heavy_lock_key": 7742596404431910521,
  "shadow_tables": {
   "silver.orders": "silver.orders_rust",
   "gold.daily_revenue": "gold.daily_revenue_rust",

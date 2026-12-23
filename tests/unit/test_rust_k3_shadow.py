@@ -213,7 +213,9 @@ def test_a_night_files_only_the_modules_conditions():
                    unwatched=["app.order_channel_verdicts: not yet"], failing=["boom"],
                    reclassified=3)
     issues = shadow.findings(night)
-    assert {i.check_name for i in issues} == set(shadow.CONDITIONS)
+    # The fourth is the live run's: `live_findings` files it, tested on a
+    # Postgres (tests/integration/test_rust_k3_live.py).
+    assert {i.check_name for i in issues} == set(shadow.CONDITIONS) - {shadow.LIVE_DIFFERS}
     differs = next(i for i in issues if i.check_name == shadow.DIFFERS)
     assert (differs.table_name, differs.count, differs.sample_ids) == (
         "silver.order_utm", 3, (4, 5))
@@ -254,6 +256,44 @@ def test_the_job_is_registered_at_night():
     assert job is not None and isinstance(job.trigger, CronTrigger)
     fields = {f.name: str(f) for f in job.trigger.fields}
     assert (fields["hour"], fields["minute"]) == (shadow.ATTEMPT_HOURS, str(shadow.ATTEMPT_MINUTE))
+
+
+@pytest.fixture(autouse=True)
+def pythons_job():
+    """The switch as it is until a person hands the job to the worker."""
+    with patch.object(shadow, "switched_at", new=AsyncMock(return_value=None)) as switched:
+        yield switched
+
+
+@pytest.mark.parametrize("dsn, switched, listed, journals", [
+    ("", NOW, "", False), ("dsn", None, "", False), ("dsn", NOW, "", True),
+    ("dsn", None, "derive", True), ("dsn", OSError("gone"), "", False),
+    ("dsn", OSError("gone"), "derive", True),
+])
+def test_the_digest_reads_the_layer_only_where_a_night_is_owed(
+        monkeypatch, pythons_job, dsn, switched, listed, journals):
+    """Kills: "no successful run" in every digest of a store nobody judges, a
+    layer dropped from it once the worker runs the job, and a digest a
+    Postgres that cannot be read takes down."""
+    monkeypatch.setenv("KS_PG_DSN", dsn)
+    monkeypatch.setenv("KS_WORKER_SHADOW", listed)
+    pythons_job.side_effect = [switched]
+    assert asyncio.run(shadow.journals_nightly()) is journals
+
+
+def test_a_verdict_is_decided_again_column_by_column():
+    """Every column the parse writes but its clock. Kills: a column nobody
+    decides again, and an order whose verdict is right named among the wrong."""
+    from core.pg_utm_parse import UTM_COLUMNS
+    from core.utm_classify import utm_columns
+
+    comment = "UTM: utm_source: fbads; utm_medium: cpc; utm_campaign: spring; _fbp: fb.1.2.3"
+    names = UTM_COLUMNS[1:-1]
+    right = {"manager_comment": comment, **dict(zip(names, utm_columns(comment)))}
+    records = [{**right, "order_id": 1}] + [
+        {**right, "order_id": 10 + i, name: "wrong"} for i, name in enumerate(names)]
+    assert shadow.decided_otherwise(records) == {
+        10 + i: (name,) for i, name in enumerate(names)}
 
 
 @pytest.mark.asyncio

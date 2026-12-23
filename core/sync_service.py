@@ -2134,12 +2134,29 @@ async def get_sync_service() -> SyncService:
     return _sync_service
 
 
+# How long the boot waits for the scheduler's heavy-job lock before it leaves
+# its sync to the scheduler. Nothing else of web's runs yet, so what holds it
+# is another process: a run of the Rust worker's, which takes seconds, or one
+# that hangs. Short of compose's health check, whose start period is 60 s:
+# until this returns nothing is served.
+BOOT_LOCK_WAIT_S = 30.0
+
+
 async def init_and_sync(full_sync_days: int = 730) -> None:
     """
     Initialize store and perform initial sync if needed.
 
     Called on application startup.
+
+    The sync holds the scheduler's heavy-job lock, as every other writer of
+    orders does: an order landing inside a derivation the Rust worker is making
+    (К3 step 4) is one its validation counts against it. The scheduler's own
+    tick waits for that lock as long as it takes; a boot that did so behind a
+    process that hangs would be a site that never comes up, so this waits
+    `BOOT_LOCK_WAIT_S` and then does without the sync.
     """
+    from core.scheduler import _acquire_within, get_scheduler
+
     store = await get_store()
     # Step 13's settle of the warehouse writer stood here until step 14's
     # S14-15 (`core/warehouse_cutover.py`, deleted): under KS_DUCKDB=off it read
@@ -2154,16 +2171,27 @@ async def init_and_sync(full_sync_days: int = 730) -> None:
     # no DuckDB to count since.
     held = await store.orders_held()
 
-    # If no orders, do a full sync
-    if held == 0:
-        logger.info("No orders held, performing initial full sync...")
-        sync_service = await get_sync_service()
-        await sync_service.full_sync(days_back=full_sync_days)
+    lock = get_scheduler()._heavy_job_lock
+    if await _acquire_within(lock, BOOT_LOCK_WAIT_S):
+        try:
+            # If no orders, do a full sync
+            if held == 0:
+                logger.info("No orders held, performing initial full sync...")
+                sync_service = await get_sync_service()
+                await sync_service.full_sync(days_back=full_sync_days)
+            else:
+                logger.info(f"{held} orders held")
+                # Do incremental sync
+                sync_service = await get_sync_service()
+                await sync_service.incremental_sync()
+        finally:
+            lock.release()
     else:
-        logger.info(f"{held} orders held")
-        # Do incremental sync
-        sync_service = await get_sync_service()
-        await sync_service.incremental_sync()
+        logger.warning(
+            "Boot sync skipped: another process has held the heavy-job lock for %g s. "
+            "The scheduler syncs once it is free%s", BOOT_LOCK_WAIT_S,
+            "" if held else ", the last day alone: this database holds no orders, so "
+            "restart web then for the whole history")
 
     # Ensure sku_inventory_status is populated (Layer 1)
     sku_count = await store.refresh_sku_inventory_status()
