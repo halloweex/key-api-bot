@@ -1320,15 +1320,6 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
     ("gold_values_unwatched",
      "Set KS_CH_URL, or clear the ch_* finding beside it; then "
      "POST /api/jobs/dq_mirror_landing/trigger to re-check Gold"),
-    # The Rust trend in shadow (`core/rust_trend_shadow.py`): WARN in the
-    # digest, never a page. The page reads Python's answer until the switch.
-    ("rust_trend_differs",
-     "Keep the trend on Python; the job's result in /api/jobs names the requests: "
-     "port the difference to rust/crates/ks-api"),
-    ("rust_trend_handed_over",
-     "docker logs ks-rust-api; its /stats names the reasons it handed requests to Python"),
-    ("rust_trend_unwatched",
-     "Check that ks-rust-api answers /readyz; tomorrow evening's comparison asks again"),
     # The worker alone writes К2's landings (`core/k2_executor.py`).
     ("rust_k2_live_waits",
      "Check docker logs ks-rust-worker and bring it back: nothing else writes К2's "
@@ -1460,11 +1451,6 @@ HUMAN_CHECK_NAMES: Dict[str, str] = {
 from core import analytics_captures as _captures  # noqa: E402
 
 HUMAN_CHECK_NAMES.update(_captures.human_names())
-
-# The Rust trend in shadow, named by the module that files it.
-from core import rust_trend_shadow as _trend_shadow  # noqa: E402
-
-HUMAN_CHECK_NAMES.update(_trend_shadow.HUMAN_NAMES)
 
 # The batches handed to the Rust worker, named by the module that files them.
 from core import k2_watch as _k2_watch  # noqa: E402
@@ -1846,9 +1832,6 @@ DIGEST_MAX_AGE_HOURS = {
     # The Rust shadow's nightly verdict (core/ch_rust_shadow.py), in the
     # digest only while KS_WORKER_SHADOW lists ch_sync: a night plus grace.
     "rust_shadow": 30,
-    # The Rust trend's daily comparison (core/rust_trend_shadow.py), an
-    # evening's run read at 09:00: a missed day is past this by the next one.
-    "rust_trend_shadow": 30,
     # К3's nightly verdict (core/rust_k3_shadow.py), in the digest only while
     # KS_WORKER_SHADOW lists derive: a night plus grace.
     "rust_k3_shadow": 30,

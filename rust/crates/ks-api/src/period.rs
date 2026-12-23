@@ -1,14 +1,15 @@
-//! Dates as `core/filters.parse_period` and the trend method compute them.
+//! Dates as `core/filters.parse_period` and `RevenueMixin._comparison_window`
+//! compute them.
 //!
 //! "Today" is Kyiv's, read off the instant, never the process's zone — the
 //! Python container runs `TZ=Europe/Kyiv` and CI runs UTC, and the code is
 //! right on both because it names the zone. So does this.
 //!
 //! Python's `date` spans years 1 to 9999 and raises past either end; chrono's
-//! spans far more and would answer. The route turns the Python error into a
-//! 500, so every step here is checked against Python's range, not chrono's —
-//! though since #314 explicit dates are held to 2000..2099 first, and nothing
-//! derived from them reaches either end.
+//! spans far more and would answer. The app turns the error into a 500, so
+//! every step here is checked against Python's range, not chrono's — though
+//! explicit dates are held to 2000..2099 first (#314), and nothing derived
+//! from them reaches either end.
 
 use chrono::{DateTime, Datelike, Months, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Europe::Kyiv;

@@ -15,7 +15,7 @@ for the requests that move.
 In the file, `answers` is instant -> query -> an index into `bodies`, and a
 body is `[status, content type, Vary, text]`, kept once however many requests
 it answers. xz and not gz: the texts repeat the same days over and over, and
-11 MB of them are 281 KB instead of 908.
+11 MB of them are 282 KB instead of 908.
 """
 from __future__ import annotations
 

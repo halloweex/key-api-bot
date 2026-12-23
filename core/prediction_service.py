@@ -101,7 +101,8 @@ VALIDATION_DAYS = 60       # held out only to measure the model the gate judges
 # Thread pool for CPU-bound training
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ml-train")
 
-# How far ahead to predict (days)
+# How far ahead to predict (days). The chart, which the Rust service draws,
+# shows a stored forecast as far (`rust/crates/ks-api/src/trend.rs`).
 FORECAST_HORIZON_DAYS = 60
 
 # The one sales type trained — by the Mon/Thu job, at a start and by
@@ -1175,52 +1176,6 @@ class PredictionService:
         result["sales_type"] = sales_type
         return result
 
-    async def get_range_forecast(
-        self,
-        start_date: date,
-        end_date: date,
-        sales_type: str = "retail",
-    ) -> Optional[Dict[str, Any]]:
-        """The stored forecast for a range's days from today on, up to
-        FORECAST_HORIZON_DAYS ahead: what the last training predicted, read
-        from `revenue_predictions` like `get_forecast`'s month.
-
-        Returns the keys `get_forecast` shares with it, or None when no day
-        of the range is in that window or none of it is stored — any sales
-        type but retail, the only one trained.
-
-        **The model never runs here** (owner's decision, 2026-11-04). Until
-        then this was `predict_range`, which rebuilt the features of every
-        day of the range on the request, on the one ML thread training waits
-        for too (a range years ahead held it for tens of seconds before the
-        horizon cut of 2026-10-21), and over 780 days of Gold read live. The
-        forecast is now as of the Mon/Thu training, as the month's already
-        was, and any process can serve it from the table — the Rust read API
-        included, which cannot run the model.
-        """
-        today = _today_kyiv()
-        # Today included: its full-day forecast stacks on its actual so far.
-        first = max(start_date, today)
-        last = min(end_date, today + timedelta(days=FORECAST_HORIZON_DAYS))
-        if first > last:
-            return None
-
-        from core.store import get_store
-        store = await get_store()
-        predictions, trained_at = await store.get_stored_forecast(
-            first, last, sales_type)
-        if not predictions:
-            return None
-
-        predicted_total = round(sum(p["predicted_revenue"] for p in predictions), 2)
-        return {
-            "predicted_remaining": predicted_total,
-            "predicted_total": predicted_total,
-            "daily_predictions": predictions,
-            "model_metrics": _stored_metrics(predictions),
-            "last_trained": _trained_on(trained_at),
-        }
-
     async def train(self, sales_type: str = "retail") -> Dict[str, Any]:
         """Train the model on the daily revenue in Postgres' Gold.
 
@@ -1590,7 +1545,7 @@ class PredictionService:
         # there never was: training on a store that has stopped being written
         # is a wrong model rather than an error, and the callers degrade —
         # `_train_impl` returns `status: error` and keeps the previous model.
-        # (`/trend` was one until 2026-11-04; it reads the stored forecast.)
+        # (The chart was one until 2026-11-04; it shows the stored forecast.)
         # `store` is not asked; DuckDB's Gold, which `KS_READ_FORECAST_INPUT`
         # chose before S14-07, is not read.
         from core import pg_forecast_read

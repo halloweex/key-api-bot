@@ -17,6 +17,10 @@
 //! nothing, and the week counts the days behind it. Until 2026-11-05 the month
 //! counted today twice and the week began today.
 //!
+//! THE FORECAST IS THE STORED ONE (the owner's decision of 2026-11-04): what a
+//! training left in the table for the days from today on, retail alone, and
+//! never the model run on the request.
+//!
 //! In `named` every day's revenue names its day, so a line that reads the
 //! wrong day says which one it read.
 
@@ -30,13 +34,16 @@ use serde_json::{Value, json};
 
 type Window = (NaiveDate, NaiveDate);
 
-/// Gold with a row for every day through `today`, and a stored forecast.
+/// Gold with a row for every day through `today`, and a stored forecast of
+/// retail, the one sales type trained.
 struct Shop {
     today: NaiveDate,
     sold: fn(NaiveDate) -> f64,
     forecast: fn(NaiveDate) -> Option<f64>,
     /// What the series was read for, in order.
     windows: Mutex<Vec<Window>>,
+    /// And the stored forecast.
+    forecasts: Mutex<Vec<Window>>,
 }
 
 impl Gold for Shop {
@@ -64,10 +71,12 @@ impl Gold for Shop {
         &self,
         start: NaiveDate,
         end: NaiveDate,
-        _sales_type: &str,
+        sales_type: &str,
     ) -> impl Future<Output = Result<Vec<PredictionRow>, ReadError>> + Send {
+        self.forecasts.lock().unwrap().push((start, end));
         let rows = days(start, end)
             .into_iter()
+            .filter(|_| sales_type == "retail")
             .filter_map(|date| {
                 (self.forecast)(date).map(|revenue| PredictionRow {
                     date,
@@ -126,6 +135,7 @@ fn named(today: &str) -> Shop {
         sold: value,
         forecast: |_| Some(5_000.0),
         windows: Mutex::default(),
+        forecasts: Mutex::default(),
     }
 }
 
@@ -285,6 +295,29 @@ fn a_day_past_the_window_draws_zero() {
     assert_eq!(out["comparison"]["revenue"], expected);
 }
 
+/// The first and last days that may be asked for, a range backwards across all
+/// of them, and 29 February: what stands beside each stays on the calendar.
+/// Eight routes answered such dates with a 500 until 2026-10-22.
+#[test]
+fn every_date_the_window_admits_is_answered_under_every_comparison() {
+    for (start, end, drawn) in [
+        ("2000-01-01", "2000-01-01", 1),
+        ("2099-12-31", "2099-12-31", 1),
+        ("2099-12-31", "2000-01-01", 0),
+        ("2024-02-29", "2024-03-31", 32),
+        ("2024-02-01", "2024-02-29", 29),
+        ("2028-02-29", "2028-02-29", 1),
+    ] {
+        for compare in ["previous_period", "year_ago", "month_ago"] {
+            let range = format!("start_date={start}&end_date={end}");
+            let out = ask(&named(TODAY), &format!("{range}&compare_type={compare}"));
+            let labels = out["labels"].as_array().unwrap();
+            assert_eq!(labels.len(), drawn, "{range} {compare}");
+            assert_eq!(out["comparison"]["period"]["type"], compare, "{range}");
+        }
+    }
+}
+
 #[test]
 fn a_month_is_drawn_to_its_own_last_day() {
     for (today, last, window) in [
@@ -357,4 +390,76 @@ fn the_month_counts_today_once() {
     assert_eq!(predictions.last().unwrap()["date"], "2026-11-30");
     assert_eq!(forecast["actual_to_date"], 300.0);
     assert_eq!(forecast["predicted_total"], 18_300.0);
+}
+
+// ─── The stored forecast ─────────────────────────────────────────────────────
+
+/// A training stores sixty days, and the page's date picker stops there.
+#[test]
+fn the_forecast_runs_from_today_to_sixty_days_ahead() {
+    let shop = named(TODAY);
+    let query = "start_date=2026-11-07&end_date=2027-12-17&include_forecast=true";
+    let forecast = &ask(&shop, query)["forecast"];
+    let predictions = forecast["daily_predictions"].as_array().unwrap();
+    assert_eq!(predictions.len(), 61);
+    assert_eq!(predictions[0]["date"], TODAY);
+    assert_eq!(predictions[60]["date"], "2027-01-11");
+    let read = [(day(TODAY), day("2027-01-11"))];
+    assert_eq!(*shop.forecasts.lock().unwrap(), read);
+}
+
+/// It ended yesterday, or it starts past the horizon.
+#[test]
+fn a_range_with_no_day_in_that_window_reads_no_forecast() {
+    for dates in [
+        "start_date=2026-11-01&end_date=2026-11-11",
+        "start_date=2027-01-12&end_date=2027-02-01",
+    ] {
+        let shop = named(TODAY);
+        let out = ask(&shop, &format!("{dates}&include_forecast=true"));
+        assert!(out.get("forecast").is_none(), "{dates}");
+        assert!(shop.forecasts.lock().unwrap().is_empty(), "{dates}");
+    }
+}
+
+/// The model used to run over any type's history all the same, and answered
+/// numbers nobody had trained for.
+#[test]
+fn a_sales_type_never_trained_has_no_forecast() {
+    let query = "period=month&sales_type=b2b&include_forecast=true";
+    let out = ask(&named(TODAY), query);
+    assert!(out.get("forecast").is_none());
+    assert_eq!(out["labels"], labels(&between("2026-11-01", TODAY)));
+}
+
+// ─── By month ────────────────────────────────────────────────────────────────
+
+/// The whole history by day is a thousand bars whose labels repeat every year.
+/// Every month the range touches is a point, one with no orders included, and
+/// holds its days in the range; the window beside it is not even read.
+#[test]
+fn a_month_is_the_sum_of_its_days_beside_nothing() {
+    let shop = Shop {
+        sold: |day| match (day.month(), day.day()) {
+            (12, 2) => 100.0,
+            (12, 31) => 50.5,
+            (1, 1) => 10.0,
+            (2, 29) => 7.25,
+            _ => 0.0,
+        },
+        ..named("2024-02-29")
+    };
+    let range = "start_date=2023-12-02&end_date=2024-03-10";
+    let out = ask(
+        &shop,
+        &format!("{range}&granularity=monthly&compare_type=year_ago"),
+    );
+    let months = json!(["12.2023", "01.2024", "02.2024", "03.2024"]);
+    assert_eq!(out["labels"], months);
+    assert_eq!(out["revenue"], json!([150.5, 10.0, 7.25, 0.0]));
+    assert_eq!(out["orders"], json!([30, 31, 29, 0]));
+    assert_eq!(out["granularity"], "monthly");
+    assert!(out.get("comparison").is_none());
+    let read = [(day("2023-12-02"), day("2024-03-10"))];
+    assert_eq!(*shop.windows.lock().unwrap(), read);
 }

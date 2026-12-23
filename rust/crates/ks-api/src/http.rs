@@ -3,10 +3,10 @@
 //! the bookkeeping `web/middleware.py` does for every request: a correlation
 //! id, a start and an end log line, a 30-second timeout.
 //!
-//! Routing and the gates cover every route the app has
-//! (`rust/contract/access.json`). Past the gates, the service answers two
-//! endpoints: `GET /api/revenue/trend`, with its rate limit, and the SPA
-//! catch-all's JSON 404 for an unmatched `/api` path. Every other route that
+//! Routing and the gates cover every route the app has, and this service's own
+//! ahead of them (`rust/contract/access.json`). Past the gates, the service
+//! answers two endpoints: `GET /api/revenue/trend`, with its rate limit, and the
+//! SPA catch-all's JSON 404 for an unmatched `/api` path. Every other route that
 //! a request is let through to is a 501 naming it: nginx sends none of them
 //! here (`nginx/rust/routes.conf`), and the harness that compares the gates
 //! with the app's asks them directly.
@@ -54,8 +54,10 @@ use crate::trend::{self, Failure};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The pilot's own paths: not the app's, not logged, not counted.
 const OWN_PATHS: [&str; 3] = ["/healthz", "/readyz", "/stats"];
-/// The endpoints the pilot answers past the gates, by the contract's name.
-const TREND: &str = "web.routes.api.analytics.get_revenue_trend";
+/// The endpoints the pilot answers past the gates, by the contract's name: the
+/// chart, declared in `tests/rust_owned_routes.py` since the app has no copy,
+/// and the app's own catch-all.
+const TREND: &str = "tests.rust_owned_routes.get_revenue_trend";
 const SPA_CATCH_ALL: &str = "web.routes.pages.catch_all_spa";
 /// The surface a trend that cannot be answered names: the page's own, as the
 /// app names it for the same reads (`core/repositories/revenue.py`).
@@ -243,7 +245,10 @@ impl IntoResponse for Failure {
             }
             Failure::BadRequest(message) => detail(StatusCode::BAD_REQUEST, &message),
             Failure::Raised(why) => {
-                tracing::error!(why, "the Python app raises here; answering its 500");
+                tracing::error!(
+                    why,
+                    "a date stepped off the calendar; answering the app's 500"
+                );
                 unhandled()
             }
             Failure::Unavailable(surface, error) => {

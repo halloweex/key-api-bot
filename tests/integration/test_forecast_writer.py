@@ -530,10 +530,12 @@ class TestTheForecast:
 
 
 class TestTheForecastShownSaysWhichTrainingMadeIt:
-    """The trend and /revenue/forecast publish the stored rows with the day
+    """The chart and /revenue/forecast publish the stored rows with the day
     and the metrics of the training that stored them, read beside the rows
     (owner's decision, 2026-11-04). Two trainings, the second over a later
-    range, as Monday's and Thursday's are."""
+    range, as Monday's and Thursday's are. The chart's half is the Rust
+    service's, with this same statement
+    (tests/integration/test_rust_pilot_trend.py)."""
 
     MONDAY = datetime(2026, 10, 5, 0, 30, tzinfo=timezone.utc)      # 03:30 Kyiv
     THURSDAY = datetime(2026, 10, 8, 0, 30, tzinfo=timezone.utc)
@@ -558,7 +560,7 @@ class TestTheForecastShownSaysWhichTrainingMadeIt:
         assert rows == await store.get_predictions(date(2026, 10, 9), date(2026, 10, 15))
 
     @pytest.mark.asyncio
-    async def test_the_trend_shows_that_training_with_no_model_loaded(
+    async def test_the_forecast_is_that_training_with_no_model_loaded(
             self, stores, monkeypatch):
         import core.prediction_service as ps
 
@@ -577,18 +579,14 @@ class TestTheForecastShownSaysWhichTrainingMadeIt:
         svc = ps.PredictionService()
         assert not svc.is_ready
 
-        week = await svc.get_range_forecast(date(2026, 10, 5), date(2026, 10, 11))
-        assert [p["date"] for p in week["daily_predictions"]] == [
-            "2026-10-09", "2026-10-10", "2026-10-11"]
-        assert week["predicted_total"] == 701.0 + 702.0 + 703.0
-        assert week["last_trained"] == "2026-10-08"
-        assert week["model_metrics"] == METRICS
-        assert await svc.get_range_forecast(
-            date(2026, 10, 9), date(2026, 10, 11), "b2b") is None
-
-        month = await svc.get_forecast("retail")
-        assert month["last_trained"] == "2026-10-08"
-        assert month["model_metrics"] == METRICS
+        shown = await svc.get_forecast("retail")
+        # Thursday's ten days but the one behind today, and not Monday's 500.
+        assert [(p["date"], p["predicted_revenue"]) for p in shown["daily_predictions"]] == [
+            (f"2026-10-{9 + n:02}", 701.0 + n) for n in range(9)]
+        assert shown["predicted_remaining"] == sum(701.0 + n for n in range(9))
+        assert shown["last_trained"] == "2026-10-08"
+        assert shown["model_metrics"] == METRICS
+        assert await svc.get_forecast("b2b") is None
 
 
 # ─── The reads follow the chain ─────────────────────────────────────────────

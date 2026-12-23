@@ -13,9 +13,11 @@ the `UPPER(s.promocode)` binder error in #124. They call one helper now.
 
 Since step 14's S14-05 the filter's list reads Postgres alone, so the goods
 are seeded into Bronze and derived by Postgres (`tests/integration/
-pg_tab_seed.py`) where they used to be written into DuckDB, and the trend is
-read the way production reads it, from Postgres' Silver — whatever
-`KS_READ_SILVER` says since S14-06. Those tests skip without `KS_PG_DSN`.
+pg_tab_seed.py`) where they used to be written into DuckDB. What a brand sold
+is asked of the chart's split into returning and new customers, which reads
+Postgres' Silver; the chart itself is the Rust service's, and
+`tests/integration/test_rust_pilot_trend.py` asks it for the bucket. Those
+tests skip without `KS_PG_DSN`.
 """
 from __future__ import annotations
 
@@ -62,8 +64,7 @@ def _populate(*, with_unbranded=True):
 
 @pytest_asyncio.fixture
 async def goods(tmp_path, monkeypatch):
-    """Every product, the unbranded two included, in Postgres; the trend read
-    from Postgres' Silver, as in production."""
+    """Every product, the unbranded two included, in Postgres."""
     async with tab_in_postgres(os.environ["KS_PG_DSN"], monkeypatch, _populate()):
         yield store_that_never_reaches_duckdb(tmp_path, monkeypatch, "the filter bar")
 
@@ -75,8 +76,11 @@ async def branded_only(tmp_path, monkeypatch):
         yield store_that_never_reaches_duckdb(tmp_path, monkeypatch, "the filter bar")
 
 
-def _total(result) -> float:
-    return round(sum(result["revenue"]), 2)
+async def _sold(store, **filters):
+    """`(measure, money)` of the goods the filters select over WINDOW."""
+    split = await store.get_revenue_customer_split(
+        *WINDOW, sales_type="retail", include_previous=False, **filters)
+    return split["measure"], round(split["returning_total"] + split["new_total"], 2)
 
 
 class TestThePredicateHasOneHome:
@@ -142,37 +146,22 @@ class TestSelectingItReturnsTheGoods:
     @pytest.mark.parametrize("asked", [UNKNOWN_BRAND, "unknown", "UNKNOWN", "  UnKnOwN  "],
                              ids=["as_listed", "lower", "upper", "mixed_and_padded"])
     async def test_the_bucket_holds_both_spellings_of_absent(self, goods, asked):
-        """However the bucket's name is typed, it is the bucket."""
-        store = goods
-        r = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", brand=asked,
-        )
-        assert r["measure"] == "goods_value"
-        assert _total(r) == 2000.00, "the NULL-brand product and the ''-brand one"
+        """However the bucket's name is typed, it is the bucket: the
+        NULL-brand product and the ''-brand one."""
+        assert await _sold(goods, brand=asked) == ("goods_value", 2000.00)
 
     @pytest.mark.asyncio
     async def test_a_named_brand_still_answers_as_before(self, goods):
         """Verified on the production copy too: NEOGEN came to
         ₴13,054,166.02 through the helper and through the hand-written
         predicate it replaced."""
-        store = goods
-        r = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", brand="BrandA",
-        )
-        assert _total(r) == 1000.00
+        assert await _sold(goods, brand="BrandA") == ("goods_value", 1000.00)
 
     @pytest.mark.asyncio
     async def test_the_bucket_and_the_brands_add_up(self, goods):
         """Whatever is not in a brand is in the bucket, and nothing is in
         both. That is the property the 6% was quietly breaking."""
-        store = goods
-        named = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", brand="BrandA",
-        )
-        bucket = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", brand=UNKNOWN_BRAND,
-        )
-        everything = await store.get_revenue_trend(
-            *WINDOW, sales_type="retail", category_id=1,
-        )
-        assert _total(named) + _total(bucket) == _total(everything)
+        named, bucket, everything = [
+            (await _sold(goods, **filters))[1]
+            for filters in ({"brand": "BrandA"}, {"brand": UNKNOWN_BRAND}, {"category_id": 1})]
+        assert named + bucket == everything == 3000.00

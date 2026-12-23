@@ -34,10 +34,13 @@ K2_RETIRED = frozenset({
 
 # The Rust pilot's watch on the integrity layer, WARN lines of the 09:00
 # digest while nginx handed what the pilot did not answer to web. The canary
-# pages for the service since that ended (`trend_service_down`).
+# pages for the service since that ended (`trend_service_down`). And the
+# evening's comparison of its answers with web's, on the layer
+# `rust_trend_shadow`, which went with web's copy of the route.
 RUST_WATCH_RETIRED = frozenset({
     "rust_pilot_unreachable", "rust_pilot_not_ready", "rust_pilot_unwatched",
     "rust_pilot_handover_share",
+    "rust_trend_differs", "rust_trend_handed_over", "rust_trend_unwatched",
 })
 
 

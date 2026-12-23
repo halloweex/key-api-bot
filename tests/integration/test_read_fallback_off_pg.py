@@ -62,7 +62,7 @@ SWITCHES = {
 # router the same raise reaches from an HTTP route.
 READS = [
     ("dashboard", "get_summary_stats", (DAY, DAY)),
-    ("dashboard", "get_revenue_trend", (START, DAY)),
+    ("dashboard", "get_revenue_customer_split", (START, DAY)),
     ("goals", "get_goals", ()),
     ("traffic", "get_traffic_analytics", (START, DAY)),
     ("expenses", "get_expense_summary", (START, DAY)),

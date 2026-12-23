@@ -1,15 +1,15 @@
 """`core.filters.parse_period`: how `period`, `start_date` and `end_date`
 become the dates every dashboard route reads.
 
-Two defects, both in the explicit dates, found by the Rust pilot of
-/api/revenue/trend (draft PR #307):
+Two defects, both in the explicit dates, found by the Rust port of the
+revenue chart (draft PR #307):
 
 - a malformed date — `2026-02-30`, `2026-13-01`, `26-01-01`,
   `2026-01-01T00:00` — left `strptime` as a bare ValueError, and every route
   answered it 500. It is a ValidationError naming the field now.
 - the range had no bound, and four endpoints build one list entry per day of
   it in Python: `0002-01-01` to `9999-12-30` was 6.8 s of synchronous work on
-  web's event loop and 95 MB of JSON for the trend alone. Over MAX_RANGE_DAYS
+  web's event loop and 95 MB of JSON for the chart alone. Over MAX_RANGE_DAYS
   is a ValidationError naming `date_range`.
 
 And a third, found by putting every dated route against the edges of the
@@ -18,9 +18,11 @@ on eight routes, whose arithmetic stepped off it. Outside EARLIEST_DATE ..
 LATEST_DATE (2000-01-01 .. 2099-12-31, the owner's decision of 2026-10-22) is
 a ValidationError naming the field.
 
-Everything else is pinned as it was, because the pilot reproduces this
-function answer for answer: the shortcuts, the forms `strptime` forgives, a
-date without its pair, a shortcut beside dates, a range that runs backwards.
+Everything else is pinned as it was, because the Rust service reproduces this
+function answer for answer (`rust/crates/ks-api/src/period.rs`), for the chart
+that stands beside these routes' numbers: the shortcuts, the forms `strptime`
+forgives, a date without its pair, a shortcut beside dates, a range that runs
+backwards.
 The routes' half — 400, in the shape their other validators use — is
 tests/unit/test_date_params_http.py.
 """
