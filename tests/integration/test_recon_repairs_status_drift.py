@@ -23,7 +23,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from core import pg_orders_write as chain
+from core.sync_service import land_orders
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
@@ -103,7 +103,7 @@ async def test_a_status_drift_is_written_and_a_ghost_is_not_fetched(pool):
     from core.reconciliation_io import postgres_orders_in_window
     from core.scheduler import BackgroundScheduler
 
-    await chain.upsert_orders_with_expenses([_payload(DRIFTED), _payload(GHOST)])
+    await land_orders([_payload(DRIFTED), _payload(GHOST)])
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE meta.mirror_state SET backfilled_at = now() "

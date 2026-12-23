@@ -97,8 +97,6 @@ def _counts_as_revenue(order) -> bool:
 
 
 async def _populate(conn, pool):
-    from core.landing_rows import EXPENSE_COLUMNS, expense_rows
-
     await seed(
         conn,
         categories=[(1, "Care", None), (2, "Creams", 1)],
@@ -109,15 +107,10 @@ async def _populate(conn, pool):
         buyers=BUYERS,
     )
     await derive(pool)
-    rows = expense_rows([
-        {"id": order, "expenses": [
-            {"id": eid, "expense_type_id": 1, "amount": amount, "description": "x",
-             "status": "paid", "payment_date": None, "created_at": AT}]}
-        for eid, order, amount in EXPENSES])
     await conn.executemany(
-        f"INSERT INTO bronze.expenses ({', '.join(EXPENSE_COLUMNS)}) "
-        f"VALUES ({', '.join(f'${i}' for i in range(1, len(EXPENSE_COLUMNS) + 1))})",
-        [tuple(r) for r in rows])
+        "INSERT INTO bronze.expenses (id, order_id, expense_type_id, amount, description,"
+        " status, created_at) VALUES ($1,$2,1,$3,'x','paid',$4)",
+        [(eid, order, amount, AT) for eid, order, amount in EXPENSES])
     await conn.execute("DELETE FROM meta.mirror_state WHERE table_name = 'bronze.expenses'")
     await conn.execute(
         "INSERT INTO meta.mirror_state (table_name, last_ok_at, backfilled_at)"

@@ -19,8 +19,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from core import pg_orders_write as chain
 from core.pg_landing import ORDERS_TABLE
+from core.sync_service import land_orders
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
@@ -86,7 +86,7 @@ class TestTheHealthyTickAfterAFailure:
         """Mutation: drop the clear — the row stays 1 / failing after three
         idle ticks (the reproduction's shape)."""
         page = [_payload(oid, datetime.now(timezone.utc) - timedelta(hours=1)) for oid in IDS]
-        await chain.upsert_orders_with_expenses(page)
+        await land_orders(page)
         landed = await _state(pool)
 
         svc = _service()
@@ -94,7 +94,7 @@ class TestTheHealthyTickAfterAFailure:
         failed = await _state(pool)
         assert failed["failures_since_ok"] == 1 and failed["last_error"] == "ConnectionResetError"
 
-        result, _ = await chain.upsert_orders_with_expenses(page)
+        result, _ = await land_orders(page)
         assert result.changed_ids == []               # idle: nothing to write
         await svc._clear_orders_failure()
 
@@ -109,7 +109,7 @@ class TestTheHealthyTickAfterAFailure:
         from core.mirror_reconciliation import fetch_mirror_freshness
 
         page = [_payload(IDS[0], datetime.now(timezone.utc) - timedelta(minutes=5))]
-        await chain.upsert_orders_with_expenses(page)
+        await land_orders(page)
         svc = _service()
         await svc._record_orders_failure(ConnectionResetError("x"))
 

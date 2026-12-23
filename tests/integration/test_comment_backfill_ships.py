@@ -1,28 +1,16 @@
-"""A restored `manager_comment` reaches Postgres, and is labelled for it.
+"""What the archive's two liveness checks make of a restored `manager_comment`.
 
-DN-17. Both `manager_comment` backfills — the admin endpoint and the CLI —
-UPDATE DuckDB directly, and until now stopped there. Nothing else could carry
-the result: the hourly ids-diff ships the orders Postgres is *missing*, and
-these exist on both sides and merely differ.
-
-**What that costs is not the /traffic tab.** That reads `silver.orders LEFT
-JOIN silver.order_utm`, and both backfills have shipped the parsed UTM rows
-through `ship_after_reparse` since DN-04, so the screen already saw the
-result. What a comment stranded in DuckDB costs is the daily `mirror_landing`
-orders fingerprint, which compares `manager_comment` between the stores and
-so reported every restore as a disagreeing bucket, and step 9's Postgres UTM
-parser, which reads `bronze.orders.manager_comment` directly — which is why
-DN-17 lands before that parser is wired up.
-
-`manager_comment` is also a versioned column, which is what made this need an
-owner's decision rather than a patch. OD-20 (b), 2026-09-17: the row is
-archived like any other, under `kind = 'backfill'`, and the two liveness
+The two comment backfills — the admin endpoint and the CLI — fill in a comment
+KeyCRM has always held (`pg_orders_write.restore_manager_comments`).
+`manager_comment` is a versioned column, so the row is archived like any other,
+under `kind = 'backfill'` (owner decision OD-20 (b), 2026-09-17), and the two
 checks exclude that kind as they exclude the migration's `'baseline'`. Nothing
-is skipped and nothing is renamed — the label is what lets the checks tell an
+is skipped and nothing is renamed: the label is what lets the checks tell an
 operator's run from the writer's output.
 
-Executed against a real PostgreSQL and a real DuckDB file, because every claim
-here is a claim about what two databases do to real rows.
+Executed against a real PostgreSQL, because every claim here is a claim about
+what a statement counts. The restore itself is proved in
+`tests/integration/test_orders_chain_writer.py`.
 """
 from __future__ import annotations
 
@@ -71,12 +59,8 @@ async def _clean(pool):
 
 @pytest_asyncio.fixture
 async def stores(tmp_path, monkeypatch):
-    """Postgres holding three orders with no comment, written by the sync's
-    one order call site — chain 3's writer, which since step 14's S14-00 is
-    the only one. (Until then DuckDB held them and `ship_orders_by_id`
-    carried them across; that ship stands down under the chain, and its tests
-    went with it. Chain 3's own restore, `restore_manager_comments`, is
-    proved in `tests/integration/test_orders_chain_writer.py`.)"""
+    """Postgres holding three orders with no comment, and a version of each,
+    landed through the sync's one order call site by the worker's stand-in."""
     monkeypatch.setenv("KS_PG_DSN", DSN)
     monkeypatch.delenv("KS_MIRROR_LANDING", raising=False)
 
@@ -84,8 +68,7 @@ async def stores(tmp_path, monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
     await _clean(pool)
 
-    # The write latches chain 3 and stamps its watermarks, which later modules
-    # read (an owner row left behind reads as a chain with no local marker):
+    # The write stamps the order tables' watermarks, which later modules read:
     # `orders_in_postgres` puts them back as they were.
     async with orders_in_postgres(DSN):
         with patch("core.pg.get_pool", new=AsyncMock(return_value=pool)), \
@@ -98,18 +81,6 @@ async def stores(tmp_path, monkeypatch):
 
         await _clean(pool)
     await pool.close()
-
-
-class TestTheRestoredCommentReachesPostgres:
-    @pytest.mark.asyncio
-    async def test_a_label_the_checks_do_not_know_is_refused(self, stores):
-        """Before the transaction opens, so a typo cannot roll back a header
-        upsert that `mirror_orders` would then swallow."""
-        from core.pg_landing import write_orders
-
-        with pytest.raises(ValueError, match="version_kind"):
-            await write_orders([], [], replace_products=False,
-                               version_kind="backfil")
 
 
 class TestWhatTheLivenessChecksMakeOfIt:
@@ -184,7 +155,7 @@ class TestWhatTheLivenessChecksMakeOfIt:
         async with pool.acquire() as conn:
             before = await conn.fetchval(ORDER_VERSIONS_NEWEST_SQL)
             assert before is not None, (
-                "the fixture's own ship should have written versions; an empty "
+                "the fixture's own write should have archived versions; an empty "
                 "archive here means the helper is not writing at all")
             await conn.execute(
                 "INSERT INTO app.order_versions (order_id, kind) VALUES ($1, 'backfill')",

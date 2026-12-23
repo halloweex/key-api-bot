@@ -6,9 +6,8 @@ payload's text and hash (`encode`), and the landings' names are here.
 `record` was its first use, and nothing in the app calls it since step 5c:
 what Python's К2 writers were handed, journalled for the worker to replay
 into its shadow (the Rust plan, revision 4, К2 step 3). Python has no К2
-writer left to journal. It stays with the shadow, whose harness drives it,
-until the shadow is dropped (`core/rust_k2_shadow.py`). The rest of this text
-is about `record`.
+writer left to journal, and it stays only until the shadow is dropped
+(`core/rust_k2_shadow.py`). The rest of this text is about `record`.
 
 WHAT IS JOURNALLED
 
@@ -18,16 +17,15 @@ and the batch — the same list the writer receives, in the same order:
 
 - `expense-types`, `managers`, `categories`, `products`, `offers`, `stocks`:
   the KeyCRM payloads `AnalyticsStore.upsert_*` is handed;
-- `orders`: what `core.sync_service.land_orders` hands
-  `pg_orders_write.upsert_orders_with_expenses`, for every caller of it — the
+- `orders`: what `core.sync_service.land_orders` hands over, for every caller
+  of it — the
   minute's window, the weekly full sync, the 05:15 status refresh, and the
   repairs by id, all through `SyncService._upsert_orders_with_expenses`;
 - `buyers`: KeyCRM's payloads before `Buyer.from_api` reads them, at
   `core.sync_service.land_buyers`: the buyers step's fetch by id, and a
   portion of the admin's sync of every buyer
   (`web/routes/api/admin._sync_all_buyers`, since step 5c). The worker's
-  port reads them the way the step does
-  (`tests/rust_k2_buyers_contract.run_step`).
+  port reads them the way the step does.
 
 A payload is stored once, by the sha256 of its JSON text, and a batch names
 its payloads by hash (revision 0041): the minute's window hands the writer the

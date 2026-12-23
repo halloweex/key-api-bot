@@ -10,6 +10,13 @@ import pathlib
 from core import write_chains
 
 
+def python_chains() -> list:
+    """The chains with a writer in Python: all but the two that are the Rust
+    worker's whole (`write_chains.WorkerChain`)."""
+    return [c for c in write_chains.WRITE_CHAINS
+            if not isinstance(c, write_chains.WorkerChain)]
+
+
 # Getting a connection. A public function of a chain module that reaches one
 # of these is a writer unless it is named in `_READERS` below — so a writer is
 # found by what it holds, not by whether the walk can read its statement.

@@ -118,7 +118,7 @@ The buyers (chain 4):
   is a buyer the copy-back refuses to carry back (`handover_rows_unwritable`)
   — the copy-back of an image from before step 14, since S14-04 deleted this
   build's. The shared parse writes `'Unknown'` for a
-  blank name; a NULL is a write that went round `landing_rows.buyer_row`.
+  blank name; a NULL is a write that went round the worker's parse.
 * **Every buyer's phone and email are in its contact list.** The parse takes
   the buyer's `phone`/`email` columns and its contact rows from the same
   KeyCRM list, so one without the other is a contact list that was deleted and
@@ -475,7 +475,7 @@ class CatalogueTable:
     earlier (KeyCRM stopped serving the row) and written round the chain —
     later than it, or, once the chain has written (`recorded`), at or after
     the latch at an instant that is none of the chain's recorded writes
-    (`pg_catalogue_write`, "THE CHAIN KEEPS A RECORD OF ITS OWN INSTANTS"). A
+    (`core.catalogue_record`, "THE CHAIN KEEPS A RECORD OF ITS OWN INSTANTS"). A
     later full write never turns that second kind into retired. None for
     `last_ok_at` is a table no full write has ever stamped."""
     table: str
@@ -723,10 +723,10 @@ def _reader_groups() -> Dict[str, str]:
     before it shows at 01:00.
     """
     from core import (
-        pg_buyers_write, pg_expense_types_write, pg_expenses_write,
+        pg_buyers_write, pg_expenses_write,
         pg_goals_write, pg_inventory_write, pg_managers_write, pg_orders_write,
     )
-    from core import pg_catalogue_write
+    from core.write_chains import CATALOGUE, EXPENSE_TYPES
     from core import (
         pg_dq_journal_write, pg_traffic_ledger_write, pg_watchdog_write,
         pg_weekly_ledger_write,
@@ -737,11 +737,11 @@ def _reader_groups() -> Dict[str, str]:
     return {pg_expenses_write.CHAIN: "expenses",
             pg_inventory_write.CHAIN: "inventory",
             pg_goals_write.CHAIN: "goals",
-            pg_expense_types_write.CHAIN: "expense_types",
+            EXPENSE_TYPES.CHAIN: "expense_types",
             pg_buyers_write.CHAIN: "buyers",
             pg_orders_write.CHAIN: "orders",
             pg_managers_write.CHAIN: "managers",
-            pg_catalogue_write.CHAIN: "catalogue",
+            CATALOGUE.CHAIN: "catalogue",
             pg_forecast_write.CHAIN: "forecast",
             # The shadow chains (OD-02 (c)).
             pg_dq_journal_write.CHAIN: "journal",
@@ -885,7 +885,7 @@ FROM bronze.buyers
 """
 
 # A buyer's `phone`/`email` column and its contact rows come from one KeyCRM
-# list (`landing_rows.buyer_row` / `contact_rows`), so a column value with no
+# list (the worker's parse / `contact_rows`), so a column value with no
 # contact row is a contact list deleted and not written again. 20 657 buyers
 # and 34 379 contacts on 2026-09-30, both anti-joins on the contacts' key.
 #
@@ -1192,12 +1192,11 @@ async def _read_catalogue(conn, latched_at: Optional[datetime] = None) -> Catalo
     an empty one: nothing at or after the latch is then the chain's. A record
     nobody can parse raises, and the group reads as unwatched."""
     from core import chain_latch
-    from core.pg_catalogue_write import (
-        CHAIN_TABLES, STAMP_SQL, WriteRecord, parse_record, record_key,
-    )
+    from core.catalogue_record import STAMP_SQL, WriteRecord, parse_record, record_key
+    from core.write_chains import CATALOGUE
 
     tables: List[CatalogueTable] = []
-    for table in CHAIN_TABLES:
+    for table in CATALOGUE.CHAIN_TABLES:
         state = await conn.fetchrow(_CATALOGUE_STATE_SQL, table)
         last_ok_at = state["last_ok_at"] if state else None
         last_rows = state["last_rows"] if state else None
@@ -1236,7 +1235,7 @@ async def _read_catalogue(conn, latched_at: Optional[datetime] = None) -> Catalo
     if latched_at is not None:
         latched_at = await conn.fetchval(
             _CATALOGUE_HANDOVER_SQL,
-            [chain_latch.owner_key(t) for t in CHAIN_TABLES])
+            [chain_latch.owner_key(t) for t in CATALOGUE.CHAIN_TABLES])
     return Catalogue(tables=tuple(tables), latched_at=latched_at)
 
 
@@ -1394,7 +1393,8 @@ async def read_facts(*, pool=None) -> Facts:
         pg_buyers_write, pg_expenses_write, pg_goals_write, pg_inventory_write,
         pg_managers_write, pg_orders_write,
     )
-    from core import pg_catalogue_write, pg_forecast_write
+    from core import pg_forecast_write
+    from core.write_chains import CATALOGUE
     from core import pg_traffic_ledger_write, pg_weekly_ledger_write
 
     groups: Dict[str, Group] = {}
@@ -1447,7 +1447,7 @@ async def read_facts(*, pool=None) -> Facts:
                     "managers": lambda c: _read_managers(
                         c, _stamp(watched.get(pg_managers_write.CHAIN))),
                     "catalogue": lambda c: _read_catalogue(
-                        c, _stamp(watched.get(pg_catalogue_write.CHAIN))),
+                        c, _stamp(watched.get(CATALOGUE.CHAIN))),
                     "forecast": lambda c: _read_forecast(
                         c, _stamp(watched.get(pg_forecast_write.CHAIN)), today),
                     "journal": _read_journal,
@@ -1695,7 +1695,7 @@ def _null_issues(nulls: Nulls, chain: str,
         if latched_at is not None:
             cause += (" The shared parse writes 'Unknown' for a blank name, "
                       "so a NULL is a write that went round "
-                      "core.landing_rows.buyer_row.")
+                      "the Rust worker's parse.")
     return [_issue(
         check_name=COLUMN_NULL, table_name=nulls.table,
         severity=Severity.CRITICAL, count=sum(offenders.values()),
@@ -1810,7 +1810,7 @@ def _expense_type_issues(et: ExpenseTypes, chain: str) -> List:
             description=(
                 f"{et.unresolved} of {et.rows} expense type(s) are named by a "
                 f"KeyCRM localisation key rather than a display name (e.g. id "
-                f"{shown}). core.landing_rows.expense_type_rows resolves those, "
+                f"{shown}). The Rust worker resolves those, "
                 f"so a key standing here is a write that went round the shared "
                 f"parse — and with {chain} writing Postgres there is no "
                 "comparison left to notice the two stores naming it differently.")))
@@ -1959,7 +1959,7 @@ def _catalogue_issues(cat: Catalogue, chain: str) -> List:
     for that write; the short write reads the record's `previous`, which only
     the chain keeps."""
     from core.data_quality import Severity
-    from core.pg_catalogue_write import RETIRED_WARN_MIN_ROWS, RETIRED_WARN_PCT
+    from core.catalogue_record import RETIRED_WARN_MIN_ROWS, RETIRED_WARN_PCT
 
     issues: List = []
     for t in cat.tables:
@@ -2288,9 +2288,10 @@ def check_chain_invariants(facts: Optional[Facts]) -> List:
     reported rather than assumed harmless.
     """
     from core import (
-        pg_buyers_write, pg_expense_types_write, pg_expenses_write,
+        pg_buyers_write, pg_expenses_write,
         pg_goals_write, pg_inventory_write, pg_managers_write, pg_orders_write,
     )
+    from core.write_chains import CATALOGUE, EXPENSE_TYPES
 
     if facts is None:
         watched = tuple(sorted(watched_chains()))
@@ -2337,10 +2338,10 @@ def check_chain_invariants(facts: Optional[Facts]) -> List:
 
     if isinstance(facts.expense_types, Unwatched):
         issues.append(unwatched_issue(facts.expense_types.reason,
-                                      (pg_expense_types_write.CHAIN,)))
+                                      (EXPENSE_TYPES.CHAIN,)))
     elif isinstance(facts.expense_types, ExpenseTypes):
         issues += _expense_type_issues(facts.expense_types,
-                                       pg_expense_types_write.CHAIN)
+                                       EXPENSE_TYPES.CHAIN)
 
     if isinstance(facts.buyers, Unwatched):
         issues.append(unwatched_issue(facts.buyers.reason,
@@ -2366,13 +2367,11 @@ def check_chain_invariants(facts: Optional[Facts]) -> List:
                                facts.managers.latched_at)
         issues += _manager_issues(facts.managers, pg_managers_write.CHAIN)
 
-    from core import pg_catalogue_write
-
     if isinstance(facts.catalogue, Unwatched):
         issues.append(unwatched_issue(facts.catalogue.reason,
-                                      (pg_catalogue_write.CHAIN,)))
+                                      (CATALOGUE.CHAIN,)))
     elif isinstance(facts.catalogue, Catalogue):
-        issues += _catalogue_issues(facts.catalogue, pg_catalogue_write.CHAIN)
+        issues += _catalogue_issues(facts.catalogue, CATALOGUE.CHAIN)
 
     from core import pg_forecast_write
 

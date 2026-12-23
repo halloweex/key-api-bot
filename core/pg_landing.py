@@ -1,15 +1,11 @@
-"""The order tables' writer and the stamps of `meta.mirror_state`.
+"""The order tables' statements for Python's repairs, and the stamps of
+`meta.mirror_state`.
 
-Step 05's first write was a mirror: the same KeyCRM payload written to
-Postgres beside DuckDB. Step 14's S14-13 deleted the mirror's half of this
-module — `_mirror`, `mirror_categories`, `mirror_products`,
-`mirror_expenses`, `mirror_orders`, the catalogue carry and the stand-down
-helpers every shipper out of DuckDB asked — with the shippers themselves
-(`pg_backfill`, `pg_expense_backfill`, `pg_buyers`, `pg_replication`,
-`pg_operational`). What is left is what the write chains run:
-`_write_order_rows` and `_write_rows` (chain 3), `WATERMARK_OK_SQL` (chain 6
-and every derived layer's stamp) and `_record_failure`, byte for byte as they
-were.
+The orders KeyCRM serves are written by the Rust worker, by its own copy of
+`_write_order_rows` (`rust/crates/ks-worker/src/landing/orders/live.rs`). What
+is left for this one are the two backfills that fill what a stored row lacks
+(`pg_orders_write.restore_manager_comments`, `restore_discounts`). Beside it:
+`WATERMARK_OK_SQL` (every derived layer's stamp) and `_record_failure`.
 
 THE FAILURE POLICY
 
@@ -31,11 +27,6 @@ import logging
 from decimal import Decimal
 from typing import Any, Optional, Sequence
 
-# At module level, unlike the other `core.pg_*` imports here, because
-# `write_orders` names one of its constants in a default argument. Safe: that
-# module imports nothing from this package and holds no connection of its own.
-from core import pg_order_versions as order_versions
-
 logger = logging.getLogger(__name__)
 
 
@@ -43,12 +34,6 @@ logger = logging.getLogger(__name__)
 # `KS_MIRROR_LANDING` turned the landing mirror on, a constant True since
 # S14-00. Their last consumer was step 13's `evaluate_preconditions`, deleted
 # with `core/warehouse_cutover.py`; nothing ships out of DuckDB since S14-13.
-
-
-_UPSERT = """
-INSERT INTO {table} ({cols}) VALUES ({vals})
-ON CONFLICT (id) DO UPDATE SET {sets}, mirrored_at = now()
-"""
 
 
 _WATERMARK_OK = """
@@ -64,40 +49,12 @@ ON CONFLICT (table_name) DO UPDATE SET
     last_rows         = EXCLUDED.last_rows
 """
 
-# The statement that says "a whole catalogue landed at this instant", public
-# because two writers stamp it: the mirror here, and chain 6's writer
-# (`core/pg_catalogue_write.py`), which takes the catalogue's writes from it.
-# One text, so `last_ok_at` means the same thing whichever of them wrote it —
-# the instant every row of the last full write carries as its `mirrored_at`,
-# which is what tells a product KeyCRM retired from one that was lost
-# (owner decision OD-15 (a)).
+# One text for every stamp of a success, so `last_ok_at` means the same thing
+# whoever wrote it, the Rust worker included. For the catalogue it is the
+# instant every row of the last full write carries as its `mirrored_at`, which
+# is what tells a product KeyCRM retired from one that was lost (owner decision
+# OD-15 (a), `core/catalogue_record.py`).
 WATERMARK_OK_SQL = _WATERMARK_OK
-
-
-def _statement(table: str, columns: Sequence[str]) -> str:
-    cols = ", ".join(columns)
-    vals = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
-    # `id` is the conflict target, so it is not in the SET list — assigning a
-    # column to itself is legal and pointless, and leaving it out keeps the
-    # statement saying what it means.
-    sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns if c != "id")
-    return _UPSERT.format(table=table, cols=cols, vals=vals, sets=sets)
-
-
-async def _write_rows(conn, table: str, columns: Sequence[str],
-                      rows: Sequence[tuple]) -> None:
-    """`_write`'s statements on the caller's connection and transaction.
-
-    The mirror runs them in a transaction of its own; chain 3's writer runs
-    them for `bronze.expenses` in the transaction that writes the same tick's
-    orders, so an order's header and its costs land together or neither does
-    (`core/pg_orders_write.py`). One statement for both, so `mirrored_at` —
-    the copy-back's rewrite clock and the comparison's — means the same thing
-    whichever of them wrote the row.
-    """
-    if rows:
-        await conn.executemany(_statement(table, columns), rows)
-    await conn.execute(_WATERMARK_OK, table, len(rows))
 
 
 # The statement `_record_failure` runs, public for the analysts' captures
@@ -262,62 +219,6 @@ def _order_product_params(row: Sequence[Any]) -> tuple:
     return tuple(values)
 
 
-async def write_orders(
-    orders: Sequence[Any],
-    products: Sequence[Any],
-    *,
-    replace_products: bool,
-    version_kind: str = order_versions.CHANGE,
-) -> None:
-    """Headers, line items and both watermarks, in one transaction.
-
-    Public and **raises** — the opposite contract to `mirror_orders`, which
-    wraps this and never does: the sync path, which ran through it until step
-    14's S14-09, must not be broken by Postgres; the backfill has nothing to
-    protect and every reason to stop loudly.
-
-    One transaction across both tables because a half-applied order — header
-    updated, line items still the old ones — is the exact state the
-    `orders_without_line_items` check spent months chasing on the other store.
-
-    `version_kind` labels what the archive calls a header that moved. It
-    defaults to the sync's `'change'`, so every caller that existed before
-    OD-20 writes exactly what it wrote before; `core/pg_backfill.py` passed
-    `'backfill'` for the two `manager_comment` repairs until step 14's S14-09,
-    and `pg_orders_write.restore_manager_comments` passes it to the core
-    since.
-
-    The statements themselves are `_write_order_rows`, which runs on the
-    caller's transaction; this is the acquire and the transaction around them
-    for every path that ships DuckDB's orders.
-    """
-    from core.pg import get_pool
-
-    # Validated here, before the pool is acquired, rather than inside the
-    # capture. A typo could only come from code, but a raise from inside the
-    # transaction would roll back the header upsert as well — and on the sync
-    # path, until step 14's S14-09, `mirror_orders` would have swallowed it, so
-    # the order would be lost to Postgres over a misspelt constant. Refusing
-    # early costs nothing.
-    check_version_kind(version_kind)
-
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            await _write_order_rows(
-                conn, orders, products,
-                replace_products=replace_products, version_kind=version_kind)
-
-
-def check_version_kind(version_kind: str) -> None:
-    """Refuse a `version_kind` the archive does not know. Raises ValueError."""
-    if version_kind not in order_versions.WRITER_KINDS:
-        raise ValueError(
-            f"version_kind={version_kind!r} is not one of "
-            f"{order_versions.WRITER_KINDS}"
-        )
-
-
 async def _write_order_rows(
     conn,
     orders: Sequence[Any],
@@ -328,16 +229,12 @@ async def _write_order_rows(
 ) -> None:
     """The order tables' statements, on the caller's transaction.
 
-    **The one writer of the order tables, a write chain's included** (DN-22b).
-    Two paths run it: `write_orders`, for everything that ships DuckDB's
-    orders, and chain 3's writer (`core/pg_orders_write.py`), which writes
-    Postgres directly once `KS_WRITE_ORDERS` moves the orders. Both are handed
-    the rows `core.landing_rows` parsed, and both run these statements, so
-    this is where the version is captured in the row's own transaction, and
-    where the `bronze.orders` watermark moves that the canary's `mirror_stale`
-    and the archive's `order_versions_stalled` read — both keep their meaning
-    under the chain only because it does. `tests/unit/test_write_chains.py`
-    walks for a second writer.
+    **Python's one writer of the order tables** (DN-22b), run by the two
+    backfills of `core/pg_orders_write.py`; the Rust worker runs its own copy
+    for everything KeyCRM serves. This is where the version is captured in the
+    row's own transaction, and where the `bronze.orders` watermark moves that
+    the canary's `mirror_stale` and the archive's `order_versions_stalled`
+    read. `tests/unit/test_write_chains.py` walks for a second writer.
 
     On the caller's transaction, never one of its own around the rows: chain
     3 proves its first write by the owner row sharing an `xmin` with the row
@@ -355,7 +252,7 @@ async def _write_order_rows(
         )
 
         # Step 0. Archive a version of every header that actually moved —
-        # here, and not in `mirror_orders`, because this is the transaction
+        # here, because this is the transaction
         # that wrote the row being described and because the value to archive
         # is the one COALESCE settled on, not the one that arrived.
         # `core/pg_order_versions.py` has the argument in full; the short

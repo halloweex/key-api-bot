@@ -33,9 +33,7 @@ only, whose deletion now returns `expense_type_id` too — the one statement tha
 moved. The captures of revision 0036 that ride on chains 3 and 6 (the expense
 deletions inside chain 3's transaction, the catalogue's versions after chain
 6's) are recorded switched off here (`KS_ANALYTICS_CAPTURES=off`): this pins the
-chains' own statements, and each capture's place beside them is held by its own
-tests, on a real server (`tests/integration/test_capture_expenses_pg.py`,
-`tests/unit/test_capture_catalogue.py`).
+chains' own statements.
 
 Re-recorded a third time, for revision 0038 (2026-11-16: the discount on orders
 and their lines, landed beside the order). Three statement texts moved and
@@ -44,14 +42,17 @@ eleven discount columns, and `restore_manager_comments`' locked read selects
 them with the rest of `landing_rows.ORDER_COLUMNS`. The recording was held to
 the previous literal with exactly those three texts substituted before it was
 written — the same calls, counts, arguments and transactions.
+
+Cut down at К2 step 5c (2026-12): the scenarios of the orders', the catalogue's
+and the expense types' landing writes went with Python's writers. The Rust
+worker's statements are held by `rust/contract/`.
 """
 from __future__ import annotations
 
 import json
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -74,21 +75,6 @@ class _Pool:
         return held()
 
 
-def _payload(oid, expenses=(), comment="utm_source=ig"):
-    return {
-        "id": oid, "source_id": 1, "status_id": 12, "status_group_id": 4,
-        "grand_total": "100.00", "ordered_at": T0.isoformat(),
-        "created_at": T0.isoformat(), "updated_at": T0.isoformat(),
-        "buyer": {"id": 501}, "manager": {"id": 4},
-        "manager_comment": comment, "promocode": None,
-        "products": [{"id": oid * 10 + i, "name": f"Item {i}", "quantity": 1,
-                      "price_sold": "50.00", "offer": {"product_id": 700 + i}}
-                     for i in range(2)],
-        "expenses": [{"id": e, "expense_type_id": 1, "amount": "10.00",
-                      "status": "paid"} for e in expenses],
-    }
-
-
 async def _record(writer, rows=None):
     recorder = _Recorder(rows)
     with patch("core.pg.get_pool", new=AsyncMock(return_value=_Pool(recorder))), \
@@ -98,48 +84,13 @@ async def _record(writer, rows=None):
     return recorder.calls
 
 
-def _held(sql):
-    """One order Postgres holds, an hour older than the payload."""
-    if "SELECT id, updated_at FROM bronze.orders" in sql:
-        return [{"id": 1, "updated_at": T0 - timedelta(hours=1)}]
-    return []
-
-
-def _held_with_a_dropped_expense(sql):
-    """`_held`, and one expense stored under it that the payload no longer
-    lists — what owner decision O2 (a) deletes (added with it, under O1 (a))."""
-    if sql.startswith("SELECT") and "FROM bronze.expenses" in sql:
-        return [{"id": 9, "order_id": 1, "expense_type_id": 1,
-                 "amount": Decimal("10.00"), "description": None, "status": "paid",
-                 "payment_date": None, "created_at": None}]
-    if sql.startswith("DELETE FROM bronze.expenses"):
-        return [{"id": 9, "order_id": 1, "expense_type_id": 1, "amount": Decimal("10.00")}]
-    return _held(sql)
-
-
 def _scenarios():
-    from core import pg_catalogue_write, pg_expense_types_write, pg_orders_write
-    from core.landing_rows import (
-        ORDER_COLUMNS, category_rows, expense_type_rows, product_rows,
-    )
+    from core import pg_orders_write
+    from core.landing_rows import ORDER_COLUMNS
 
     stored = {c: None for c in ORDER_COLUMNS}
     stored.update(id=1, source_id=1, status_id=12, grand_total=100)
-    products = [{"id": 1, "name": "A", "category_id": 2, "sku": "S1", "price": 500,
-                 "custom_fields": []},
-                {"id": 2, "name": "B", "category_id": 2, "sku": "S2", "price": 300,
-                 "custom_fields": []}]
     return {
-        "orders_write": (lambda: pg_orders_write.upsert_orders_with_expenses(
-            [_payload(1, expenses=[9]), _payload(2)]), None),
-        "orders_header_only": (lambda: pg_orders_write.upsert_orders_with_expenses(
-            [_payload(1)], force_update=True, skip_products=True), None),
-        "orders_header_only_held": (lambda: pg_orders_write.upsert_orders_with_expenses(
-            [_payload(1)], force_update=True, skip_products=True), _held),
-        "orders_rewrite_held": (lambda: pg_orders_write.upsert_orders_with_expenses(
-            [_payload(1)]), _held),
-        "orders_expense_dropped": (lambda: pg_orders_write.upsert_orders_with_expenses(
-            [_payload(1)]), _held_with_a_dropped_expense),
         "misses": (lambda: pg_orders_write.record_backfill_misses(
             {5: "gone", 6: "empty"}), None),
         "comments": (lambda: pg_orders_write.restore_manager_comments(
@@ -147,12 +98,6 @@ def _scenarios():
         "comments_held": (lambda: pg_orders_write.restore_manager_comments(
             {1: "utm_source=x"}),
             lambda sql: [stored] if "manager_comment IS NULL" in sql else []),
-        "products": (lambda: pg_catalogue_write.upsert_products(product_rows(products)), None),
-        "categories": (lambda: pg_catalogue_write.upsert_categories(category_rows(
-            [{"id": 1, "name": "Care", "parent_id": None}])), None),
-        "expense_types": (lambda: pg_expense_types_write.upsert_expense_types(
-            expense_type_rows([{"id": 1, "name": "Delivery", "alias": "delivery",
-                                "is_active": True}])), None),
     }
 
 
@@ -166,28 +111,22 @@ def test_every_scenario_the_literal_holds_is_driven():
     assert set(_scenarios()) == set(_golden()["scenarios"])
 
 
-def test_the_two_shared_statements_are_the_literal():
-    """`WATERMARK_OK_SQL` is the mirror's own watermark stamp, which chain 6
-    writes on every full write and the daily comparison reads (OD-15 (a));
-    `_RECORD_WRITE_SQL` is chain 6's `writes:<table>` record. Kills: an edit
-    of either, even one no driven scenario reaches."""
-    from core import pg_catalogue_write
+def test_the_shared_stamp_is_the_literal():
+    """`WATERMARK_OK_SQL` is the stamp every derived layer writes, and the
+    Rust worker its own copy of. Kills: an edit of it, even one no driven
+    scenario reaches."""
     from core.pg_landing import WATERMARK_OK_SQL
 
-    golden = _golden()
-    assert WATERMARK_OK_SQL == golden["WATERMARK_OK_SQL"]
-    assert pg_catalogue_write._RECORD_WRITE_SQL == golden["_RECORD_WRITE_SQL"]
+    assert WATERMARK_OK_SQL == _golden()["WATERMARK_OK_SQL"]
 
 
 @pytest.mark.asyncio
 async def test_the_record_is_not_vacuous():
-    """The recording sees what a writer sends: a write with an order and an
-    expense opens a transaction, latches, claims, and writes both tables.
-    Kills: a recorder that returned before the writer reached Postgres."""
-    calls = (await _record(_scenarios()["orders_write"][0]))
+    """The recording sees what a writer sends: a comment restored opens a
+    transaction, claims and writes the header. Kills: a recorder that returned
+    before the writer reached Postgres."""
+    calls = await _record(*_scenarios()["comments_held"])
     sql = " ".join(c[1] for c in calls if len(c) > 2)
     assert ["begin"] in calls
-    for statement in ("INSERT INTO meta.chain_watermarks", "INSERT INTO bronze.expenses",
-                      "INSERT INTO bronze.orders", "DELETE FROM bronze.order_products",
-                      "INSERT INTO bronze.order_products"):
+    for statement in ("INSERT INTO meta.chain_watermarks", "INSERT INTO bronze.orders"):
         assert statement in sql, statement

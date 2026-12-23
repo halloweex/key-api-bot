@@ -141,7 +141,7 @@ unnoticed for a month).
 - **In flight is the header's absolute grace.** An order whose header was
   mirrored inside the settle grace is not yet an order without line items;
   it is counted apart and never filed. The other five have no grace: a header
-  and its line items land in one transaction (`pg_landing.write_orders`), and
+  and its line items land in one transaction (the Rust worker's), and
   a domain or a NULL is wrong the moment it lands.
 - **DuckDB's own thresholds**: `min_total` from its signature, the known ids
   and the return list from where DuckDB reads them, bound as parameters.

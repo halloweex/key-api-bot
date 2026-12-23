@@ -1,17 +1,13 @@
-//! The Rust stock load against the Python one's own answers.
+//! The worker's stocks landing against its specification.
 //!
-//! `contract/stocks.json` is exported from the Python app by
-//! `tests/rust_k2_stocks_contract.py`, and
-//! `tests/unit/test_rust_k2_stocks_contract.py` fails the Python suite the day
-//! the app judges, deduplicates, plans or writes the stock levels
-//! differently. Then this fails until the Rust side follows: the tables and
-//! their columns, every statement of Python's transaction in its order, what
-//! every payload is sent as or the column that refuses it, which rows a batch
-//! keeps, the movements planned over a stored state, and the tables whose
-//! owner rows Python's transaction claims and the live write checks. The
-//! write is the harnesses' to prove (`tests/integration/test_rust_k2_stocks.py`
-//! for the shadows, `tests/integration/test_rust_k2_live.py` for the live
-//! tables).
+//! `contract/stocks.json` is what Python's writer of this landing did, exported
+//! from the app until К2 step 5c deleted that writer. It is frozen, and it is
+//! what the landing must do: the tables and columns, the statements and their
+//! order in the write's transaction, and what every payload parses to and the
+//! column that refuses it. A change to the landing changes that file by hand,
+//! in the same commit. Python's names here are the deleted writer's. What the
+//! write leaves in a real Postgres is the harness's to prove
+//! (`tests/integration/test_rust_k2_live.py`).
 
 use std::collections::HashMap;
 use std::str::FromStr;

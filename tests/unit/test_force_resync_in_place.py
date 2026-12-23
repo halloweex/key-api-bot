@@ -7,8 +7,8 @@ nothing to restore them but the hourly gap crawl at 200 ids an hour. In place,
 with every order forced, it reaches the same end state and can simply be run
 again.
 
-Through the admin's door, `POST /api/sync/resync`, over the test Postgres with
-chain 3's real writer and KeyCRM faked at its HTTP transport
+Through the admin's door, `POST /api/sync/resync`, over the test Postgres, the
+Rust worker stood in for and KeyCRM faked at its HTTP transport
 (`tests.helpers.orders_sync`).
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from core import pg_orders_write
+from core.sync_service import land_orders
 from tests.helpers.app_client import signed_in
 from tests.helpers.orders_sync import (
     answered, keycrm_serving_orders, listing_window, order_payload, orders_held,
@@ -44,7 +44,7 @@ EARLY_AT, LATE_AT = _kyiv_noon(35), _kyiv_noon(5)
 
 async def _seed() -> None:
     """Both orders held at status 12, each with a line item and an expense."""
-    await pg_orders_write.upsert_orders_with_expenses([
+    await land_orders([
         order_payload(EARLY, created=EARLY_AT), order_payload(LATE, created=LATE_AT)])
 
 

@@ -1,18 +1,17 @@
 """The discount columns on a real Postgres (revision 0038).
 
-What only a server can say: the sync's writer lands every figure with the
-order and its lines, the JSONB included; rewriting an order whose discount
-alone moved archives no version; the statement an image at 0037 or below
-sends still runs against the wider table and leaves the discount as it was;
-and the backfill (`pg_orders_write.restore_discounts`) fills an order landed
-before 0038 without moving anything else, leaves an order in another version
-or whose lines differ to the sync, and writes nothing the second time.
+What only a server can say: the statement an image at 0037 or below sends still
+runs against the wider table and leaves the discount as it was; and the
+backfill (`pg_orders_write.restore_discounts`) fills an order landed before
+0038 without moving anything else, leaves an order in another version or whose
+lines differ to the sync, and writes nothing the second time. The orders are
+landed by the worker's stand-in, through the one door every order step uses
+(`core.sync_service.land_orders`).
 
 Synthetic orders only, in an id range of their own.
 """
 from __future__ import annotations
 
-import json
 import os
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -23,9 +22,11 @@ import pytest
 import pytest_asyncio
 
 from core import pg_orders_write as chain
+from core.sync_service import land_orders
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
+              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
 
 BASE = 990_700
 T0 = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
@@ -122,45 +123,12 @@ async def _versions(pool, oid):
 
 
 @pytest.mark.asyncio
-async def test_the_sync_lands_every_figure_with_the_order(pool):
-    oid = BASE + 1
-    await chain.upsert_orders_with_expenses([_payload(oid)])
-    head = await _header(pool, oid)
-    assert head["products_total"] == Decimal("4085.00")
-    assert head["total_discount"] == Decimal("409.00")
-    assert head["discount_percent"] == Decimal("10.0000")
-    assert json.loads(head["discount_data"]) == {"loyalty": {"name": "Клуб", "discount": 5}}
-    lines = await _lines(pool, oid)
-    assert len(lines) == 2
-    for line in lines:
-        assert line["price"] == Decimal("980.00")
-        assert line["total_discount"] == Decimal("389.0000")
-        assert line["price"] - line["price_sold"] == line["total_discount"]
-        assert line["loyalty_discount"] == Decimal("5.0000")
-
-
-@pytest.mark.asyncio
-async def test_a_discount_that_alone_moved_archives_no_version(pool):
-    """Kills: a discount column in `VERSIONED_COLUMNS` — on the sync it is a
-    version per discount edit; on the backfill, one per order."""
-    oid = BASE + 2
-    await chain.upsert_orders_with_expenses([_payload(oid)])
-    later = _payload(oid, updated=T0 + timedelta(minutes=5), total_discount=0,
-                     discount_data=[])
-    result, _ = await chain.upsert_orders_with_expenses([later])
-    assert result.changed_ids == [oid]
-    head = await _header(pool, oid)
-    assert head["total_discount"] == Decimal("0.00") and head["discount_data"] is None
-    assert await _versions(pool, oid) == ["create"]
-
-
-@pytest.mark.asyncio
 async def test_an_image_at_0037_still_writes_and_leaves_the_discount(pool):
     """A rollback below 0038 keeps the columns (the downgrade drops nothing),
     and the older writer names its columns one by one. Kills: a column made
     NOT NULL or given a default, which the older INSERT would trip over."""
     oid = BASE + 3
-    await chain.upsert_orders_with_expenses([_payload(oid)])
+    await land_orders([_payload(oid)])
     async with pool.acquire() as conn:
         await conn.execute(UPSERT_BEFORE_0038, oid, 4, 12, 4, Decimal("3676.00"),
                            T0, T0, T0 + timedelta(hours=1), 5401, 4, None, None)
@@ -174,7 +142,7 @@ async def test_an_image_at_0037_still_writes_and_leaves_the_discount(pool):
 
 async def _landed_before_0038(oid, **kw):
     """An order as the sync landed it before this revision: no figures."""
-    await chain.upsert_orders_with_expenses([_payload(oid, discount=False, **kw)])
+    await land_orders([_payload(oid, discount=False, **kw)])
 
 
 @pytest.mark.asyncio

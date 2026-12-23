@@ -1,145 +1,44 @@
-"""Chain 3: the orders, their line items, their expenses and the misses, in Postgres.
+"""Chain 3: what Python still writes of the orders' tables, and the rules of
+what the chain stores.
 
-Every page reads the orders, and until this chain DuckDB was where they landed:
-`DuckDBStore.upsert_orders` decided which rows to write, wrote them, and the
-mirror (`core.pg_landing.mirror_orders`) shipped exactly those rows to Postgres;
-`upsert_expenses_batch` and `mirror_expenses` did the same for the order-level
-costs; `record_backfill_misses` remembered in DuckDB the ids KeyCRM could not
-supply, and the hourly `replicate_operational` copied that ledger across.
-Under `KS_WRITE_ORDERS=postgres` all four tables were written here and DuckDB's
-copies froze; since step 14 they are written here alone, whatever the flag
-says (PRECONDITIONS AND ROUTING, below).
+The orders, their line items and their expenses are written by the Rust
+worker (`core.sync_service.land_orders`, `rust/crates/ks-worker/src/landing/
+orders/`). It took the write over from this module, statement for statement,
+and К2 step 5c deleted Python's. What is left here a landing never writes:
 
-OWNER DECISION OD-13 (a), 2026-10-01: A RAISING WRITER
+- `record_backfill_misses`, the ledger of ids KeyCRM cannot supply. The gap
+  scan and the half-written scan read it (`core.pg_orders_read`), and it is
+  the only thing that stops both asking KeyCRM for the same unfetchable ids
+  for ever;
+- `restore_manager_comments` and `restore_discounts`, the two backfills that
+  fill what a stored row lacks, through `pg_landing._write_order_rows`.
 
-There is no DuckDB fallback when Postgres is down. Under the chain a write
-here IS the write: a failure raises, the sync's order step records it and
-holds `last_sync_orders` where it was (`SyncService._orders_step_postgres`),
-and the next tick re-fetches the same 24-hour window. Nothing is lost while
-Postgres is away — KeyCRM still holds every order — and nothing lands in a
-store nobody reads. The way back was `scripts/chain_copy_back.py orders`
-(deleted in step 14's S14-04; the way back since is an image from before
-step 14, `core.rollback_lever`), and the flip waited for evidence that
-Postgres itself can be got back (`unmet_precondition`).
+They raise (owner decision OD-13 (a)): there is no second store, and a write
+that did not land must be loud. Each latches the chain (`core/chain_latch.py`,
+OD-19 (a)) inside `pool.acquire()` and claims the four owner rows inside the
+writing transaction.
 
-WHAT MOVES TOGETHER, AND WHY IN ONE TRANSACTION
+THE RULES OF WHAT THE CHAIN STORES
 
-- `bronze.orders` and `bronze.order_products` are one unit (DN-22a): a chain
-  that takes the headers takes their line items, and they were never written
-  in two transactions in Postgres.
-- `bronze.expenses` comes from the same payload (`include=…,expenses`) at the
-  same call site, so a tick's orders and their costs land together or neither
-  does. `/expenses`' profit analysis joins the two; split across stores, one
-  tick could land a header in one and its costs in the other.
-- `app.order_backfill_misses` moves because the repair SELECTIONS move with
-  the writes (`core.pg_orders_read`): the gap scan and the half-written scan
-  read it with a 30-day `NOT EXISTS`, and that is the only thing stopping both
-  repairs re-asking KeyCRM for the same unfetchable ids for ever. Read where
-  the chain no longer writes it, it stops nothing.
-
-`app.order_versions` is not a chain table. It has no DuckDB copy and no
-shipper out of DuckDB, and its one writer — `pg_order_versions.capture_versions`
-inside `pg_landing._write_order_rows` — is the same in both modes. So the
-archive goes on across a flip and across a rollback with nothing to copy.
-`bronze.expense_types` is chain 6a's.
-
-THE ONE WRITER OF THE ORDER TABLES STAYS ONE WRITER
-
-The rows come from `core.landing_rows`, the parse DuckDB was handed too until
-step 14's S14-09 deleted its order writer, and are written by
-`pg_landing._write_order_rows` and `pg_landing._write_rows` — the statements
-every DuckDB-to-Postgres shipment runs. So the version is captured in the
-row's own transaction, the `bronze.orders` watermark the canary's
-`mirror_stale` reads keeps moving, and `order_versions_stalled` keeps meaning
-what it says (DN-22b; `tests/unit/test_write_chains.py` walks for a second
-writer). What only the chain does lives here: the decision, the latch
-and its owner rows, and what to do with an order Postgres would refuse.
-
-THE DECIDER READ IS THE WRITE DECISION
-
-DuckDB decided INSERT, UPDATE, skip-if-unchanged and the header-only refresh's
-deferral from one read of `(id, updated_at)` under its store lock. Here the
-same `core.upsert_decider.should_update_order` decides from the same read,
-taken `FOR UPDATE` inside the writing transaction — Postgres has no store lock,
-only the transaction. Every caller already holds the scheduler's heavy lock,
-so the row lock is defence in depth; `ORDER BY id` gives two writers one lock
-order.
-
-FAILURE POLICY
-
-`upsert_orders_with_expenses` raises. Two things it does not raise for:
-
-- **an order or expense Postgres would refuse** — NUL in text, a number over
-  `NUMERIC(12,2)`, an id outside INTEGER, a NULL where the table says NOT
-  NULL. Refused before the latch (`_refusal`) and counted in
-  `UpsertResult.failed`, as DuckDB's "Skipped N poisoned orders" did; the 24-h
-  window offers it again, and `reconciliation_pg` names it MISSING next
-  morning;
-- **a value it could not foresee** — a `DataError` from the batch rolls the
-  transaction back and the batch is retried order by order on the same
-  connection, each with its own claim, so one order cannot cost the other 499.
-
-Connection errors, timeouts and cancellation raise at once.
+`payload_refusal` (which order is refused whole), `stored_expenses` (which of
+its expenses are kept, and which refused) and `_cents` (what an amount is once
+stored) are read by the 05:30 reconciliation, which counts an order's KeyCRM
+expenses only as the chain would store them (`core.reconciliation_io`), and by
+the discount backfill. They are the worker's rules in a second language, and
+the contract the worker is held to holds them too: `rust/contract/orders.json`,
+`tests/unit/test_orders_rules_hold_the_contract.py`.
 
 EXPENSES FOLLOW KEYCRM (owner decision O2 (a), 2026-11-11)
 
-Until then an order's expenses were upserted and never deleted, and every
-expense in the payload was rewritten on every tick. So a cost KeyCRM removed
-stayed in `bronze.expenses` for ever — in /expenses' costs and its profit —
-and every tick of the 24-hour window rewrote every expense in it, so no tick
-that carried one was ever idle. Now, for a payload carrying an `expenses` key
-that holds a list, and for an order that is not refused:
-
-- the rows of `bronze.expenses` under that order whose ids the payload no
-  longer lists are deleted — all of them for an empty list — in the
-  transaction that writes the order, after the owner claim, each logged at
-  INFO with its id and amount and counted in `UpsertResult.expenses_deleted`.
-  An id listed anywhere in the batch is never deleted (an expense KeyCRM moved
-  to another order is rewritten under it instead). A payload without the key,
-  or with something that is not a list under it, deletes nothing;
-- what was deleted is kept, since revision 0036: one row per expense in
-  `app.expense_deletions` (id, order, type, amount), fed from the DELETE's own
-  RETURNING in the same transaction, under a savepoint of its own
-  (`analytics_captures.capture_in_transaction`). A capture that fails is
-  rolled back alone and stamped `capture.app.expense_deletions` in
-  `meta.mirror_state` (WARN `capture_failed:app.expense_deletions` in the
-  digest), and the deletion commits without it; `KS_ANALYTICS_CAPTURES=off`
-  skips it. Until then the INFO line was the deleted row's only trace;
-- an expense is written only when it is new or differs from the stored row in
-  a written column, so a batch whose orders are in their state and whose
-  expenses are already stored as listed reads that before the latch and
-  returns, as an idle tick of orders always did; and `meta.mirror_state`'s
-  `bronze.expenses` row is stamped only by a tick that wrote or deleted one.
-
-The returned expense count keeps its meaning: the expenses in their state,
-written or already correct, as `count` is for orders. Silver reads no
-expenses, so the derivation mark stays `_write_order_rows`' alone.
-
-AND THE FIRST WRITE TAKES THE FLAG'S PLACE
-
-Every write latches the chain (`core/chain_latch.py`, OD-19 (a)) inside
-`pool.acquire()` and claims the four owner rows inside the writing
-transaction, so the owner row shares an `xmin` with the row it was taken for.
-From the first order written here only `scripts/chain_copy_back.py orders`
-could move the writes back to DuckDB (deleted in step 14's S14-04; the way
-back since is an image from before step 14, `core.rollback_lever`). A batch
-with nothing to write — every order already in its state, every expense
-already stored as listed and none to delete — reads that on the same
-connection before the latch and returns, so an idle tick latches nothing.
-
-PRECONDITIONS AND ROUTING — UNTIL STEP 14
-
-Until step 14's S14-00 `KS_WRITE_ORDERS=postgres` moved the writes only once
-the lock-out revision, step 13, chain 1, the backup evidence and no delivered
-page under a retired landing check all held, and a process that once found
-one unmet stayed held until it ended. S14-00 made the answers constants; S14-09
-deleted them, with the routing they fed: the sync's order step, the store's
-selections and the boot ask nothing, and DuckDB's order writers are gone. The
-backup evidence is judged by the canary (`backup_evidence_stale`). Kept:
-`WRITE_ENV` as a name (revision 0035's comments name it, and an image from
-before step 14 reads it) and the latch and its owner rows (decision 3: that
-image routes by them). `env_writes_postgres` and `writes_postgres()`, which
-the registry read until then, went in S14-11 with the flag.
+For a payload carrying an `expenses` key that holds a list, and for an order
+that is not refused, the rows of `bronze.expenses` under that order whose ids
+the payload no longer lists are deleted — all of them for an empty list — in
+the transaction that writes the order, and kept in `app.expense_deletions`
+(revision 0036). An id listed anywhere in the batch is never deleted: an
+expense KeyCRM moved to another order is rewritten under it instead. A payload
+without the key, or with something that is not a list under it, deletes
+nothing. An expense is written only when it is new or differs from the stored
+row in a written column, so an idle tick writes none.
 """
 from __future__ import annotations
 
@@ -154,10 +53,8 @@ from core import chain_latch
 logger = logging.getLogger(__name__)
 
 
-# What an order upsert did — the shape `upsert_orders_with_expenses` returns
-# and `SyncService._upsert_orders_with_expenses` reads. It was DuckDB's
-# (`core.duckdb_store`) until step 14's S14-01 moved it to its one remaining
-# producer, unchanged; `core.duckdb_store` re-exported it until S14-18.
+# What an order upsert did — what the worker answers (`result_of_live_answer`)
+# and `SyncService._upsert_orders_with_expenses` reads.
 @dataclass(frozen=True)
 class UpsertResult:
     """What an order upsert actually did.
@@ -209,13 +106,6 @@ CHAIN = "pg_orders_write"
 CHAIN_TABLES: Tuple[str, ...] = (
     "bronze.orders", "bronze.order_products", "bronze.expenses",
     "app.order_backfill_misses")
-
-# This chain's own writer stamps `meta.mirror_state.last_ok_at` on the three
-# bronze tables (`pg_landing._write_order_rows` and `_write_rows` run the
-# mirror's statement), and the canary's `mirror_stale:bronze.orders` and
-# `order_versions_stalled` keep their meaning only because they do (module
-# docstring). It declared them (`CHAIN_STAMPS_MIRROR_STATE`) for the daily
-# comparison's `chain_shipper_overwrote`, which step 14's S14-12 deleted.
 
 # The `sync_metadata` keys that move with it. The store's getter and setter
 # route both through `core.write_chains.chain_for_sync_key` to
@@ -283,40 +173,6 @@ ACQUIRE_TIMEOUT_S = 10
 # the registry alone — `error` and `mismatch` in `/api/health` — and S14-11
 # deleted it with the flag and that reader. `WRITE_ENV` stays a name
 # (revision 0035's comments and an image from before step 14 read it).
-
-
-# ─── What the chain's move stood down — constants since S14-00 ─────────────
-#
-# Until step 14's S14-00 the flag moved the writes only with the lock-out
-# revision, step 13 and chain 1 in force, no delivered page under a check the
-# flip retires, and the backup evidence fresh (OD-13 (a)). Production met all
-# of them; their checks went with them, and S14-09 deleted the answers that
-# stood in. The backup evidence is judged by the canary instead
-# (`backup_evidence_stale`), so a drill that silently stopped running is still
-# seen. What the move stood down stays named below until its readers go.
-
-
-# `landing_checks_stood_down()` and `retired_conditions()` stood here until
-# step 14's S14-14: the ten DuckDB integrity checks over the order tables that
-# did not run once this chain had moved, and the conditions only they
-# reported. S14-14 deleted the checks; the names are not reused while an image
-# from before step 14 is the rollback target
-# (`tests/unit/test_rollback_condition_names.py`, rule 15). DN-23's Postgres
-# twins in `core/pg_warehouse_dq.py` are the checks of those tables.
-
-
-# The DuckDB arm of `dq_reconciliation` paged under `dq:reconciliation`
-# (`RECONCILIATION_GROUP`), and its layer `reconciliation` was neither written,
-# paged on, caught up nor digested since the chain moved
-# (`STOOD_DOWN_LAYERS`, `stood_down_layers()`). Step 14's S14-12 deleted the
-# arm, the layer and the three names with it; the Postgres arm,
-# `reconciliation_pg`, is the comparison against the source, and drives the
-# repair.
-
-
-# `writes_postgres` stood here until step 14's S14-11: a constant since
-# S14-00, asked by the store's sync-key getter and setter alone after S14-09,
-# which since S14-11 go to `meta.chain_watermarks` without asking.
 
 
 def _latch() -> str:
@@ -459,8 +315,6 @@ def expense_refusal(row) -> Optional[str]:
                         ("amount",))
 
 
-# ─── The decision ────────────────────────────────────────────────────────────
-
 def _as_utc(value: Any) -> Any:
     """A timestamp as an aware UTC instant; a naive one is read as UTC, which
     is what `pd.to_datetime(..., utc=True)` did on the DuckDB path."""
@@ -469,80 +323,9 @@ def _as_utc(value: Any) -> Any:
     return value
 
 
-def decide(orders: Sequence[Any], existing: Mapping[int, Any], *,
-           force_update: bool, skip_products: bool):
-    """`(to_write, skipped_ids, deferred)` — DuckDB's decision, verbatim.
-
-    `existing` is `{id: stored updated_at}` for the ids that exist. A
-    header-only refresh never creates an order (`deferred`); an order whose
-    `updated_at` has not moved past the stored one is skipped as already in
-    its state; everything else is written. `core.upsert_decider` decides each
-    row, on UTC instants."""
-    from core.upsert_decider import should_update_order
-
-    to_write, skipped, deferred = [], [], 0
-    for row in orders:
-        oid = int(row.id)
-        if skip_products and oid not in existing:
-            deferred += 1
-            continue
-        if oid in existing:
-            stored, incoming = _as_utc(existing[oid]), _as_utc(row.updated_at)
-            # DuckDB's path reads a payload's missing stamp through pandas as
-            # NaT, which no comparison passes, so a stored order is never
-            # rewritten by a payload without `updated_at` — whatever the
-            # decider's own None rule says. Production is that path; found by
-            # the grid in tests/unit/test_pg_orders_write.py.
-            if incoming is None and stored is not None:
-                skipped.append(oid)
-                continue
-            if not should_update_order(stored, incoming, force=force_update):
-                skipped.append(oid)
-                continue
-        to_write.append(row)
-    return to_write, skipped, deferred
-
-
-async def _stored_stamps(conn, ids: Sequence[int], *, lock: bool) -> Dict[int, Any]:
-    """`{id: updated_at}` for the ids Postgres holds — the decider's read.
-    Locked `FOR UPDATE`, in id order, inside the writing transaction."""
-    if not ids:
-        return {}
-    rows = await conn.fetch(
-        "SELECT id, updated_at FROM bronze.orders WHERE id = ANY($1::int[]) "
-        "ORDER BY id" + (" FOR UPDATE" if lock else ""), sorted(set(ids)))
-    return {int(r["id"]): r["updated_at"] for r in rows}
-
-
-# ─── The expenses: what is new or moved, and what KeyCRM dropped (O2 (a)) ────
+# ─── What a value is once stored ─────────────────────────────────────────────
 
 _CENT = Decimal("0.01")
-
-# The stored rows a batch's expenses are compared with: every row under an
-# order whose payload lists its expenses (the deletion candidates), and every
-# row whose id the payload carries (a row KeyCRM moved to another order is
-# stored under the old one). `{cols}` is `landing_rows.EXPENSE_COLUMNS`, the
-# columns the writer writes, so the comparison sees every one of them.
-_EXPENSES_STORED_SQL = (
-    "SELECT {cols} FROM bronze.expenses "
-    "WHERE order_id = ANY($1::int[]) OR id = ANY($2::int[]) ORDER BY id")
-
-# The deletion, with what it deleted for the log and the capture below. Run
-# only on ids the locked read inside the same transaction chose.
-_EXPENSES_DELETE_SQL = (
-    "DELETE FROM bronze.expenses WHERE id = ANY($1::int[]) "
-    "RETURNING id, order_id, expense_type_id, amount")
-
-# What the deletion removed, kept in `app.expense_deletions` (revision 0036,
-# the analysts' captures). Fed from the DELETE's own RETURNING, so it is the
-# deleted rows by construction: a SELECT of the same ids before the DELETE
-# would agree only while the row locks and the predicate stay as they are.
-# `deleted_at` is the column's default, the transaction's `now()`. Bounded by
-# arithmetic: one row per expense KeyCRM stops listing, tens a year (the
-# design's §3.3); append-only, nothing deletes from it.
-_EXPENSE_DELETIONS_CAPTURE_SQL = (
-    "INSERT INTO app.expense_deletions (expense_id, order_id, expense_type_id, amount) "
-    "SELECT * FROM unnest($1::int[], $2::int[], $3::int[], $4::numeric[])")
 
 
 def _cents(value: Any) -> Any:
@@ -568,128 +351,6 @@ def _cents(value: Any) -> Any:
         return value
 
 
-def _expense_values(row: Sequence[Any]) -> tuple:
-    """An expense's written columns as `bronze.expenses` holds them, in
-    `EXPENSE_COLUMNS` order — a parsed row or a stored one. Money in cents
-    (Decimal, never float), timestamps as UTC instants."""
-    (eid, order_id, type_id, amount, description, status,
-     payment_date, created_at) = tuple(row)
-    return (_int_or_none(eid), _int_or_none(order_id), type_id, _cents(amount),
-            description, status, _as_utc(payment_date), _as_utc(created_at))
-
-
-def expense_changes(costs: Sequence[Any], listed: Any, all_listed: Any,
-                    stored: Sequence[Any]) -> Tuple[List[Any], List[Any]]:
-    """`(to_write, to_delete)` for one group of a batch. Pure.
-
-    `costs` are the parsed expenses the group writes; `listed` the ids of the
-    orders whose payload carried an `expenses` list (and are not refused);
-    `all_listed` every expense id any payload of the batch lists; `stored`
-    the rows `_EXPENSES_STORED_SQL` read, in `EXPENSE_COLUMNS` order.
-
-    An expense is written when it is new or differs in a written column. A
-    stored row is deleted when its order is in `listed` and no payload of the
-    batch lists its id."""
-    from core.landing_rows import EXPENSE_COLUMNS
-
-    rows = [tuple(r[c] for c in EXPENSE_COLUMNS) if not isinstance(r, tuple) else r
-            for r in stored]
-    held = {_int_or_none(r[0]): _expense_values(r) for r in rows}
-    to_write = [e for e in costs
-                if held.get(_int_or_none(e.id)) != _expense_values(e)]
-    orders = {int(o) for o in listed}
-    keep = {int(i) for i in all_listed}
-    to_delete = [r for r in rows
-                 if _int_or_none(r[1]) in orders and _int_or_none(r[0]) not in keep]
-    return to_write, to_delete
-
-
-async def _stored_expenses(conn, listed, costs, *, lock: bool) -> List[Any]:
-    """The rows `expense_changes` compares with — locked `FOR UPDATE`, in id
-    order, inside the writing transaction; unlocked before the latch."""
-    from core.landing_rows import EXPENSE_COLUMNS
-
-    order_ids = sorted({int(o) for o in listed})
-    expense_ids = sorted({i for i in (_int_or_none(e.id) for e in costs)
-                          if i is not None})
-    if not order_ids and not expense_ids:
-        return []
-    sql = _EXPENSES_STORED_SQL.format(cols=", ".join(EXPENSE_COLUMNS))
-    return list(await conn.fetch(sql + (" FOR UPDATE" if lock else ""),
-                                 order_ids, expense_ids))
-
-
-async def _capture_deletions(conn, gone: Sequence[Any]) -> None:
-    """Keep the rows `_EXPENSES_DELETE_SQL` returned in `app.expense_deletions`,
-    inside the deleting transaction on `conn`. The helper never raises into
-    the writer: its savepoint rolls a failure back alone and stamps it."""
-    from core.analytics_captures import capture_in_transaction
-
-    await capture_in_transaction(
-        conn, "app.expense_deletions", _EXPENSE_DELETIONS_CAPTURE_SQL,
-        [r["id"] for r in gone], [r["order_id"] for r in gone],
-        [r["expense_type_id"] for r in gone], [r["amount"] for r in gone])
-
-
-async def _already_in_state(conn, orders, expenses, listed=(), all_listed=(), *,
-                            force_update: bool, skip_products: bool):
-    """Read before the latch, unlocked: `(skipped_ids, deferred)` when this
-    batch would write nothing — every order already in its state or deferred,
-    every expense already stored as listed and none to delete — else None.
-    Whatever it says, a batch that does write is decided again under the
-    lock.
-
-    A forced batch is asked too: the 05:15 refresh forces a header-only
-    rewrite, and a header-only refresh never creates an order, so a forced
-    batch of orders Postgres does not hold writes nothing — and, as the first
-    write after a flip, used to take the latch and claim the owner rows
-    anyway.
-
-    Until O2 (a) any expense at all answered "must write": an order's costs
-    move without its `updated_at`, and nothing compared them with what was
-    stored, so every tick rewrote every expense of the 24-hour window."""
-    skipped: List[int] = []
-    deferred = 0
-    if orders:
-        existing = await _stored_stamps(conn, [r.id for r in orders], lock=False)
-        to_write, skipped, deferred = decide(
-            orders, existing, force_update=force_update, skip_products=skip_products)
-        if to_write:
-            return None
-    if expenses or listed:
-        stored = await _stored_expenses(conn, listed, expenses, lock=False)
-        write, gone = expense_changes(expenses, listed, all_listed, stored)
-        if write or gone:
-            return None
-    return (skipped, deferred)
-
-
-def _is_data_error(exc: BaseException) -> bool:
-    """A value one order carries, not a writer that is broken: `DataError`
-    (SQLSTATE class 22) only, chain 4's rule — a NOT NULL or unique violation
-    is a defect in what this module writes, and retrying order by order would
-    hide it behind a skipped count."""
-    import asyncpg
-
-    return isinstance(exc, asyncpg.DataError)
-
-
-def _one_by_one(orders, expenses, listed=()) -> List[Tuple[List[Any], List[Any], set]]:
-    """A refused batch as groups of one: each order with its own expenses and
-    its own expense listing, then the expenses and listings whose order is not
-    in the batch, together."""
-    by_order: Dict[Any, List[Any]] = {}
-    for e in expenses:
-        by_order.setdefault(e.order_id, []).append(e)
-    listing = {int(o) for o in listed}
-    groups = [([r], by_order.pop(r.id, []), {int(r.id)} & listing) for r in orders]
-    leftover = [e for costs in by_order.values() for e in costs]
-    rest = listing - {int(r.id) for r in orders}
-    if leftover or rest:
-        groups.append(([], leftover, rest))
-    return groups
-
-
 def _int_or_none(value: Any) -> Optional[int]:
     try:
         return int(value)
@@ -699,9 +360,9 @@ def _int_or_none(value: Any) -> Optional[int]:
 
 # ─── Which of an order's listed expenses this chain stores ──────────────────
 #
-# Pure functions, because two readers must agree on them: the writer below,
-# and the 05:30 reconciliation (`reconciliation_io.keycrm_expense_facts` and
-# `_process_batch`), which counts an order's KeyCRM expenses only as this
+# Pure functions, because two must agree on them: the worker, which writes by
+# its own copy (`landing/orders/expenses.rs`), and the 05:30 reconciliation
+# (`reconciliation_io.keycrm_expense_facts` and `_process_batch`), which counts an order's KeyCRM expenses only as this
 # chain would store them, and not at all for an order it refuses whole.
 # Counting every entry of the list instead reported an order with one refused
 # entry as VALUE_MISMATCH every morning and re-fetched it, and the re-fetch is
@@ -770,246 +431,17 @@ def stored_expenses(rows: Sequence[Any]) -> Tuple[List[Any], List[Tuple[Any, str
     return kept, refused
 
 
-async def upsert_orders_with_expenses(
-    payloads: Sequence[Dict[str, Any]], *,
-    force_update: bool = False,
-    skip_products: bool = False,
-):
-    """Write a page of KeyCRM orders and the expenses they carry. Raises.
-
-    Returns `(UpsertResult, expense_count)` — what
-    `SyncService._upsert_orders_with_expenses` returned on the DuckDB path, so
-    its callers read the same shape: `count` is written plus already in state,
-    `changed_ids` what was written, `failed` what Postgres would refuse.
-    """
-    from core import pg_landing
-    from core.landing_rows import (
-        _UNPARSEABLE, EXPENSE_COLUMNS, expense_rows, landed_orders)
-    from core.pg_order_versions import CHANGE
-
-    landed = landed_orders(list(payloads), with_products=not skip_products)
-    # A payload the parse could not read at all is refused here, by id, with
-    # its expenses: before this it raised out of the parse, failed the order
-    # step on every tick and held `last_sync_orders` behind it (L1-01).
-    refusals: Dict[int, str] = {}
-    unidentified = 0            # refused by the parse with no usable id
-    unparsed: set = set()       # ids the parse refused
-    for oid, why in landed.refused:
-        logger.error("orders: order %r not written to Postgres: %s", oid, why)
-        if _int_or_none(oid) is None:
-            unidentified += 1
-        else:
-            refusals[int(oid)] = why
-            unparsed.add(int(oid))
-    # One row per order, the last one given — the DuckDB DataFrame's rule; the
-    # API repeats an order across paginated pages. A refused id is refused in
-    # every copy; an id that is not a number cannot be written at all.
-    latest = {}
-    for r in landed.orders:
-        oid = _int_or_none(r.id)
-        if oid is None:
-            if r.id is not None:
-                logger.error("orders: order %r not written to Postgres: "
-                             "unparseable: the id is not an integer", r.id)
-                unidentified += 1
-            continue
-        if oid not in refusals:
-            latest[oid] = r
-    # Every fetched order's expenses, as `upsert_expenses_batch` was handed
-    # them, deduplicated by id keeping the last (`INSERT OR REPLACE`'s outcome).
-    # Parsed order by order, for the same reason as the headers. Beside them,
-    # which orders' payloads LIST their expenses — a list under the key, empty
-    # included — and every expense id any payload of the batch lists, read off
-    # the payload itself, its order refused or not: what KeyCRM no longer lists
-    # under such an order is deleted (O2 (a)), an id it lists anywhere never,
-    # and a payload without the key says nothing.
-    parsed_expenses = []
-    listing: set = set()
-    all_listed: set = set()
-    for p in payloads:
-        if not isinstance(p, dict):
-            continue
-        carried = p.get("expenses")
-        all_listed.update(listed_expense_ids(carried))
-        if _int_or_none(p.get("id")) in refusals:
-            continue
-        if isinstance(carried, list) and _int_or_none(p.get("id")) is not None:
-            listing.add(int(p["id"]))
-        if not carried:
-            continue
-        try:
-            parsed_expenses.extend(expense_rows([p]))
-        except _UNPARSEABLE as exc:
-            why = f"unparseable expenses: {type(exc).__name__}: {exc}"
-            logger.error("orders: order %r not written to Postgres: %s", p.get("id"), why)
-            oid = _int_or_none(p.get("id"))
-            if oid is None:
-                unidentified += 1
-            else:
-                refusals[oid] = why
-                unparsed.add(oid)
-                latest.pop(oid, None)
-    expenses = [e for e in parsed_expenses if _int_or_none(e.order_id) not in refusals]
-
-    lines: Dict[int, List[Any]] = {}
-    for p in landed.products:
-        line_order = _int_or_none(p.order_id)
-        if line_order is not None:
-            lines.setdefault(line_order, []).append(p)
-    orders = []
-    for row in latest.values():
-        why = order_with_lines_refusal(row, lines.get(int(row.id), ()))
-        if why:
-            logger.error("orders: order %r not written to Postgres: %s", row.id, why)
-            refusals[int(row.id)] = why
-        else:
-            orders.append(row)
-    kept_expenses, refused_expenses = stored_expenses(expenses)
-    for row, why in refused_expenses:
-        logger.error("orders: expense %r not written to Postgres: %s", row.id, why)
-
-    # The orders whose expense listing is acted on: not refused, by the parse
-    # or by the checks above (O2 (a)).
-    listed = {oid for oid in listing if oid not in refusals}
-
-    def failed() -> int:
-        return len(refusals) + unidentified
-
-    def refused() -> Tuple[Tuple[int, str], ...]:
-        return tuple(refusals.items())
-
-    def unparseable() -> int:
-        return len(unparsed) + unidentified
-
-    if not orders and not kept_expenses and not listed:
-        return UpsertResult(count=0, changed_ids=[], skipped_unchanged=0,
-                            failed=failed(), refused=refused(),
-                            unparseable=unparseable()), 0
-
-    written: List[int] = []
-    skipped: List[int] = []
-    deferred = 0
-    expense_count = 0
-    expenses_written = 0
-    deleted: List[Any] = []
-    pool = await _pool()
-    async with pool.acquire(timeout=ACQUIRE_TIMEOUT_S) as conn:
-        idle = await _already_in_state(conn, orders, kept_expenses, listed, all_listed,
-                                       force_update=force_update,
-                                       skip_products=skip_products)
-        if idle is not None:
-            skipped, deferred = idle
-            # Every expense is already stored as listed: in its state, which
-            # is what the count says for the orders too.
-            return UpsertResult(
-                count=len(skipped), changed_ids=[], skipped_unchanged=len(skipped),
-                failed=failed(), deferred_to_full_sync=deferred,
-                refused=refused(), unparseable=unparseable()), len(kept_expenses)
-        # Inside the acquire, not before it: an acquire that ends without a
-        # connection is a write that never reached Postgres (`_latch`).
-        stamp = _latch()
-        # The whole batch in one transaction; if Postgres refuses a value
-        # nothing above could foresee, the same statements again, order by
-        # order, so one order cannot cost the rest (module docstring).
-        groups = [(orders, kept_expenses, listed)]
-        one_by_one = False
-        while groups:
-            batch, costs, group_listed = groups.pop(0)
-            try:
-                async with conn.transaction():
-                    await conn.execute(
-                        f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                    # The owner rows and the rows land together or neither
-                    # does, so a claim never outlives the write that earned it.
-                    await chain_latch.claim(conn, CHAIN_TABLES, stamp)
-                    # The decider's read, under lock, in the writing
-                    # transaction: the read IS the write decision.
-                    existing = await _stored_stamps(
-                        conn, [r.id for r in batch], lock=True)
-                    to_write, s, d = decide(batch, existing, force_update=force_update,
-                                            skip_products=skip_products)
-                    # And the expenses' read, under lock too: what is new or
-                    # moved is written, what KeyCRM no longer lists deleted.
-                    gone: List[Any] = []
-                    changed: List[Any] = []
-                    if costs or group_listed:
-                        stored = await _stored_expenses(
-                            conn, group_listed, costs, lock=True)
-                        changed, stale = expense_changes(
-                            costs, group_listed, all_listed, stored)
-                        if stale:
-                            gone = list(await conn.fetch(
-                                _EXPENSES_DELETE_SQL,
-                                sorted(int(r[0]) for r in stale)))
-                        if gone:
-                            await _capture_deletions(conn, gone)
-                        if changed or stale:
-                            await pg_landing._write_rows(
-                                conn, "bronze.expenses", EXPENSE_COLUMNS,
-                                [tuple(e) for e in changed])
-                    if to_write:
-                        await pg_landing._write_order_rows(
-                            conn, [tuple(r) for r in to_write],
-                            [tuple(p) for r in to_write for p in lines.get(int(r.id), ())],
-                            replace_products=not skip_products, version_kind=CHANGE)
-            except Exception as exc:
-                if not _is_data_error(exc):
-                    raise
-                if not one_by_one:
-                    one_by_one = True
-                    groups = _one_by_one(orders, kept_expenses, listed)
-                    logger.warning(
-                        "orders: a batch of %d order(s) was refused (%s); "
-                        "writing it order by order", len(orders), type(exc).__name__)
-                    continue
-                name = (f"order {batch[0].id!r}" if batch
-                        else f"expense(s) {[c.id for c in costs]!r}")
-                logger.error("orders: %s refused by Postgres: %s",
-                             name, type(exc).__name__)
-                for r in batch:
-                    refusals[int(r.id)] = f"Postgres refused: {type(exc).__name__}"
-                continue
-            written += [int(r.id) for r in to_write]
-            skipped += s
-            deferred += d
-            expense_count += len(costs)
-            expenses_written += len(changed)
-            deleted += gone
-
-    # Logged once the transaction that deleted them has committed (O2 (a)):
-    # these lines are the measurement of what the stale rows were worth.
-    for row in deleted:
-        logger.info("orders: expense %s of order %s deleted, amount %s: KeyCRM "
-                    "no longer lists it", row["id"], row["order_id"], row["amount"])
-    logger.info(
-        "Upserted %d/%d orders to Postgres (written=%d, skipped_unchanged=%d%s%s%s)",
-        len(written) + len(skipped), len(latest), len(written), len(skipped),
-        f", deferred_to_full_sync={deferred}" if deferred else "",
-        f", refused={failed()}" if failed() else "",
-        f", expenses_written={expenses_written}, expenses_deleted={len(deleted)}"
-        if expenses_written or deleted else "")
-    return UpsertResult(
-        count=len(written) + len(skipped), changed_ids=written,
-        skipped_unchanged=len(skipped), failed=failed(),
-        deferred_to_full_sync=deferred, refused=refused(),
-        unparseable=unparseable(), expenses_deleted=len(deleted)), expense_count
-
-
-# ─── К2 step 4: a batch the Rust worker wrote ────────────────────────────────
+# ─── What the Rust worker answers ────────────────────────────────────────────
 #
-# Switched to Rust (`executor:k2:orders`, `core/k2_executor.py`), the order
-# step hands its batch to the worker, which writes it as the writer above
-# does, every side effect included (`landing/orders/live.rs`), and answers
-# what the writer returns under these keys. `orders` is the sync's own name
-# for `count` (`stats["orders"]`) and `expenses` the writer's second return.
-# The refused orders are `refused_orders`, never `refused`: that key is the
-# hand-over's word for a batch the worker leaves to Python. Since К2 step 5
-# an order this writer refuses costs that order alone there too: the worker
-# writes the rest and answers it `[id, why]`, in this module's words
-# (`_row_refusal`, `pg_numeric.refusal`) and, where this writer's are
-# CPython's exception text, its own behind the same `unparseable: ` or
-# `unparseable expenses: `. Nothing parses them: the repairs ledger them
-# behind `Postgres refused: ` (`SyncService.repair_orders`).
+# The order step hands its batch to the worker (`core.sync_service.land_orders`),
+# which answers what its write did under these keys. `orders` is the sync's
+# own name for `count` (`stats["orders"]`) and `expenses` the expenses in their
+# state. The refused orders are `refused_orders`, never `refused`: that key is
+# the hand-over's word for a batch nobody wrote. An order refused costs that
+# order alone, answered `[id, why]`, in this module's words (`_row_refusal`,
+# `pg_numeric.refusal`) or, where the parse failed, the worker's own behind
+# `unparseable: ` or `unparseable expenses: `. Nothing parses them: the repairs
+# ledger them behind `Postgres refused: ` (`SyncService.repair_orders`).
 LIVE_ANSWER_KEYS: Tuple[str, ...] = (
     "orders", "changed_ids", "skipped_unchanged", "failed", "deferred_to_full_sync",
     "refused_orders", "unparseable", "expenses_deleted", "expenses")
@@ -1022,8 +454,8 @@ class LiveAnswerUnreadable(ValueError):
 
 
 def result_of_live_answer(answer: Mapping[str, Any]) -> Tuple[UpsertResult, int]:
-    """The worker's answer as `upsert_orders_with_expenses`' own return:
-    `(UpsertResult, expense_count)`. Raises `LiveAnswerUnreadable`."""
+    """The worker's answer as `(UpsertResult, expense_count)`. Raises
+    `LiveAnswerUnreadable`."""
     missing = [key for key in LIVE_ANSWER_KEYS if key not in answer]
     if missing:
         raise LiveAnswerUnreadable(

@@ -1,16 +1,13 @@
 """The admin's full buyer sync and the manual one, and the heavy-job lock.
 
-The full sync writes every buyer KeyCRM lists in portions, each under the
-heavy-job lock, and counts the buyers Postgres holds before and after; it
-runs here against the test Postgres with KeyCRM faked at its HTTP
-transport. The routes answer at once and refuse a second run, and the
-manual sync gives up on a busy lock inside the request budget.
-
-Since step 14's S14-00 chain 4 writes the buyers, a constant, so DuckDB's
-portions and their mirroring are no path production takes: those tests, and
-the refusal of a flag nobody can read, went with it. Since S14-13
-`mirror_buyers` itself is gone (`core.pg_buyers`), and with it the walk that
-held it to no caller.
+The full sync hands every buyer KeyCRM lists to the Rust worker in portions,
+each under the heavy-job lock, and counts the buyers Postgres holds before and
+after; it runs here against the test Postgres with KeyCRM faked at its HTTP
+transport. What it makes of the worker's answers is
+`tests/unit/test_sync_all_buyers_hands_over.py`'s, and what the worker writes
+`tests/integration/test_rust_k2_live.py`'s. The routes answer at once and
+refuse a second run, and the manual sync gives up on a busy lock inside the
+request budget.
 """
 from __future__ import annotations
 
@@ -23,9 +20,6 @@ import pytest
 from tests.helpers.buyers_fixture import (
     buyer_payload, buyers_in_postgres, keycrm_serving_buyers)
 from tests.integration.pg_tab_seed import needs_postgres
-
-pytestmark = pytest.mark.usefixtures("the_worker_stands_in")
-
 
 class _FakeLock:
     """A heavy-job lock that is always taken: acquire waits forever."""
@@ -66,18 +60,32 @@ def fresh_limits():
 @needs_postgres
 class TestTheFullSync:
     @pytest.mark.asyncio
-    async def test_every_buyer_keycrm_lists_lands_and_the_new_ones_are_counted(
-            self, monkeypatch):
+    async def test_the_new_buyers_are_counted_from_postgres(self, monkeypatch):
         """Two buyers held, KeyCRM listing four over two pages — one of the
-        two renamed, three new — written in two portions: every buyer lands
-        with its phone, and the counts are Postgres's before and after."""
+        two renamed, three new — handed over in two portions: the counts are
+        Postgres's, before the first portion and after the last. Kills: a
+        count of what was handed over, which would call the renamed one new."""
+        from core import k2_executor
         from core.store import AnalyticsStore
         from web.routes.api import admin
 
+        portions = []
         async with buyers_in_postgres() as pool:
             await pool.executemany(
                 "INSERT INTO bronze.buyers (id, full_name) VALUES ($1, $2)",
                 [(1, "Олена Петренко"), (2, "Іван Коваль")])
+
+            async def written(landing, payloads):
+                """The worker's part of it that the counts read."""
+                assert landing == "buyers"
+                portions.append([p["id"] for p in payloads])
+                await pool.executemany(
+                    "INSERT INTO bronze.buyers (id, full_name) VALUES ($1, $2) "
+                    "ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name",
+                    [(p["id"], p["full_name"]) for p in payloads])
+                return {"buyers": len(payloads), "skipped": []}
+
+            monkeypatch.setattr(k2_executor, "hand_over", written)
             keycrm_serving_buyers(monkeypatch, [
                 [buyer_payload(2, "Іван Коваленко"), buyer_payload(3, "Марія Шевченко")],
                 [buyer_payload(4, "Петро Бондар"), buyer_payload(5, "Оксана Ткаченко")],
@@ -87,15 +95,9 @@ class TestTheFullSync:
 
             result = await admin._sync_all_buyers(store)
 
-            names = {r["id"]: r["full_name"] for r in await pool.fetch(
-                "SELECT id, full_name FROM bronze.buyers")}
-            with_phone = {r["buyer_id"] for r in await pool.fetch(
-                "SELECT buyer_id FROM bronze.buyer_contacts WHERE contact_type = 'phone'")}
+        assert portions == [[2, 3, 4], [5]]
         assert result == {"status": "done", "buyers_fetched": 4, "buyers_written": 4,
                           "before_count": 2, "after_count": 5, "new_buyers": 3}
-        assert names == {1: "Олена Петренко", 2: "Іван Коваленко", 3: "Марія Шевченко",
-                         4: "Петро Бондар", 5: "Оксана Ткаченко"}
-        assert with_phone == {2, 3, 4, 5}
 
 
 class TestTheRoutes:

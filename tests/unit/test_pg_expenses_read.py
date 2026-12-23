@@ -4,8 +4,8 @@ The numbers are `tests/integration/test_expenses_two_engines.py`'s job,
 against a real Postgres; that every `/expenses` route answers 503 naming
 `expenses` when Postgres fails is the sweep's in
 `tests/unit/test_read_fallback_http.py`. What is proved here is the
-statements, the history gate — through the routes, over Postgres, below —
-the shared parse, and one defect that was live on production before this
+statements, the history gate — through the routes, over Postgres, below — an
+expense's timestamps, and one defect that was live on production before this
 port touched anything:
 
 `get_profit_analysis` read `FROM orders o LEFT JOIN expenses e` and summed
@@ -92,34 +92,7 @@ class TestTheFanOutIsFixed:
             assert "LEFT JOIN {EXPENSES} E ON" not in compact
 
 
-class TestTheSharedParse:
-    """`expense_types` is the first landing table whose parse is a real
-    transformation, so it had to move before the table gained a second
-    writer."""
-
-    def test_the_localisation_key_is_resolved_from_the_alias(self):
-        from core.landing_rows import expense_type_row
-
-        row = expense_type_row({
-            "id": 1, "name": "dictionaries.expense_types.delivery",
-            "alias": "delivery", "is_active": True,
-        })
-        assert row.name == "Delivery"
-
-    def test_without_an_alias_it_falls_back_to_the_key_itself(self):
-        from core.landing_rows import expense_type_row
-
-        row = expense_type_row({
-            "id": 2, "name": "dictionaries.expense_types.courier_delivery",
-            "alias": None,
-        })
-        assert row.name == "Courier Delivery"
-
-    def test_an_ordinary_name_is_left_alone(self):
-        from core.landing_rows import expense_type_row
-
-        assert expense_type_row({"id": 9, "name": "Мито"}).name == "Мито"
-
+class TestTheTimestampsOfAnExpense:
     @pytest.mark.parametrize("raw,expected_kind", [
         ("2026-09-07T14:31:22.000000Z", "datetime"),
         ("2026-09-05 13:04:29", "datetime"),
@@ -129,12 +102,9 @@ class TestTheSharedParse:
         ("not a date", "none"),
     ])
     def test_timestamps_are_parsed_not_passed_through(self, raw, expected_kind):
-        """KeyCRM sends ISO strings; asyncpg refuses them for TIMESTAMPTZ and
-        DuckDB accepts them, so passing the payload value straight through
-        wrote one store and failed the other — 66 rows on the first batch in
-        production. A parse is not finished until both stores accept it."""
-        from datetime import datetime
-
+        """KeyCRM sends ISO strings, and asyncpg refuses a string for
+        TIMESTAMPTZ: the first batch in production lost its 66 rows to the
+        payload value passed straight through."""
         from core.landing_rows import expense_row
 
         row = expense_row(1, {"id": 9, "payment_date": raw, "created_at": raw})
@@ -143,14 +113,6 @@ class TestTheSharedParse:
                 assert isinstance(value, datetime), f"{raw!r} -> {value!r}"
             else:
                 assert value is None
-
-    def test_a_null_expenses_list_is_not_a_crash(self):
-        """`order.get("expenses", [])` raised on `"expenses": null`, which
-        KeyCRM is free to send. The flattening lives in one place now and
-        treats it as no expenses."""
-        from core.landing_rows import expense_rows
-
-        assert expense_rows([{"id": 1, "expenses": None}]) == []
 
 
 class TestHistoryMustBeAcrossBeforePostgresAnswers:
@@ -225,30 +187,19 @@ TYPES = [(1, "Доставка", "delivery"), (2, "Комісія", "commission"
 
 
 async def _orders_and_their_costs(conn, pool):
-    """Two orders as KeyCRM lands them, Silver derived, and their costs and
-    the cost types through the shared parse, as the sync lands them."""
-    from core.landing_rows import (
-        EXPENSE_COLUMNS, EXPENSE_TYPE_COLUMNS, expense_rows, expense_type_rows,
-    )
-
+    """Two orders and Silver derived from them, and their costs and the cost
+    types as they are stored."""
     await seed(conn, orders=[
         (oid, 1, 1, total, datetime.combine(DAY, time(12), KYIV), oid, None, None)
         for oid, total, _ in COSTED])
     await derive(pool)
-    types = expense_type_rows([{"id": i, "name": n, "alias": a, "is_active": True}
-                               for i, n, a in TYPES])
     await conn.executemany(
-        f"INSERT INTO bronze.expense_types ({', '.join(EXPENSE_TYPE_COLUMNS)})"
-        " VALUES ($1,$2,$3,$4)", [tuple(r) for r in types])
-    costs = expense_rows([
-        {"id": oid, "expenses": [
-            {"id": eid, "expense_type_id": tid, "amount": amount, "status": "paid"}
-            for eid, tid, amount in lines]}
-        for oid, _, lines in COSTED])
+        "INSERT INTO bronze.expense_types (id, name, alias, is_active)"
+        " VALUES ($1,$2,$3,TRUE)", TYPES)
     await conn.executemany(
-        f"INSERT INTO bronze.expenses ({', '.join(EXPENSE_COLUMNS)}) VALUES "
-        f"({', '.join(f'${i}' for i in range(1, len(EXPENSE_COLUMNS) + 1))})",
-        [tuple(r) for r in costs])
+        "INSERT INTO bronze.expenses (id, order_id, expense_type_id, amount, status)"
+        " VALUES ($1,$2,$3,$4,'paid')",
+        [(eid, oid, tid, amount) for oid, _, lines in COSTED for eid, tid, amount in lines])
 
 
 # The mirror's own record of `bronze.expenses`: no row at all; a mirror

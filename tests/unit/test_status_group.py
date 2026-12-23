@@ -29,7 +29,7 @@ from core.models import (
     Order,
     OrderStatus,
 )
-from tests.pg_orders_seed import needs_pg, pg_orders  # noqa: F401 — the fixture
+from tests.pg_orders_seed import WHEN, needs_pg, pg_orders  # noqa: F401 — the fixture
 
 
 # The mapping the API returned, as measured.
@@ -131,18 +131,20 @@ class TestOrderPrefersTheGroup:
 
 @needs_pg
 class TestSilverUsesIt:
-    """The status-group rule in the Silver body, on Postgres: seeded through
-    chain 3's writer and derived by `pg_silver.rebuild_silver`. It ran on
-    DuckDB's writer and DuckDB's Silver until step 14's S14-09 deleted the
-    writer; the body is the one both engines rendered
-    (`core.warehouse_sql.silver_select_sql`)."""
+    """The status-group rule in the Silver body
+    (`core.warehouse_sql.silver_select_sql`), derived on Postgres by
+    `pg_silver.rebuild_silver` from orders seeded there."""
 
     @staticmethod
-    async def _silver(pool, payloads):
-        from core import pg_orders_write
+    async def _silver(pool, orders):
+        """`{id: is_return}` over orders given as `(id, status_id, group_id)`."""
         from core.pg_silver import rebuild_silver
 
-        await pg_orders_write.upsert_orders_with_expenses(payloads)
+        async with pool.acquire() as conn:
+            await conn.executemany(
+                "INSERT INTO bronze.orders (id, source_id, status_id, status_group_id, "
+                "grand_total, ordered_at, buyer_id) VALUES ($1, 4, $2, $3, 1000, $4, 10)",
+                [(*order, WHEN) for order in orders])
         try:
             await rebuild_silver(pool)
             async with pool.acquire() as conn:
@@ -157,8 +159,8 @@ class TestSilverUsesIt:
         _store, pool = pg_orders
         # Same status id, opposite groups.
         rows = await self._silver(pool, [
-            _api_order(1, status_id=12, group_id=5),   # revenue
-            _api_order(2, status_id=12, group_id=6),   # lost/cancel
+            (1, 12, 5),      # revenue
+            (2, 12, 6),      # lost/cancel
         ])
         assert rows[1] is False
         assert rows[2] is True
@@ -167,8 +169,8 @@ class TestSilverUsesIt:
     async def test_rows_without_a_group_keep_the_old_verdict(self, pg_orders):
         _store, pool = pg_orders
         rows = await self._silver(pool, [
-            _api_order(1, status_id=19),   # excluded by the list
-            _api_order(2, status_id=20),   # revenue: not in the list
+            (1, 19, None),   # excluded by the list
+            (2, 20, None),   # revenue: not in the list
         ])
         assert rows[1] is True
         assert rows[2] is False

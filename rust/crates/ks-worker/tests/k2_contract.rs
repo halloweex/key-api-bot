@@ -1,13 +1,13 @@
-//! The Rust expense-type load against the Python one's own answers.
+//! The worker's expense types landing against its specification.
 //!
-//! `contract/expense_types.json` is exported from the Python app by
-//! `tests/rust_k2_contract.py`, and `tests/unit/test_rust_k2_contract.py`
-//! fails the Python suite the day the app parses or writes the dictionary
-//! differently. Then this fails until the Rust side follows: the table, its
-//! columns and its statement, the localisation prefix, what every payload
-//! parses to, and `str.title()`, outside ASCII too. What asyncpg makes of each
-//! parameter is the harness's to ask (`tests/integration/
-//! test_rust_k2_expense_types.py`), against a real asyncpg.
+//! `contract/expense_types.json` is what Python's writer of this landing did, exported
+//! from the app until К2 step 5c deleted that writer. It is frozen, and it is
+//! what the landing must do: the tables and columns, the statements and their
+//! order in the write's transaction, and what every payload parses to and the
+//! column that refuses it. A change to the landing changes that file by hand,
+//! in the same commit. Python's names here are the deleted writer's. What the
+//! write leaves in a real Postgres is the harness's to prove
+//! (`tests/integration/test_rust_k2_live.py`).
 
 use ks_worker::landing::expense_types::{
     self, COLUMNS, LIVE_TABLE, LOCALISATION_PREFIX, UNKNOWN_NAME,

@@ -3,14 +3,6 @@ import pytest
 
 
 
-# `TestAHeaderOnlyRefreshNeverCreatesAnOrder` stood here, pinning the
-# header-only refresh's deferral on DuckDB's order writer (with chain 3 routed
-# back to DuckDB for it). Step 14's S14-09 deleted that writer; the same rule
-# on chain 3's is `tests/integration/test_orders_chain_writer.py`
-# (`test_a_header_only_refresh_never_creates_an_order`), and the decision
-# itself `tests/unit/test_pg_orders_write.py` (`TestTheDecisionIsDuckDBs`).
-
-
 # `TestPersistRunIsOneTransaction` stood here: DuckDB's `persist_run` opened
 # one transaction around the run and its findings and rolled it back on a
 # failed insert. Step 14's S14-10 deleted that writer; the same property of

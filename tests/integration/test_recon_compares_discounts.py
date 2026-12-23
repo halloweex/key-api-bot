@@ -23,7 +23,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from core import pg_orders_write as chain
+from core.sync_service import land_orders
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
@@ -135,7 +135,7 @@ async def pool():
 
 
 async def _hold(pool, held):
-    await chain.upsert_orders_with_expenses([held[oid] for oid in IDS])
+    await land_orders([held[oid] for oid in IDS])
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE meta.mirror_state SET backfilled_at = now() "

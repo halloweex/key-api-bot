@@ -1,15 +1,13 @@
-//! The Rust offer load against the Python one's own answers.
+//! The worker's offers landing against its specification.
 //!
-//! `contract/offers.json` is exported from the Python app by
-//! `tests/rust_k2_offers_contract.py`, and
-//! `tests/unit/test_rust_k2_offers_contract.py` fails the Python suite the day
-//! the app parses, judges or writes the offers differently. Then this fails
-//! until the Rust side follows: the table, its columns, the upsert, the
-//! `synced_at` stamp, the rest of Python's transaction, the tables whose
-//! owner rows it claims, what every payload parses to and the column that
-//! refuses it. The batch's rules and the write are the harnesses' to prove
-//! (`tests/integration/test_rust_k2_offers.py` for the shadow,
-//! `tests/integration/test_rust_k2_live.py` for the live write).
+//! `contract/offers.json` is what Python's writer of this landing did, exported
+//! from the app until К2 step 5c deleted that writer. It is frozen, and it is
+//! what the landing must do: the tables and columns, the statements and their
+//! order in the write's transaction, and what every payload parses to and the
+//! column that refuses it. A change to the landing changes that file by hand,
+//! in the same commit. Python's names here are the deleted writer's. What the
+//! write leaves in a real Postgres is the harness's to prove
+//! (`tests/integration/test_rust_k2_live.py`).
 
 use ks_worker::landing::offers::{self, COLUMNS, Field, LIVE_TABLE, OWNED};
 use serde_json::Value;

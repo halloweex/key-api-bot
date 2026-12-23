@@ -48,14 +48,9 @@ class TestTheRevision:
         lineage = [m.revision for m in replay.lineage(pg.REQUIRED_REVISION)]
         assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
-    def test_it_runs_the_harnesses_shadow_statements_and_no_other(self):
-        """The shadows production gets are the ones every harness proved the
-        worker against. Kills: a shadow missing, added, or made another way
-        (a live default on the movements' id would draw from the live
-        allocator)."""
+    def test_it_makes_its_shadows_and_the_journal_and_nothing_else(self):
+        """Kills: a table made beside them, or one the upgrade forgot."""
         rev = _module()
-        harness = _harness_ddl()
-        assert sorted(rev.SHADOW_DDL) == sorted(set(harness))
         up = replay.statements(rev, "upgrade")
         for statement in rev.SHADOW_DDL:
             assert statement in up
@@ -65,12 +60,9 @@ class TestTheRevision:
         assert made == set(rev.SHADOWS) | journal
         assert all(t.endswith("_rust") for t in made - journal)
 
-    def test_its_grants_are_the_harnesses_and_the_journals(self):
-        """Kills: a grant the worker lacks in production but has in the
-        harness, or one it never needed."""
+    def test_its_grants_are_run_where_the_login_exists(self):
+        """Kills: a grant named and never run, or one that fails a fresh store."""
         rev = _module()
-        harness = {g for name in HARNESSES for g in importlib.import_module(name).SHADOW_GRANTS}
-        assert set(rev.SHADOW_GRANTS) == harness
         body = "\n".join(replay.statements(rev, "upgrade"))
         for grant in (*rev.SHADOW_GRANTS, *rev.JOURNAL_GRANTS):
             assert grant.replace("'", "''") in body, grant

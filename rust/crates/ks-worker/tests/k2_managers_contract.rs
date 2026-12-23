@@ -1,14 +1,13 @@
-//! The Rust managers load against the Python one's own answers.
+//! The worker's managers landing against its specification.
 //!
-//! `contract/managers.json` is exported from the Python app by
-//! `tests/rust_k2_managers_contract.py`, and
-//! `tests/unit/test_rust_k2_managers_contract.py` fails the Python suite the
-//! day the app parses, judges or writes the managers differently. Then this
-//! fails until the Rust side follows: the tables, the row's fields, the
-//! seed, both statements and every other statement of Python's transaction,
-//! what every payload parses to and the column that refuses it. The batch's
-//! rules and the write are the harness's to prove against a real Postgres
-//! (`tests/integration/test_rust_k2_managers.py`).
+//! `contract/managers.json` is what Python's writer of this landing did, exported
+//! from the app until К2 step 5c deleted that writer. It is frozen, and it is
+//! what the landing must do: the tables and columns, the statements and their
+//! order in the write's transaction, and what every payload parses to and the
+//! column that refuses it. A change to the landing changes that file by hand,
+//! in the same commit. Python's names here are the deleted writer's. What the
+//! write leaves in a real Postgres is the harness's to prove
+//! (`tests/integration/test_rust_k2_live.py`).
 
 use ks_worker::landing::managers::{
     self, COLUMNS, Field, LIVE_CLASSIFICATIONS, LIVE_TABLE, RETAIL_MANAGER_IDS, UNKNOWN_NAME,
@@ -93,6 +92,56 @@ fn both_statements_are_pythons_and_the_rest_of_its_transaction_is_named() {
             "Python's transaction sends a statement the port neither makes nor names: {statement}"
         );
     }
+}
+
+/// The live write's steps in the order its source takes them.
+fn live_steps() -> Vec<&'static str> {
+    let source = include_str!("../src/landing/managers.rs");
+    let from = source.find("async fn write_live(").expect("the live write");
+    let body = &source[from..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    let mut steps = [
+        ("the statement timeout", "STATEMENT_TIMEOUT_SQL"),
+        ("the chain's lock", "SELECT pg_advisory_xact_lock($1)"),
+        ("the owner rows", "k2_live::owned("),
+        ("the rows", "LIVE_UPSERT"),
+        ("the baselines", "LIVE_BASELINE"),
+        ("the mark", "k2_live::mark("),
+    ]
+    .map(|(step, sign)| {
+        let at: Vec<usize> = body.match_indices(sign).map(|(at, _)| at).collect();
+        assert_eq!(at.len(), 1, "the live write takes {step} once");
+        (at[0], step)
+    });
+    steps.sort_unstable();
+    steps.map(|(_, step)| step).to_vec()
+}
+
+/// The chain's lock comes before any row: a person's classification and the
+/// statistics' refresh, still Python's (`pg_managers_write`), take it first
+/// too, and so the three writes of these tables wait for one another instead
+/// of locking rows in two orders.
+#[test]
+fn the_live_write_takes_pythons_transaction_in_its_order() {
+    let contract = contract();
+    let upsert = managers::upsert_sql(LIVE_TABLE);
+    let baseline = managers::baseline_sql(LIVE_TABLE, LIVE_CLASSIFICATIONS);
+    let mut steps: Vec<&str> = texts(&contract["transaction"])
+        .into_iter()
+        .map(|statement| match statement {
+            _ if statement.starts_with("SET LOCAL statement_timeout = ") => "the statement timeout",
+            "SELECT pg_advisory_xact_lock($1)" => "the chain's lock",
+            "<chain_latch.claim>" => "the owner rows",
+            _ if statement == upsert => "the rows",
+            _ if statement == baseline => "the baselines",
+            _ if statement.contains("lock_timeout") || statement.contains("derivation_signal") => {
+                "the mark"
+            }
+            _ => panic!("Python's write takes a step the live write does not: {statement}"),
+        })
+        .collect();
+    steps.dedup();
+    assert_eq!(live_steps(), steps);
 }
 
 #[test]

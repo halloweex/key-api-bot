@@ -1,80 +1,22 @@
-"""К2's harness for chain 3's orders: written by Python and by the Rust
-worker from the same bytes, compared with tolerance zero (the plan, revision
-4).
+"""The К2 harness's batches of the orders: the payloads, the tables they are
+written over, the door they go through and the readers of what came of them.
 
-Python writes what it writes in production, `bronze.orders`,
-`bronze.order_products` and `bronze.expenses`, through
-`pg_orders_write.upsert_orders_with_expenses`, the writer every order step
-calls, with the minute sync's flags, the repairs' (`force_update`) or the
-05:15 refresh's (both). It also claims the chain's owner rows, archives the
-versions, keeps the expenses it deletes and raises the derivation signal,
-which the worker leaves to the switch. The worker writes the shadows,
-`bronze.orders_rust`, `bronze.order_products_rust` and
-`bronze.expenses_rust`, and stamps `rust_shadow.bronze.orders`,
-`rust_shadow.bronze.order_products` and `rust_shadow.bronze.expenses` with
-the same statement, as its own login where the harness made one
-(`deploy/rust/ks_rust_worker.sql`). Each batch is one file, read by Python's
-`json` and by serde_json, written over the same seeded tables. Then the
-tables are compared row for row, with which rows each batch touched and in
-how many transactions, the state rows, and `UpsertResult`'s counts with the
-expenses in their state and those deleted.
-
-The money is where this table parts from the products: an order's total and
-a line's price are sent as the float's shortest text, so 2.675 is stored as
-2.68, where a product's price is stored as 2.67. So is an expense's amount:
-Python judges it by its shortest text and asyncpg sends its binary value.
-
-Three batches are expected to differ, and are named: `discount_data` past
-2^63, a `NaN` in a field nothing reads, and a listing under an order id past
-int4 beside an order to write. Python writes each, and the worker refuses
-it. Two more Python's write raises on, and the worker refuses too: an
-expense id that is a list, and that listing past int4 with nothing else in
-the batch. What the worker refused until К2 step 5a is written as Python
-writes it (`READ_AS_PYTHON`): a timestamp without an offset (in the
-process's zone, which the worker reads as Python does), `-0` (Python's 0),
-digits, whitespace and underscores outside ASCII, through the shared
-`ks_worker::py`; and an expense amount past asyncpg's 16 383 places costs its
-own order, written order by order, as Python's encoder makes it.
-
-The shadow tables and their grants are made here, by the statements the
-revision that brings them to production will run. Until that revision
-(after Z3) nothing in production holds them. Every value in it is synthetic:
-the repository is public.
+The orders with their lines and expenses, each batch with the flags of the
+step it stands for: the minute's, a repair's forced write, the 05:15 refresh's.
+Run by `tests/integration/test_rust_k2_live.py`, against what Python's writer did
+with each (`tests/helpers/k2_golden.py`).
 """
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Tuple
-from unittest.mock import AsyncMock, patch
 
-import asyncpg
-import pytest
-import pytest_asyncio
-
-DSN = os.getenv("KS_PG_DSN")
-# Two markers, as the other К2 harnesses have: CI's suite has a Postgres and
-# no worker, so the store's skip says "needs a live PostgreSQL" and the
-# worker's must not name Postgres.
-pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
-              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL (KS_PG_DSN)"),
-    pytest.mark.skipif(
-        not os.getenv("KS_RUST_WORKER_BIN"),
-        reason="needs the Rust worker (KS_RUST_WORKER_BIN): rust/harness/k2.sh runs it",
-    )]
 
 LIVE, LIVE_LINES = "bronze.orders", "bronze.order_products"
-SHADOW, SHADOW_LINES = "bronze.orders_rust", "bronze.order_products_rust"
-LIVE_EXPENSES, SHADOW_EXPENSES = "bronze.expenses", "bronze.expenses_rust"
-# Each shadow, and the live table it stands beside.
-SHADOWS = {SHADOW: LIVE, SHADOW_LINES: LIVE_LINES, SHADOW_EXPENSES: LIVE_EXPENSES}
-STATE, LINES_STATE = "rust_shadow.bronze.orders", "rust_shadow.bronze.order_products"
-EXPENSES_STATE = "rust_shadow.bronze.expenses"
-WORKER = "ks_rust_worker"
-ANSWER, ERROR = "orders", "orders_error"
+LIVE_EXPENSES = "bronze.expenses"
+ANSWER = "orders"
 COLUMNS = ("id, source_id, status_id, status_group_id, grand_total, ordered_at, created_at, "
            "updated_at, buyer_id, manager_id, manager_comment, promocode, products_total, "
            "total_discount, discount_amount, discount_percent, discount_data")
@@ -83,17 +25,6 @@ LINE_COLUMNS = ("id, order_id, product_id, name, quantity, price_sold, price, to
 EXPENSE_COLUMNS = ("id, order_id, expense_type_id, amount, description, status, payment_date, "
                    "created_at")
 
-SHADOW_DDL = tuple(f"CREATE TABLE IF NOT EXISTS {shadow} (LIKE {live} INCLUDING ALL)"
-                   for shadow, live in SHADOWS.items())
-SHADOW_GRANTS = (
-    f"GRANT USAGE ON SCHEMA bronze TO {WORKER}",
-    f"GRANT SELECT, INSERT, UPDATE ON {SHADOW} TO {WORKER}",
-    # A line's id is positional: an order's lines are deleted and laid down
-    # again, never upserted.
-    f"GRANT SELECT, INSERT, UPDATE, DELETE ON {SHADOW_LINES} TO {WORKER}",
-    # What KeyCRM no longer lists under an order is deleted (O2 (a)).
-    f"GRANT SELECT, INSERT, UPDATE, DELETE ON {SHADOW_EXPENSES} TO {WORKER}",
-)
 
 SEEDED_AT = "2001-01-01 00:00:00+00"
 
@@ -361,6 +292,21 @@ BATCHES: List[Tuple[str, str, Tuple[str, ...], str]] = [
      PLAIN, RAISES),
     ("raises: a listing under an order id past int4, and nothing else to write",
      _text([_order(2 ** 31, ordered_at=None, expenses=[])]), PLAIN, RAISES),
+    ("an order in its state whose expenses moved: one changed, one new, one dropped, no header",
+     _text([_order(1, updated_at="2026-01-01T10:00:00+00:00",
+                   expenses=[dict(STORED_9001, amount=71), _cost(9107, 4)])]), PLAIN, WRITES),
+    ("headers that moved leave the expenses in their state alone, and their stamp; null lists none",
+     _text([_order(1, updated_at="2026-01-02T00:00:00Z", expenses=[STORED_9001, STORED_9002]),
+            _order(2, expenses=None)]), PLAIN, WRITES),
+    ("an expense that moved in one column alone is written, whichever the column",
+     _text([_order(1, expenses=[dict(STORED_9001, status="new"),
+                                dict(STORED_9002, expense_type_id=4)]),
+            _order(2, expenses=[_cost(9003, 40, expense_type_id=1, description="Інше"),
+                                _cost(9004, 5, expense_type_id=3,
+                                      payment_date="2026-02-01T10:00:00Z")]),
+            _order(900, expenses=[_cost(9900, 10, expense_type_id=1,
+                                        description="kept, no longer served",
+                                        created_at="2026-02-01T10:00:00Z")])]), PLAIN, WRITES),
 ]
 
 
@@ -369,11 +315,11 @@ async def _clean(pool) -> None:
 
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM app.order_versions")
-        for table in (LIVE_LINES, SHADOW_LINES, LIVE, SHADOW, LIVE_EXPENSES, SHADOW_EXPENSES):
+        for table in (LIVE_LINES, LIVE, LIVE_EXPENSES):
             await conn.execute(f"DELETE FROM {table}")
         await conn.execute(
             "DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
-            [LIVE, LIVE_LINES, LIVE_EXPENSES, STATE, LINES_STATE, EXPENSES_STATE])
+            [LIVE, LIVE_LINES, LIVE_EXPENSES])
         await conn.execute(
             "DELETE FROM meta.chain_watermarks WHERE key = ANY($1::text[])",
             [f"owner:{table}" for table in CHAIN_TABLES])
@@ -382,72 +328,18 @@ async def _clean(pool) -> None:
 async def _seed(pool) -> None:
     await _clean(pool)
     async with pool.acquire() as conn:
-        for table, lines in ((LIVE, LIVE_LINES), (SHADOW, SHADOW_LINES)):
-            await conn.executemany(
-                f"INSERT INTO {table} ({COLUMNS}, mirrored_at) VALUES "
-                f"({', '.join(f'${i}' for i in range(1, 18))}, TIMESTAMPTZ '{SEEDED_AT}')",
-                SEEDED)
-            await conn.executemany(
-                f"INSERT INTO {lines} ({LINE_COLUMNS}, mirrored_at) VALUES "
-                f"({', '.join(f'${i}' for i in range(1, 13))}, TIMESTAMPTZ '{SEEDED_AT}')",
-                SEEDED_LINES)
-        for costs in (LIVE_EXPENSES, SHADOW_EXPENSES):
-            await conn.executemany(
-                f"INSERT INTO {costs} ({EXPENSE_COLUMNS}, mirrored_at) VALUES "
-                f"({', '.join(f'${i}' for i in range(1, 9))}, TIMESTAMPTZ '{SEEDED_AT}')",
-                SEEDED_EXPENSES)
-
-
-@pytest_asyncio.fixture
-async def stores():
-    """A live Postgres with the shadows and their grants, and the Python
-    writer's pool pointed at it."""
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
-    async with pool.acquire() as conn:
-        for ddl in SHADOW_DDL:
-            await conn.execute(ddl)
-        if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
-            for grant in SHADOW_GRANTS:
-                await conn.execute(grant)
-    with patch("core.pg.get_pool", new=AsyncMock(return_value=pool)), \
-            patch("core.pg.require_revision", new=AsyncMock()):
-        yield pool
-    await _clean(pool)
-    await pool.close()
-
-
-async def _python(path, flags: Tuple[str, ...]) -> Dict[str, Any]:
-    """What the order step does with the payloads: the counts it reads."""
-    from core import pg_orders_write
-
-    try:
-        payloads = json.loads(path.read_text(encoding="utf-8"))
-        result, expenses = await pg_orders_write.upsert_orders_with_expenses(
-            payloads, force_update="--force-update" in flags,
-            skip_products="--skip-products" in flags)
-    except Exception as exc:  # the order step's failure
-        return {"error": f"{type(exc).__name__}: {exc}"}
-    return {ANSWER: result.count, "written": list(result.changed_ids),
-            "skipped_unchanged": result.skipped_unchanged,
-            "deferred_to_full_sync": result.deferred_to_full_sync, "failed": result.failed,
-            "unparseable": result.unparseable,
-            "refused": sorted(oid for oid, _ in result.refused),
-            "expenses": expenses, "expenses_deleted": result.expenses_deleted}
-
-
-def _rust(path, flags: Tuple[str, ...] = ()) -> Tuple[Dict[str, Any], int, str]:
-    env = dict(os.environ)
-    if os.getenv("KS_K2_WORKER_PG_DSN"):
-        env["KS_PG_DSN"] = os.environ["KS_K2_WORKER_PG_DSN"]
-    process = subprocess.run(
-        [os.environ["KS_RUST_WORKER_BIN"], "orders", "--payloads", str(path), *flags],
-        capture_output=True, text=True, timeout=120, env=env,
-    )
-    assert process.stdout.strip(), process.stderr[-4000:]
-    answer = json.loads(process.stdout)
-    if "refused" in answer:
-        answer["refused"] = sorted(int(oid) for oid in answer["refused"])
-    return answer, process.returncode, process.stderr
+        await conn.executemany(
+            f"INSERT INTO {LIVE} ({COLUMNS}, mirrored_at) VALUES "
+            f"({', '.join(f'${i}' for i in range(1, 18))}, TIMESTAMPTZ '{SEEDED_AT}')",
+            SEEDED)
+        await conn.executemany(
+            f"INSERT INTO {LIVE_LINES} ({LINE_COLUMNS}, mirrored_at) VALUES "
+            f"({', '.join(f'${i}' for i in range(1, 13))}, TIMESTAMPTZ '{SEEDED_AT}')",
+            SEEDED_LINES)
+        await conn.executemany(
+            f"INSERT INTO {LIVE_EXPENSES} ({EXPENSE_COLUMNS}, mirrored_at) VALUES "
+            f"({', '.join(f'${i}' for i in range(1, 9))}, TIMESTAMPTZ '{SEEDED_AT}')",
+            SEEDED_EXPENSES)
 
 
 async def _rows(pool, table: str, columns: str) -> List[Tuple[Any, ...]]:
@@ -470,121 +362,3 @@ async def _touched(pool, table: str) -> Tuple[List[int], int]:
             f"SELECT count(DISTINCT mirrored_at) FROM {table} "
             f"WHERE mirrored_at > TIMESTAMPTZ '{SEEDED_AT}'")
     return ids, stamps
-
-
-async def _state(pool, table: str) -> Tuple[Any, ...]:
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT failures_since_ok, last_error IS NOT NULL, last_rows, "
-            "last_ok_at IS NOT NULL FROM meta.mirror_state WHERE table_name = $1", table)
-    return tuple(row) if row else ()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label, text, flags, expected", BATCHES, ids=[b[0] for b in BATCHES])
-async def test_python_and_rust_write_the_same_orders(stores, tmp_path, label, text, flags,
-                                                     expected):
-    pool = stores
-    await _seed(pool)
-    seeded = await _tables(pool, SHADOW, SHADOW_LINES, SHADOW_EXPENSES)
-    path = tmp_path / "payloads.json"
-    path.write_text(text, encoding="utf-8")
-
-    python = await _python(path, flags)
-    rust, code, stderr = _rust(path, flags)
-    live = await _tables(pool, LIVE, LIVE_LINES, LIVE_EXPENSES)
-    shadow = await _tables(pool, SHADOW, SHADOW_LINES, SHADOW_EXPENSES)
-
-    if expected in (GAP, RAISES):
-        # A gap is a batch Python writes; the other one its write raises on.
-        assert ("error" in python) == (expected == RAISES), python
-        assert ERROR in rust and code == 1, (rust, stderr[-2000:])
-        assert shadow == seeded, f"{label}: a refused batch wrote the shadows"
-        assert (await _state(pool, STATE))[:2] == (1, True), label
-        return
-
-    assert "error" not in python, f"{label}: Python {python}"
-    assert code == 0 and ERROR not in rust, (rust, stderr[-2000:])
-    assert rust == python, f"{label}: the counts differ"
-    assert shadow[0] == live[0], f"{label}: the headers differ"
-    assert shadow[1] == live[1], f"{label}: the lines differ"
-    assert shadow[2] == live[2], f"{label}: the expenses differ"
-    for mine, theirs in ((SHADOW, LIVE), (SHADOW_LINES, LIVE_LINES),
-                         (SHADOW_EXPENSES, LIVE_EXPENSES)):
-        assert await _touched(pool, mine) == await _touched(pool, theirs), (
-            f"{label}: {mine} was written in other rows or other transactions")
-    assert await _state(pool, STATE) == await _state(pool, LIVE), label
-    assert await _state(pool, LINES_STATE) == await _state(pool, LIVE_LINES), label
-    assert await _state(pool, EXPENSES_STATE) == await _state(pool, LIVE_EXPENSES), label
-
-
-@pytest.mark.asyncio
-async def test_money_is_the_shortest_text_rounded_half_away_from_zero(stores, tmp_path):
-    """2.675 is stored as 2.68 and 0.125 as 0.13: Python sends an order's
-    money as the float's shortest text. A product's price, sent by its
-    binary value, would be 2.67."""
-    pool = stores
-    await _seed(pool)
-    path = tmp_path / "payloads.json"
-    path.write_text(_text([_order(20, grand_total=2.675,
-                                  products=[_line(1, price_sold=0.125)])]), encoding="utf-8")
-    assert (await _python(path, PLAIN))["written"] == [20]
-    assert _rust(path)[0]["written"] == [20]
-    for table, lines in ((LIVE, LIVE_LINES), (SHADOW, SHADOW_LINES)):
-        totals = {row[0]: row[4] for row in await _rows(pool, table, COLUMNS)}
-        prices = {row[0]: row[5] for row in await _rows(pool, lines, LINE_COLUMNS)}
-        assert (totals[20], prices[20000]) == (Decimal("2.68"), Decimal("0.13")), table
-
-
-@pytest.mark.asyncio
-async def test_an_expense_is_stored_by_its_binary_value(stores, tmp_path):
-    """An expense's 2.675 is stored as 2.67 and its "2.675" as 2.68: Python
-    judges an amount by its shortest text, and asyncpg sends a float by its
-    binary value. An order's total of 2.675 beside them is 2.68."""
-    pool = stores
-    await _seed(pool)
-    path = tmp_path / "payloads.json"
-    path.write_text(_text([_order(20, grand_total=2.675,
-                                  expenses=[_cost(9401, 2.675), _cost(9402, "2.675")])]),
-                    encoding="utf-8")
-    assert (await _python(path, PLAIN))["expenses"] == 2
-    assert _rust(path)[0]["expenses"] == 2
-    for table in (LIVE_EXPENSES, SHADOW_EXPENSES):
-        amounts = {row[0]: row[3] for row in await _rows(pool, table, EXPENSE_COLUMNS)}
-        assert (amounts[9401], amounts[9402]) == (Decimal("2.67"), Decimal("2.68")), table
-
-
-@pytest.mark.asyncio
-async def test_a_refusal_counts_and_a_success_starts_over(stores, tmp_path):
-    pool = stores
-    await _seed(pool)
-    bad, good = tmp_path / "bad.json", tmp_path / "good.json"
-    bad.write_text('[{"id": 1, "extra": NaN}]', encoding="utf-8")
-    good.write_text(_text(_shop()), encoding="utf-8")
-
-    for _ in range(2):
-        assert ERROR in _rust(bad)[0]
-    assert await _state(pool, STATE) == (2, True, None, False)
-    assert _rust(good)[0][ANSWER] == 40
-    assert await _state(pool, STATE) == (0, False, 40, True)
-    assert ERROR in _rust(bad)[0]
-    assert await _state(pool, STATE) == (1, True, 40, True), "a failure keeps the last success"
-
-
-@pytest.mark.asyncio
-async def test_the_worker_writes_the_shadows_and_cannot_touch_the_orders(stores):
-    async with stores.acquire() as conn:
-        if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", WORKER):
-            pytest.fail(f"{WORKER} is not here: the harness makes it from "
-                        "deploy/rust/ks_rust_worker.sql")
-        can = {
-            (table, privilege): await conn.fetchval(
-                "SELECT has_table_privilege($1, $2, $3)", WORKER, table, privilege)
-            for table in (LIVE, LIVE_LINES, LIVE_EXPENSES, SHADOW, SHADOW_LINES, SHADOW_EXPENSES)
-            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
-        }
-    assert {key for key, granted in can.items() if granted} == {
-        (SHADOW, "SELECT"), (SHADOW, "INSERT"), (SHADOW, "UPDATE"),
-        (SHADOW_LINES, "SELECT"), (SHADOW_LINES, "INSERT"), (SHADOW_LINES, "UPDATE"),
-        (SHADOW_LINES, "DELETE"), (SHADOW_EXPENSES, "SELECT"), (SHADOW_EXPENSES, "INSERT"),
-        (SHADOW_EXPENSES, "UPDATE"), (SHADOW_EXPENSES, "DELETE")}

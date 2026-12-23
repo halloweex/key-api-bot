@@ -1,36 +1,35 @@
 """Chain 5: the manager classification and stats, against a real Postgres.
 
-What the writer has to survive, each measured on PostgreSQL 17.2 before it was
-built (chain 5's design, M1–M11), and each with the mutation it kills:
+The Rust worker writes the managers KeyCRM serves; Python's two writers are a
+person's classification and the stats. What they have to survive, each
+measured on PostgreSQL 17.2 before it was built (chain 5's design, M1–M11),
+and each with the mutation it kills:
 
-- a sync never puts the retail seed over a human's classification, and every
-  manager lands with a baseline interval in the same transaction;
+- the statements that land a manager leave a person's classification alone;
 - a classification closes, replaces and opens in one transaction, and a
   failure in the middle leaves all of it — and the owner rows — as they were;
 - two classifications of one manager in flight at once leave one open
   interval, because one advisory lock serialises every writer;
 - a backdate behind the manager's latest change is refused before the latch,
   and again under the lock when the later change lands while it waits;
-- a manager Postgres would refuse is left out of its batch, a manager served
-  twice lands once with its later version, and a classification of a manager
-  Postgres does not hold is refused;
-- the writes Silver reads raise the derivation signal, and the stats do not;
+- a classification of a manager Postgres does not hold is refused;
+- a classification raises the derivation signal, and the stats do not;
 - the stats count each order on its Kyiv date whatever the session's zone;
-- the replica stands down on the flag and on an owner row alone;
 - the standing watch's one read reports each seeded shape;
 - the dashboard's `{managers}` join and the route follow the chain.
 
-Everything goes through the repository methods every caller reaches. Since
-step 14's S14-00 the chain writes Postgres whatever its flag says, with no
-precondition; the copy-back's round trip, the handover before and after a
-flip, the replica's control and the DuckDB halves went with the DuckDB path.
+A manager is seeded as the worker lands one, by the statements it is held to
+(`_landed`, `rust/contract/managers.json`); what it does with a batch is
+`tests/integration/test_rust_k2_live.py`'s.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 from datetime import date, datetime, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import asyncpg
@@ -45,8 +44,10 @@ DUCKDB_MANAGER_KEYS = {"id", "name", "email", "status", "is_retail",
                        "synced_at"}
 
 DSN = os.getenv("KS_PG_DSN")
-pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
-              pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")]
+pytestmark = pytest.mark.skipif(not DSN, reason="needs a live PostgreSQL at KS_PG_DSN")
+
+CONTRACT = json.loads((Path(__file__).resolve().parents[2] / "rust" / "contract"
+                       / "managers.json").read_text(encoding="utf-8"))
 
 CHAIN = pg_managers_write.CHAIN
 ENV = pg_managers_write.WRITE_ENV
@@ -73,8 +74,7 @@ async def _clean(pool):
 
 @pytest_asyncio.fixture
 async def stores(tmp_path, monkeypatch):
-    """A real DuckDB, a live Postgres, the landing mirror on, and no chain
-    flag set (none routes anything since step 14's S14-11)."""
+    """The store and a live Postgres. No chain flag routes anything."""
     from core.store import AnalyticsStore
 
     monkeypatch.setenv("KS_PG_DSN", DSN)
@@ -95,6 +95,18 @@ async def stores(tmp_path, monkeypatch):
             "UPDATE meta.derivation_signal SET requested = $1, built = $2, "
             "requested_at = $3, built_at = $4 WHERE layer = 'warehouse'", *signal)
     await pool.close()
+
+
+async def _landed(pool, manager_id, name="M"):
+    """A manager as the worker lands one: the row, `is_retail` seeded, then
+    its baseline interval, in one transaction. The chain's owner rows stand,
+    without which the worker writes nothing; left out, the first
+    classification would claim them, and make the second wait, lock or no."""
+    stamp = chain_latch.latch(CHAIN, ENV)
+    async with pool.acquire() as conn, conn.transaction():
+        await chain_latch.claim(conn, pg_managers_write.CHAIN_TABLES, stamp)
+        await conn.execute(CONTRACT["upsert_sql"], manager_id, name, None, None, False)
+        await conn.execute(CONTRACT["baseline_sql"], datetime.now(timezone.utc))
 
 
 async def _pg_managers(pool):
@@ -205,60 +217,26 @@ class _Pool:
 
 class TestTheSyncNeverRevertsAHuman:
     @pytest.mark.asyncio
-    async def test_a_classification_survives_the_next_sync_and_a_new_manager_lands_classified(
-            self, stores):
-        """M4. Mutation: `is_retail = EXCLUDED.is_retail` in the conflict
-        update, or the baseline seed removed."""
-        store, pool, env = stores
-        env.setenv(ENV, "postgres")
-
-        await store.upsert_managers([{"id": 34, "name": "Олена"}])
-        assert chain_latch.latched(CHAIN)
+    async def test_a_classification_survives_the_next_sync(self, stores):
+        """M4. The manager landed again after a person classified them.
+        Mutation: `is_retail = EXCLUDED.is_retail` in the conflict update, or
+        a baseline seeded beside the intervals they have."""
+        store, pool, _env = stores
+        await _landed(pool, 34, "Олена")
         await store.set_manager_retail_status(34, True, date(2026, 10, 7), 1, "retail now")
-        await store.upsert_managers([{"id": 34, "name": "Олена П."}, {"id": 41, "name": "New"}])
+        classified = await _pg_intervals(pool, 34)
 
-        managers = await _pg_managers(pool)
-        assert managers[34]["is_retail"] is True and managers[34]["name"] == "Олена П."
-        assert managers[41]["is_retail"] is False
-        intervals = await _pg_intervals(pool)
-        assert (41, BASELINE, None, False, None,
-                "baseline frozen from managers.is_retail") in intervals
-        # The manager and its baseline in one transaction, and in it the
-        # owner rows were already claimed by the first write.
-        async with pool.acquire() as conn:
-            pair = await conn.fetch(
-                "SELECT xmin::text AS x FROM bronze.managers WHERE id = 41 "
-                "UNION ALL SELECT xmin::text FROM app.manager_classifications "
-                "WHERE manager_id = 41")
-            owners = await conn.fetch("SELECT key FROM meta.chain_watermarks "
-                                      "WHERE key LIKE 'owner:%'")
-        assert len({r["x"] for r in pair}) == 1
-        assert {r["key"] for r in owners} == {"owner:bronze.managers",
-                                              "owner:app.manager_classifications"}
-        # Nothing reached DuckDB.
+        await _landed(pool, 34, "Олена П.")
 
-    @pytest.mark.asyncio
-    async def test_a_manager_the_replica_carried_without_a_baseline_gets_one(self, stores):
-        """M2: DuckDB seeds only at a boot, so the replica can carry a manager
-        with no interval. Mutation: seed only the batch's ids."""
-        store, pool, env = stores
-        async with pool.acquire() as conn:
-            await conn.execute("INSERT INTO bronze.managers (id, name, is_retail) "
-                               "VALUES (17, 'Inherited', TRUE)")
-        env.setenv(ENV, "postgres")
-        await store.upsert_managers([{"id": 50, "name": "Other"}])
-        assert _open(await _pg_intervals(pool), 17) == [
-            (17, BASELINE, None, True, None, "baseline frozen from managers.is_retail")]
-        before = await _pg_intervals(pool)
-        await store.upsert_managers([{"id": 50, "name": "Other"}])
-        assert await _pg_intervals(pool) == before, "the seed is not idempotent"
+        manager = (await _pg_managers(pool))[34]
+        assert manager["is_retail"] is True and manager["name"] == "Олена П."
+        assert await _pg_intervals(pool, 34) == classified
 
 
 class TestAClassification:
     async def _seeded(self, stores, mid=34):
-        store, pool, env = stores
-        env.setenv(ENV, "postgres")
-        await store.upsert_managers([{"id": mid, "name": "M"}])
+        store, pool, _env = stores
+        await _landed(pool, mid)
         return store, pool
 
     @pytest.mark.asyncio
@@ -347,35 +325,6 @@ class TestAClassification:
         assert not chain_latch.marker_path(CHAIN).exists()
 
 
-class TestWhatPostgresWouldRefuse:
-    @pytest.mark.asyncio
-    async def test_a_manager_postgres_would_refuse_is_skipped_and_the_rest_lands(self, stores):
-        """A NUL in a name, an id past INTEGER, a lone surrogate in an email:
-        each is left out, and the one valid manager lands with its baseline.
-        Mutation: drop any of the refusals — Postgres refuses the batch."""
-        store, pool, _env = stores
-        written = await store.upsert_managers([
-            {"id": 1, "name": "M"},
-            {"id": 2, "name": "a\x00b"},
-            {"id": 2 ** 31, "name": "M"},
-            {"id": 3, "name": "M", "email": "\ud800"},
-        ])
-        assert written == 1
-        assert list(await _pg_managers(pool)) == [1]
-        assert await _pg_intervals(pool) == [
-            (1, BASELINE, None, False, None, "baseline frozen from managers.is_retail")]
-
-    @pytest.mark.asyncio
-    async def test_a_manager_served_twice_is_written_once_with_the_later_version(
-            self, stores):
-        store, pool, _env = stores
-        written = await store.upsert_managers(
-            [{"id": 9, "name": "old"}, {"id": 1, "name": "M"}, {"id": 9, "name": "new"}])
-        assert written == 2
-        assert {i: m["name"] for i, m in (await _pg_managers(pool)).items()} == {
-            1: "M", 9: "new"}
-
-
 class TestTheDerivationSignal:
     """Silver derives `sales_type` from `is_retail` and the intervals, so a
     write of either owes it a rebuild; the stats are read by nothing Silver
@@ -383,19 +332,17 @@ class TestTheDerivationSignal:
     `test_the_route_writes_postgres_marks_the_derivation_and_lists_it`'s."""
 
     @pytest.mark.asyncio
-    async def test_a_new_manager_raises_it_and_the_stats_do_not(self, stores):
+    async def test_the_stats_do_not_raise_it(self, stores):
         store, pool, _env = stores
+        await _landed(pool, 41)
         before = await _requested(pool)
-        await store.upsert_managers([{"id": 41, "name": "New"}])
-        assert await _requested(pool) == before + 1
-
         async with pool.acquire() as conn:
             await conn.execute(
                 "INSERT INTO bronze.orders (id, source_id, status_id, grand_total, "
                 "ordered_at, manager_id) VALUES ($1, 1, 1, 10, now(), 41)", ORDER_IDS[0])
         assert await store.update_manager_stats() >= 1
         assert (await _pg_managers(pool))[41]["order_count"] == 1
-        assert await _requested(pool) == before + 1
+        assert await _requested(pool) == before
 
 
 class TestAClassificationThatCannotLand:
@@ -419,7 +366,7 @@ class TestAClassificationThatCannotLand:
         as the other write left them. Mutation: drop the re-check under the
         lock — two open intervals, and the manager's current answer moved."""
         store, pool, _env = stores
-        await store.upsert_managers([{"id": 34, "name": "M"}])
+        await _landed(pool, 34)
         holder = await asyncpg.connect(DSN)
         backdate = None
         try:
@@ -536,7 +483,7 @@ class TestTheReadsFollow:
 
         store, pool, env = stores
         env.setenv(ENV, "postgres")
-        await store.upsert_managers([{"id": 34, "name": "M"}])
+        await _landed(pool, 34)
         async with pool.acquire() as conn:
             requested = await conn.fetchval(
                 "SELECT requested FROM meta.derivation_signal WHERE layer = 'warehouse'")
@@ -584,7 +531,7 @@ class TestTheReadsFollow:
         from tests.helpers.managers_fixture import today_in_kyiv
 
         store, pool, _env = stores
-        await store.upsert_managers([{"id": 34, "name": "M"}])
+        await _landed(pool, 34)
         before = today_in_kyiv()
         async with signed_in("admin") as admin:
             res = await admin.post("/api/managers/34/retail-status",
@@ -671,7 +618,7 @@ class TestTheReviewAgainstARealPostgres:
 
         store, pool, env = stores
         env.setenv(ENV, "postgres")
-        await store.upsert_managers([{"id": 34, "name": "M"}])
+        await _landed(pool, 34)
         before = await _pg_intervals(pool)
 
         async def get():
@@ -702,7 +649,7 @@ class TestTheReviewAgainstARealPostgres:
         from core import pg_managers_read
 
         store, pool, env = stores
-        await store.upsert_managers([{"id": 34, "name": "M"}])
+        await _landed(pool, 34)
         pg = await pg_managers_read.fetch_all_managers()
         # DuckDB's answer, as a literal (rule 9): the keys its
         # `get_all_managers` returned, read off its DuckDB branch before step

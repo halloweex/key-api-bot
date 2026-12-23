@@ -269,14 +269,6 @@ class TestItCannotLoseAVersionTheMirrorWouldHaveLost:
     row it describes. (The mirror and its backfill went in step 14's S14-13,
     and with them the test that the swallowing wrapper captured nothing.)"""
 
-    # `test_capture_is_called_inside_the_transaction_block` stood here: it
-    # walked `pg_landing`'s tree for the capture inside `write_orders`'
-    # transaction. Over a real Postgres the version shares its header's
-    # transaction (`tests/integration/test_orders_chain_writer.py`,
-    # `test_headers_items_expenses_versions_and_owner_rows_together`), and an
-    # order Postgres refuses leaves none
-    # (`test_an_order_refused_at_its_line_items_leaves_no_version`).
-
     def test_it_takes_a_connection_and_never_a_pool(self):
         """A second connection would put the version outside the transaction
         that writes the header — the one thing this must not do."""

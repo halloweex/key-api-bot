@@ -1,117 +1,33 @@
-"""Chain 4: the buyers, their contacts and their gender, written to Postgres.
+"""Chain 4: the gender verdicts Python writes, and the worker's answer read back.
 
-`bronze.buyers` and `bronze.buyer_contacts` land from KeyCRM, and until this
-chain DuckDB was where they landed: the buyers step of the incremental sync,
-and the admin sync-all, wrote DuckDB and the mirror (`core.pg_buyers`) shipped
-the same parsed rows to Postgres. `app.buyer_gender` was DuckDB's alone —
-derived there each hour, then full-replaced into Postgres by
-`replicate_operational`. Under `KS_WRITE_BUYERS=postgres` all three are
-written here and DuckDB's copies freeze.
+The buyers, their contacts and each one's verdict beside them are written by
+the Rust worker (`core.sync_service.land_buyers`, `rust/crates/ks-worker/src/
+landing/buyers/`), which took the write over from this module; К2 step 5c
+deleted Python's. Left here is the hourly derivation, `derive_gender_pg`
+(`replicate_operational`, and `scripts/backfill_gender.py`): the buyers with
+no verdict of the current rules — new rules, or a portion whose verdicts the
+worker had to mark stale — decided by `core.gender.classify`, of which the
+worker has a copy held to it (`tests/rust_gender_contract.py`).
 
-WHY ALL THREE MOVE TOGETHER
+A VERDICT LANDS ONLY BESIDE THE NAME IT WAS DECIDED FROM
 
-A verdict is a fact about a buyer's NAME, so it has to be written where the
-name is. Left behind in DuckDB, the gender would be derived from names DuckDB
-no longer receives, and the hourly full replace would put that frozen answer
-over whatever Postgres decided. And the buyers step is the writer of both
-halves: moving the buyers and not the gender would leave every new buyer with
-no verdict until somebody noticed `buyers_without_verdict`.
-
-THE ONE WRITER OF BUYER ROWS, AND THE ONE PARSE
-
-The rows come from `core.landing_rows.parse_buyers`, the reading the mirror is
-handed too, and are written by `core.pg_buyer_rows._write_buyer_rows`, which
-the mirror runs as well. So a buyer looks the same in Postgres whichever path
-wrote it — the argument `landing_rows` makes one layer up. What only the chain
-does lives here: the latch and its owner rows, the verdict beside the row, and
-what to do with a buyer Postgres would refuse.
-
-EVERY BUYER'S VERDICT IS WRITTEN WITH ITS NAME
-
-`upsert_buyers` classifies the names it is writing and writes the verdicts in
-the same transaction, not an hour later. That closes a race the hourly
-derivation alone would leave open (the plan's critic, a11): a derivation that
-read a buyer's old name, and wrote after a rename committed, would store the
-old name's verdict at the current rules version — and nothing would ever
-select that buyer again. So:
-
-- the writer of a name writes that name's verdict, in the name's transaction;
-- `derive_gender_pg` takes a `FOR SHARE` lock on the buyers it is about to
-  decide, reads their names under it, and drops a verdict whose name moved —
-  a rename then waits for the derivation, or the derivation sees the rename;
-- the statement joins `bronze.buyers` on the name as well, so a verdict can
-  only land beside the name it was decided from.
-
-This differs from DuckDB on purpose: there, a renamed buyer keeps its old
-verdict until the rules version moves. A verdict about a name nobody holds is
-not worth keeping for parity with a store that has stopped receiving names.
+A verdict is a fact about a buyer's NAME, so the writer of a name writes that
+name's verdict, in the name's transaction. The derivation runs beside it, and
+a derivation that read a buyer's old name and wrote after a rename committed
+would store the old name's verdict at the current rules version, which nothing
+would ever select again (the plan's critic, a11). So it takes a `FOR SHARE`
+lock on the buyers it is about to decide, reads their names under it, and
+drops a verdict whose name moved; and the statement joins `bronze.buyers` on
+the name as well.
 
 A person's decision is never overwritten (`override_by_human`), and a verdict
 equal to the stored one is not rewritten, so `decided_at` keeps the moment the
-answer last changed. `decided_at` is the web process's UTC clock, passed in —
-the clock DuckDB's rows carry and the copy-back's handover orders by
-(`chain_transfer._shared_clock`; an image from before step 14 still orders by
-it, since S14-04 deleted this build's) — never Postgres' `now()`.
+answer last changed: the web process's UTC clock, passed in, never Postgres'
+`now()`.
 
-FAILURE POLICY: THE BUYERS RAISE, THE VERDICTS DO NOT, THE DERIVATION NEVER
-
-`upsert_buyers` raises like every chain writer before it: under the flag it IS
-the write, and the buyers step records the raise, holds its watermark and
-retries in ten minutes. Two things it does not raise for:
-
-- **a buyer Postgres would refuse** — a loyalty figure over `NUMERIC(5,2)`, a
-  missing id. Refused before the latch where it can be seen (`_refusal`), and
-  retried buyer by buyer on a `DataError` it could not foresee; either way the
-  buyer is skipped, named in the log and counted in `skipped_out`, and the
-  rest land. A batch that fails the same way every tick until one value
-  changes is not a writer that stopped, and it must not take the other 499
-  buyers with it;
-- **a verdict** — written in a savepoint and given up on any Postgres error,
-  because a buyer without a verdict is what the hourly derivation exists to
-  fix. The catch is `asyncpg.PostgresError` and nothing wider: anything else is
-  not a verdict problem.
-
-`derive_gender_pg` never raises, `derive_gender`'s contract — it rides the
-replication runner beside the copy of tables nothing can rebuild.
-
-AND THE FIRST WRITE TAKES THE FLAG'S PLACE
-
-Every write latches the chain (`core/chain_latch.py`, OD-19 (a)) inside
-`pool.acquire()` and before its transaction, and claims the three owner rows
-inside that transaction. From the first buyer written here only
-`scripts/chain_copy_back.py buyers` could move the writes back to DuckDB
-(deleted in step 14's S14-04; the way back since is an image from before
-step 14, `core.rollback_lever`). Two things are done before the latch so that
-a write which could not have landed does not spend the rollback: the refusal
-check above, and the derivation's read of what is pending — an hourly run
-with nothing to decide latches nothing.
-
-A PRECONDITION THE FLAG ENFORCED — UNTIL STEP 14
-
-Until step 14's S14-00 `unmet_precondition()` held an unlatched chain on
-DuckDB until the three readers that show buyers on screen — the SMS audience
-(`KS_SMS_STORE`), the search index (`KS_READ_SEARCH_INDEX`) and the
-dashboard's buyer reads (`KS_READ_DASHBOARD`) — read Postgres (DN-27), and the
-canary warned `write_chain_precondition_unmet` while they did not. S14-00
-made every answer a constant, and S14-11 deleted them with the flag:
-`writes_postgres`, `mode`, `unmet_precondition` and `env_writes_postgres`
-are gone, and the buyers step, the hourly gender rider, the two admin doors
-and `scripts/backfill_gender.py` write here and ask nothing. Kept: `WRITE_ENV`
-as a name (revision 0034's comments name it, and an image from before step
-14 reads it) and the latch and its owner rows (decision 3: that image routes
-by them).
-
-THE RUST WORKER'S WRITE (К2 STEP 4)
-
-While a person has `executor:k2:buyers` saying rust, the buyers step and the
-admin's sync of every buyer hand KeyCRM's answers to the Rust worker in place
-of this writer (`core.sync_service.land_buyers`). The worker writes them as `upsert_buyers`
-does — the same portions and transactions, the verdicts decided by the
-classifier's Rust copy (`gender.rs`) in each portion's transaction — and its
-answer is read back as this writer's return (`result_of_live_answer`). A
-batch it leaves to Python is written here, as before. The hourly
-`derive_gender_pg` and `scripts/backfill_gender.py` write verdicts alone and
-are not handed over: they stay Python's.
+`derive_gender_pg` never raises. It latches the chain (`core/chain_latch.py`)
+and claims its three owner rows like every chain writer, once it has something
+to decide: an hourly run with nothing pending takes neither.
 """
 from __future__ import annotations
 
@@ -154,9 +70,6 @@ CHAIN_SYNC_KEYS: Tuple[str, ...] = ("last_sync_buyers",)
 # `_freshness_check` still judges the key, at its own threshold.
 CHAIN_WATERMARK_MAX_AGE_MIN: Optional[int] = None
 
-# How many buyers one transaction carries — the tick's whole batch at most,
-# and the sync-all's portion in two.
-WRITE_PORTION = 500
 
 # How many verdicts one derivation transaction carries: a full re-derivation is
 # ~20 000 names, and one transaction holding a share lock on all of them would
@@ -169,21 +82,11 @@ DERIVE_PORTION = 2000
 # the server is asked to give up instead.
 STATEMENT_TIMEOUT = "30s"
 
-# The whole write phase of one `upsert_buyers` call, checked between portions
-# and before each buyer-by-buyer retry. The step holds the heavy-job lock while
-# it writes, and the warehouse refresh waits behind it every two minutes.
-WRITE_DEADLINE_S = 120.0
 
 # How long an acquire may wait. The pool sets none (`core.pg.get_pool`), and
 # the buyers step runs inside the incremental tick, under the heavy-job lock.
 ACQUIRE_TIMEOUT_S = 10
 
-# `NUMERIC(precision, scale)` of the buyer columns a KeyCRM number lands in —
-# revision 0011's, and DuckDB's `DECIMAL`s beside them.
-NUMERIC_COLUMNS = {
-    "loyalty_discount": (5, 2),
-    "loyalty_amount": (12, 2),
-}
 
 def _latch() -> str:
     """Take the local half of the latch before this process writes Postgres.
@@ -205,94 +108,6 @@ async def _pool():
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
-
-
-# What `bronze.buyers` (revision 0011) and `bronze.buyer_contacts` hold, by
-# the type asyncpg must be able to send: INTEGER columns take an int in int32,
-# TEXT columns a str that encodes as UTF-8, and the date and timestamps their
-# Python types. The column lists are the shared parse's, never restated.
-_INT_COLUMNS = frozenset({"id", "manager_id", "company_id"})
-_TEXT_COLUMNS = frozenset({"full_name", "note", "phone", "email", "company_name",
-                           "city", "region", "loyalty_program_name",
-                           "loyalty_level_name"})
-_INT32 = (-2 ** 31, 2 ** 31 - 1)
-
-
-def _value_refusal(column: str, value) -> Optional[str]:
-    """Why the driver or the server would refuse `value` in `column`, or None.
-    Names the column and the kind of value, never the value itself: it may be
-    somebody's phone number typed into the wrong field."""
-    from datetime import date
-
-    if value is None:
-        return "id is NULL" if column == "id" else None
-    if column in _INT_COLUMNS:
-        if isinstance(value, bool) or not isinstance(value, int):
-            return f"{column} is a {type(value).__name__}, not an integer"
-        if not _INT32[0] <= value <= _INT32[1]:
-            return f"{column} is outside INTEGER's range"
-    elif column in _TEXT_COLUMNS:
-        if not isinstance(value, str):
-            return f"{column} is a {type(value).__name__}, not text"
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError:
-            # A lone surrogate — what a JSON "\ud800" escape decodes to. The
-            # parse passes it through; asyncpg refuses it as a DataError.
-            return f"{column} is not valid UTF-8"
-    elif column == "birthday":
-        if not isinstance(value, date) or isinstance(value, datetime):
-            return f"birthday is a {type(value).__name__}, not a date"
-    elif column in ("created_at", "updated_at"):
-        if not isinstance(value, datetime):
-            return f"{column} is a {type(value).__name__}, not a timestamp"
-    return None
-
-
-def _refusal(row, contacts) -> Optional[str]:
-    """Why Postgres would refuse this buyer, or None. Asked before the latch.
-
-    Everything the driver or the table would refuse, column by column: an id
-    that is missing or not an int32, text that is not UTF-8 (a lone
-    surrogate), a value of the wrong type, a loyalty figure outside its
-    NUMERIC, a contact naming another buyer or carrying such text. The parse
-    already strips NUL, writes 'Unknown' for a blank name and reads a birthday
-    DuckDB would refuse as NULL. A first batch the server refused whole after
-    the latch would leave the marker with no owner row behind it — a
-    direction nothing files since step 14's S14-12 (the integrity layer's
-    chain invariants judge only owner rows with no marker), and one an image
-    from before step 14 pages as CRITICAL `chain_latch_disagrees` — so what
-    can be foreseen is refused here; what cannot is retried buyer by buyer
-    and skipped (`upsert_buyers`)."""
-    from core.pg_numeric import refusal
-
-    for column in type(row)._fields:
-        why = _value_refusal(column, getattr(row, column))
-        if why:
-            return why
-    for column, (precision, scale) in NUMERIC_COLUMNS.items():
-        why = refusal(column, getattr(row, column), precision, scale, nullable=True)
-        if why:
-            return why
-    for contact in contacts:
-        if contact.buyer_id != row.id:
-            return f"a contact names buyer {contact.buyer_id!r}"
-        for field in ("contact_type", "value"):
-            value = getattr(contact, field)
-            if not isinstance(value, str) or not value:
-                return f"a contact's {field} is not text"
-            try:
-                value.encode("utf-8")
-            except UnicodeEncodeError:
-                return f"a contact's {field} is not valid UTF-8"
-    return None
-
-
-def _verdicts(rows) -> List[Tuple[int, str, Any]]:
-    """`(buyer_id, name, Verdict)` for each row — pure CPU, no connection."""
-    from core.gender import classify
-
-    return [(r.id, r.full_name, classify(r.full_name)) for r in rows]
 
 
 async def _write_gender_rows(conn, verdicts: Sequence[Tuple[int, str, Any]],
@@ -345,170 +160,13 @@ async def _write_gender_rows(conn, verdicts: Sequence[Tuple[int, str, Any]],
     return int(status.rsplit(" ", 1)[-1])
 
 
-def _is_data_error(exc: BaseException) -> bool:
-    """A value this one buyer carries, not a writer that is broken.
-
-    `DataError` (SQLSTATE class 22) only. A NOT NULL, unique or check
-    violation is a defect in what this module writes — the parse never yields
-    one — and retrying buyer by buyer would hide it behind a skipped count
-    (the plan critic's a8)."""
-    import asyncpg
-
-    return isinstance(exc, asyncpg.DataError)
-
-
-async def upsert_buyers(buyers: Sequence[Any], *,
-                        skipped_out: Optional[List[int]] = None) -> int:
-    """Write a batch of KeyCRM buyers, their contacts and their verdicts.
-    Returns how many buyers were written. Raises (module docstring).
-
-    A buyer Postgres would refuse is skipped rather than raised: its id is
-    logged and appended to `skipped_out`, and the rest of the batch lands.
-    """
-    import asyncpg
-
-    from core.landing_rows import parse_buyers
-    from core.pg_buyer_rows import _write_buyer_rows
-
-    if not buyers:
-        return 0
-    parsed = parse_buyers(buyers)
-    if parsed.unreadable_birthdays:
-        logger.warning(
-            "buyers: %d unreadable birthday(s) stored as NULL, ids %s",
-            len(parsed.unreadable_birthdays), parsed.unreadable_birthdays)
-    # One row per buyer, the last one given — what DuckDB's `INSERT OR REPLACE`
-    # leaves of a buyer named twice in a batch. Twice in one statement,
-    # Postgres refuses the verdicts' `ON CONFLICT DO UPDATE` outright.
-    contacts = dict(parsed.contacts)
-    latest = {row.id: row for row in parsed.rows}
-    skipped: List[int] = []
-    rows = []
-    # Everything Postgres could refuse is refused here, before the latch — a
-    # first batch refused whole would otherwise latch the chain with no owner
-    # row behind it (`core.pg_numeric`).
-    for row in latest.values():
-        why = _refusal(row, contacts.get(row.id, ()))
-        if why:
-            logger.error("buyers: buyer %r not written to Postgres: %s", row.id, why)
-            skipped.append(row.id)
-        else:
-            rows.append(row)
-    if skipped_out is not None:
-        skipped_out.extend(skipped)
-    if not rows:
-        return 0
-    verdicts = {v[0]: v for v in _verdicts(rows)}
-    decided_at = _now_utc()
-
-    def _portion_of(portion):
-        return ([tuple(r) for r in portion],
-                [(r.id, [tuple(c) for c in contacts.get(r.id, ())]) for r in portion],
-                [verdicts[r.id] for r in portion])
-
-    written = 0
-    pool = await _pool()
-    async with pool.acquire(timeout=ACQUIRE_TIMEOUT_S) as conn:
-        # Inside the acquire, not before it: an acquire that ends without a
-        # connection is a write that never reached Postgres (`_latch`).
-        stamp = _latch()
-        # From the latch, not from the call: the wait for the pool and the
-        # revision check are unbounded above it, and a deadline spent there
-        # would expire with the marker on disk and nothing sent. The first
-        # portion is always attempted.
-        deadline = time.monotonic() + WRITE_DEADLINE_S
-        for start in range(0, len(rows), WRITE_PORTION):
-            if start and time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"buyers: the write phase passed {WRITE_DEADLINE_S:.0f}s with "
-                    f"{len(rows) - start} buyer(s) unwritten")
-            portion = rows[start:start + WRITE_PORTION]
-            buyer_rows, buyer_contacts, portion_verdicts = _portion_of(portion)
-            try:
-                async with conn.transaction():
-                    await conn.execute(
-                        f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                    # The owner rows and the buyers land together or neither
-                    # does, so a claim never outlives the write that earned it.
-                    await chain_latch.claim(conn, CHAIN_TABLES, stamp)
-                    await _write_buyer_rows(conn, buyer_rows, buyer_contacts)
-                    await _write_verdicts(conn, portion_verdicts, decided_at)
-                written += len(portion)
-                continue
-            except asyncpg.DataError as exc:
-                logger.warning(
-                    "buyers: a portion of %d was refused (%s); writing it buyer "
-                    "by buyer", len(portion), type(exc).__name__)
-            for row in portion:
-                if time.monotonic() > deadline:
-                    raise TimeoutError(
-                        f"buyers: the write phase passed {WRITE_DEADLINE_S:.0f}s "
-                        "while retrying a refused portion buyer by buyer")
-                one_row, one_contacts, one_verdict = _portion_of([row])
-                try:
-                    async with conn.transaction():
-                        await conn.execute(
-                            f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                        await chain_latch.claim(conn, CHAIN_TABLES, stamp)
-                        await _write_buyer_rows(conn, one_row, one_contacts)
-                        await _write_verdicts(conn, one_verdict, decided_at)
-                    written += 1
-                except asyncpg.DataError as exc:
-                    # The id only: the value may be somebody's phone number
-                    # typed into the wrong field.
-                    logger.error("buyers: buyer %r refused by Postgres: %s",
-                                 row.id, type(exc).__name__)
-                    if skipped_out is not None:
-                        skipped_out.append(row.id)
-    return written
-
-
-# A verdict that nothing will select again unless it is marked: decided by no
-# rules at all, so `gender_backfill`'s pending question (`rules_version <
-# RULES_VERSION`) takes it on the next hourly derivation. An UPDATE, never a
-# DELETE, and never over a human's decision.
-_STALE_VERDICTS = """
-UPDATE app.buyer_gender SET rules_version = 0
-WHERE buyer_id = ANY($1::int[]) AND NOT override_by_human
-"""
-
-
-async def _write_verdicts(conn, verdicts, decided_at: datetime) -> None:
-    """The portion's verdicts in a savepoint, given up on any Postgres error:
-    the buyers must land whatever the gender does. `asyncpg.PostgresError`
-    and nothing wider.
-
-    Given up is not left alone. This portion may have renamed a buyer, and the
-    old name's verdict at the current rules version is one the hourly
-    derivation would never select again — so the portion's verdicts are
-    marked stale instead, and the derivation decides them within the hour
-    (review of PR-3). If that fails too, the portion rolls back with it."""
-    import asyncpg
-
-    try:
-        async with conn.transaction():
-            await _write_gender_rows(conn, verdicts, decided_at)
-    except asyncpg.PostgresError as exc:
-        logger.error("gender derivation failed inline for %d buyer(s): %s; "
-                     "their verdicts are marked stale for the hourly derivation",
-                     len(verdicts), type(exc).__name__)
-        async with conn.transaction():
-            await conn.execute(_STALE_VERDICTS, [v[0] for v in verdicts])
-
-
-# ─── К2 step 4: a batch the Rust worker wrote ────────────────────────────────
+# ─── What the Rust worker answers ────────────────────────────────────────────
 #
-# Switched to Rust (`executor:k2:buyers`, `core/k2_executor.py`), the buyers
-# step hands KeyCRM's answers to the worker (`core.sync_service.land_buyers`),
-# which writes them as `upsert_buyers` does, every side effect included — the
-# owner rows checked where this claims them, the buyers and their contacts,
-# the derivation's mark, and each buyer's verdict decided by the classifier's
-# Rust copy in the same transaction, or marked stale where it cannot be
-# written (`landing/buyers/live.rs`) — and answers what `upsert_buyers`
-# returns, `buyers`, and what it adds to `skipped_out`, `skipped`: each id as
-# the payload gave it, so one `_refusal` refuses may be a float, text, a
-# boolean or null. Never under `refused`: that key is the hand-over's word for
-# a batch the worker leaves to Python.
+# The buyers step hands KeyCRM's answers to the worker
+# (`core.sync_service.land_buyers`), which answers how many it wrote, `buyers`,
+# and the ids it skipped, `skipped`: each id as the payload gave it, so it may
+# be a float, text, a boolean or null. Never under `refused`: that key is the
+# hand-over's word for a batch nobody wrote.
 LIVE_ANSWER_KEYS: Tuple[str, ...] = ("buyers", "skipped")
 
 
@@ -520,9 +178,8 @@ class LiveAnswerUnreadable(ValueError):
 
 
 def result_of_live_answer(answer: Mapping[str, Any]) -> Tuple[int, List[Any]]:
-    """The worker's answer as `upsert_buyers`' own: `(written, skipped)`, the
-    count it returns and the ids it appends to `skipped_out`. Raises
-    `LiveAnswerUnreadable`."""
+    """The worker's answer as `(written, skipped)`: how many buyers, and the
+    ids it skipped. Raises `LiveAnswerUnreadable`."""
     missing = [key for key in LIVE_ANSWER_KEYS if key not in answer]
     if missing:
         raise LiveAnswerUnreadable(

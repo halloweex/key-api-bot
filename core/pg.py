@@ -50,10 +50,8 @@ VERSION_TABLE = "alembic_version"
 # owner rows, the replication, the derivation and the reconciliations raise
 # `SchemaVersionError` and record it. Two writers do not gate: the catalogue
 # mirror of landing (`pg_landing._mirror`) and the alert journal, which stays
-# up on purpose. The per-tick orders mirror (`upsert_orders` → `mirror_orders`
-# → `write_orders`) was a third until step 14's S14-09 deleted DuckDB's
-# `upsert_orders`; chain 3's writer, which now runs `write_orders`' core, asks
-# `require_revision()` before its latch. Compose runs `migrate` first and
+# up on purpose. The Rust worker compares the revision itself before every
+# landing it writes (`rust/crates/ks-worker/src/k2_live.rs`). Compose runs `migrate` first and
 # makes web and bot wait for it, which is what keeps a deploy out of that
 # state.
 #

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import pathlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -25,8 +26,7 @@ from core.exceptions import KeyCRMConnectionError
 from core.sync_service import SyncService
 
 # The tables whose rebuild or daily photograph two callers can race on. The
-# stock upsert and the offer upsert are not here: both run only in the stock
-# step, under the scheduler's heavy lock, and nothing else calls them.
+# offers and the stock levels are the Rust worker's, one batch at a time.
 _REBUILT_OR_PHOTOGRAPHED = (
     "app.sku_inventory_status",
     "app.inventory_sku_history",
@@ -106,6 +106,17 @@ class TestEveryRebuildAndSnapshotTakesTheChainLock:
         assert "pg_advisory_xact_lock(" in source and "CHAIN_LOCK_KEY" in source
         assert 0 < pg_inventory_write.CHAIN_LOCK_KEY < 2 ** 63
         assert pg_inventory_write.CHAIN_LOCK_KEY & 0xFFFF_FFFF == 1   # chain 1
+
+
+class TestTheWatchKnowsTheWorkersWord:
+    def test_a_first_seen_offers_movement_is_named_as_the_worker_names_it(self):
+        """The standing watch counts a burst of these: the delta base gone.
+        Kills: the word moved on one side — the burst would count nothing."""
+        from core.landing_rows import MOVEMENT_INITIAL
+
+        contract = pathlib.Path(__file__).resolve().parents[2] / "rust/contract/stocks.json"
+        assert MOVEMENT_INITIAL == json.loads(
+            contract.read_text(encoding="utf-8"))["movement_types"]["initial"]
 
 
 # ─── /api/health publishes it ────────────────────────────────────────────────

@@ -32,16 +32,14 @@ async def _status(pool, oid):
 async def test_an_order_rewritten_during_the_fetch_is_left_as_written(pool):
     """Mutation: drop the `rewritten_since` check — status goes back to 12."""
     import core.sync_service as ss
-    from core import pg_orders_write as chain
 
     stamp = datetime.now(timezone.utc) - timedelta(days=40)
-    await chain.upsert_orders_with_expenses([payload(oid, stamp) for oid in IDS])
+    await ss.land_orders([payload(oid, stamp) for oid in IDS])
 
     async def get_order(order_id, include=None):
         if order_id == IDS[0]:
             # The 05:15 refresh lands while this fetch is in flight.
-            await chain.upsert_orders_with_expenses(
-                [payload(order_id, stamp, status=19)], force_update=True)
+            await ss.land_orders([payload(order_id, stamp, status=19)], force_update=True)
         return payload(order_id, stamp, status=12 if order_id == IDS[0] else 13)
 
     client = type("Client", (), {"get_order": staticmethod(get_order)})()

@@ -427,29 +427,23 @@ jobs:
         if: always()
         run: docker rm -f -v k1-pg k1-ch || true
 
-  # К2 (the plan, revision 4): each ported landing table written by Python and
-  # by the Rust worker from the same bytes, on one Postgres, compared with
-  # tolerance zero: chain 6a's dictionary, chain 5's managers with their
-  # baseline classifications, chain 6's category tree and products, chain
-  # 1's offers and stock levels, chain 3's order headers and their lines, and
-  # chain 4's buyers with their contacts.
-  # rust/harness/k2.sh in CI's shape. The worker is
-  # the binary of Dockerfile.rust's `worker` stage and writes its shadows as
-  # its own login, made from deploy/rust/ks_rust_worker.sql; revision 0041
-  # makes the shadow tables and the journal, and each harness grants them as
-  # that revision does where the login exists (it is made after the
-  # migrations here). test_rust_k2_shadow.py runs the shadow end to end: the
-  # journal, the seed, `ks-worker k2-replay` and the night's judge;
-  # test_rust_k2_live.py the live write (step 4, revision 0042): Python's
-  # writer handing its batch to `ks-worker k2-live`. test_rust_gender.py holds
-  # the gender classifier's Rust copy to core/gender.py over a seeded draw of
-  # names (`ks-worker gender`), and runs the read-only `ks-worker
-  # gender-check` against seeded verdicts as the worker's login.
-  # test_rust_k3_utm.py holds К3's UTM parse (`ks-worker utm`) to
-  # core/utm_classify.py over a seeded draw of comments; it needs no
+  # К2 (the plan, revision 4): the landing tables the Rust worker writes and
+  # nobody else (step 5c). rust/harness/k2.sh in CI's shape: the worker is the
+  # binary of Dockerfile.rust's `worker` stage, writing as its own login, made
+  # from deploy/rust/ks_rust_worker.sql, with the grants of its revisions,
+  # which the harness gives it (the login is made after the migrations here).
+  # test_rust_k2_live.py hands every batch of tests/k2_batches/ over by the
+  # app's own call, on one Postgres, and compares the live tables, the answer
+  # and the marks with what Python's writers did with the same batch, tolerance
+  # zero: recorded before they were deleted (tests/helpers/k2_golden.py).
+  # test_rust_gender.py holds the gender classifier's Rust copy to
+  # core/gender.py over a seeded draw of names (`ks-worker gender`), and runs
+  # the read-only `ks-worker gender-check` against seeded verdicts as the
+  # worker's login. test_rust_k3_utm.py holds К3's UTM parse (`ks-worker utm`)
+  # to core/utm_classify.py over a seeded draw of comments; it needs no
   # database. A skip fails the job.
   k2:
-    name: K2, Python against Rust, the landing tables
+    name: K2, the worker's landing tables
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -512,25 +506,10 @@ jobs:
         run: |
           set -o pipefail
           export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
-          pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k2_buyers.py \
-            tests/integration/test_rust_k2_expense_types.py \
-            tests/integration/test_rust_k2_managers.py tests/integration/test_rust_k2_categories.py \
-            tests/integration/test_rust_k2_orders.py \
-            tests/integration/test_rust_k2_products.py \
-            tests/integration/test_rust_k2_offers.py \
-            tests/integration/test_rust_k2_stocks.py \
-            tests/integration/test_rust_k2_shadow.py \
-            tests/integration/test_rust_k2_live.py \
+          pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k2_live.py \
             tests/integration/test_rust_gender.py \
             tests/integration/test_rust_k3_utm.py \
             tests/unit/test_rust_k3_utm_contract.py \
-            tests/unit/test_rust_k2_buyers_contract.py \
-            tests/unit/test_rust_k2_contract.py tests/unit/test_rust_k2_managers_contract.py \
-            tests/unit/test_rust_k2_categories_contract.py \
-            tests/unit/test_rust_k2_orders_contract.py \
-            tests/unit/test_rust_k2_products_contract.py \
-            tests/unit/test_rust_k2_offers_contract.py \
-            tests/unit/test_rust_k2_stocks_contract.py \
             tests/unit/test_rust_gender_contract.py | tee k2.out
           if grep -qE "[0-9]+ skipped" k2.out; then
             echo "::error::the K2 harness skipped instead of comparing"

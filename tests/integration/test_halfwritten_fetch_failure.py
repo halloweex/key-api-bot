@@ -28,11 +28,10 @@ pool = pool_fixture(IDS)
 
 
 async def _half_written(pool):
-    from core import pg_orders_write as chain
+    from core.sync_service import land_orders
 
     stamp = datetime.now(timezone.utc) - timedelta(days=2)
-    await chain.upsert_orders_with_expenses(
-        [payload(oid, stamp, products=[]) for oid in IDS])
+    await land_orders([payload(oid, stamp, products=[]) for oid in IDS])
 
 
 async def _run(get_order):

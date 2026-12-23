@@ -289,6 +289,7 @@ class TestAChainWithNoInvariants:
         # and chain 5 after it, each lane borrowing the other's name — so the
         # example is a name no chain will ever take.
         fake = types.ModuleType("core.pg_unread_write")
+        fake.CHAIN = "pg_unread_write"
         fake.WRITE_ENV = "KS_WRITE_UNREAD"
         fake.CHAIN_TABLES = ("app.unread_example",)
         fake.env_writes_postgres = lambda: True
@@ -520,7 +521,7 @@ class TestChain4Buyers:
         assert "the copy-back of an image from before step 14" in issue.description
         assert "before any rollback to rollback-step14" in issue.description
         assert "chain_copy_back.py" not in issue.description
-        assert "landing_rows.buyer_row" in issue.description
+        assert "the Rust worker's parse" in issue.description
         assert "recorded_at" not in issue.description
 
     def test_before_the_handover_nothing_could_have_carried_the_null(self):

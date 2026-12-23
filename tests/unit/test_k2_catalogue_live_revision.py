@@ -11,6 +11,7 @@ Each test names the mutation it kills.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -46,26 +47,32 @@ def test_it_follows_0043_and_is_in_the_lineage_the_code_requires():
     assert lineage[lineage.index(REV_ID) - 1:lineage.index(REV_ID) + 1] == [BEFORE, REV_ID]
 
 
-def test_the_functions_run_pythons_own_record_statements():
-    """Kills: a record kept otherwise than chain 6's writer keeps it — the
-    standing watch would read the worker's rows as written round the chain
-    (CRITICAL), or Python's next write would find a record it cannot parse.
-    Each statement is the module's own text, run once, between delimiters
-    that leave it unescaped."""
-    from core import pg_catalogue_write as chain
+def _contract(table):
+    """The write of `table` as `rust/contract/` keeps it: its transaction, and
+    the products' capture."""
+    return json.loads((REPO / "rust" / "contract" / f"{table}.json").read_text(encoding="utf-8"))
+
+
+def test_the_functions_run_the_writes_own_record_statements():
+    """Kills: a record kept otherwise than the write of the contract keeps it —
+    the standing watch would read the worker's rows as written round the
+    chain (CRITICAL). Each statement is run once, between delimiters that
+    leave it unescaped."""
+    from core.catalogue_record import RECORD_PREFIX, WriteRecord, parse_record
+    from core.write_chains import CATALOGUE
 
     rev = _module()
-    assert rev.TABLES == chain.CHAIN_TABLES
-    assert rev.RECORD_PREFIX == chain.RECORD_PREFIX
-    assert rev.EMPTY_RECORD == chain._EMPTY_RECORD_TEXT
-    assert rev.RECORD_CREATE == chain._RECORD_CREATE_SQL
-    assert rev.RECORD_LOCK == chain._RECORD_LOCK_SQL
-    assert rev.RECORD_WRITE == {
-        table: chain._RECORD_WRITE_SQL.format(table=table) for table in chain.CHAIN_TABLES}
+    assert rev.TABLES == CATALOGUE.CHAIN_TABLES
+    assert rev.RECORD_PREFIX == RECORD_PREFIX
+    assert parse_record(rev.EMPTY_RECORD) == WriteRecord()
+    for table in CATALOGUE.CHAIN_TABLES:
+        sent = _contract(table.split(".")[1])["transaction"]
+        for statement in (rev.RECORD_CREATE, rev.RECORD_LOCK, rev.RECORD_WRITE[table]):
+            assert sent.count(statement) == 1, (table, statement)
     up = "\n".join(_statements("upgrade"))
     for statement in (rev.RECORD_CREATE, rev.RECORD_LOCK, *rev.RECORD_WRITE.values()):
         assert up.count(f"{rev.QUOTE}{statement}{rev.QUOTE}") == 1, statement
-    assert f"'{chain._EMPTY_RECORD_TEXT}'::text" in up
+    assert f"'{rev.EMPTY_RECORD}'::text" in up
 
 
 def test_each_half_keeps_a_catalogue_tables_record_and_nothing_else():
@@ -118,15 +125,15 @@ def test_the_worker_appends_to_the_history_and_rewrites_none_of_it():
     a grant on `meta.chain_watermarks`; or the capture's lock left ungranted
     — SHARE ROW EXCLUSIVE needs more than INSERT, and without MAINTAIN every
     products batch's history would fail, stamped, every hour."""
-    from core import pg_catalogue_write as chain
+    capture = _contract("products")["capture"]
 
     rev = _module()
     assert set(rev.CATALOGUE_GRANTS) == {
-        f"GRANT SELECT, INSERT, MAINTAIN ON {chain.VERSIONS} TO {WORKER}",
-        f"GRANT USAGE ON SEQUENCE {chain.VERSIONS}_id_seq TO {WORKER}",
+        f"GRANT SELECT, INSERT, MAINTAIN ON {capture["table"]} TO {WORKER}",
+        f"GRANT USAGE ON SEQUENCE {capture["table"]}_id_seq TO {WORKER}",
     }
-    assert chain._VERSIONS_LOCK_SQL == (
-        f"LOCK TABLE {chain.VERSIONS} IN SHARE ROW EXCLUSIVE MODE")
+    assert capture["statements"][2] == (
+        f"LOCK TABLE {capture["table"]} IN SHARE ROW EXCLUSIVE MODE")
     for grant in rev.WORKER_GRANTS:
         assert not re.search(r"\b(?:UPDATE|DELETE|TRUNCATE|ALL)\b", grant), grant
         assert "chain_watermarks" not in grant, grant
@@ -177,8 +184,8 @@ def test_the_worker_calls_these_two_functions_with_their_arity():
 def test_the_worker_checks_the_chains_owner_rows_in_its_order():
     """Kills: a live write that checks other owner rows than Python's claim
     writes — a chain that has not latched would be written around its latch."""
-    from core import pg_catalogue_write as chain
+    from core.write_chains import CATALOGUE
 
     found = re.search(r'pub const OWNED: \[&str; 2\] = \["([a-z_.]+)", "([a-z_.]+)"\];',
                       CATALOGUE_RS.read_text())
-    assert found and found.groups() == chain.CHAIN_TABLES
+    assert found and found.groups() == CATALOGUE.CHAIN_TABLES

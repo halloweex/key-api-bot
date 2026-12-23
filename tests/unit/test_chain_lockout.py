@@ -50,7 +50,11 @@ def _chains():
 
 
 def _ruled():
-    return sorted(name for name in _chains() if name not in REGISTERED_BEFORE_THE_RULE)
+    """The chains with a writer in Python; the Rust worker checks the owner
+    rows and the revision itself (`k2_live.rs`)."""
+    return sorted(name for name, chain in _chains().items()
+                  if name not in REGISTERED_BEFORE_THE_RULE
+                  and not isinstance(chain, write_chains.WorkerChain))
 
 
 def _before(revision: str) -> str:

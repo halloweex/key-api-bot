@@ -1,24 +1,20 @@
 """One malformed KeyCRM order costs that order, never the order intake (L1-01).
 
-`Order.from_api` calls `float()` and `int()` on the payload with no guard, so
-one order KeyCRM served with a line item's `price_sold` null raised a
-`TypeError` out of the parse, before any refusal ran. The order step failed
-on every tick, `last_sync_orders` stayed where it was, and the window
-(watermark minus 24 h) fetched the same page again a minute later: every
-order behind the bad one waited for somebody to read the log.
+An order KeyCRM serves with a line item's `price_sold` null cannot be read.
+The worker refuses it by id with its expenses and writes the rest of the page
+(`rust/crates/ks-worker/src/landing/orders/`), and the order step goes on: a
+success that counts what was refused, the watermark moved. Until L1-01 such an
+order failed the step on every tick, and every order behind it waited for
+somebody to read the log.
 
-Now each payload is parsed on its own (`core.landing_rows.landed_orders`),
-an unreadable one is refused by id with its expenses, counted in `failed` and
-listed in `UpsertResult.refused`, and the rest of the page lands. Driven here
-through `SyncService.incremental_sync`, the tick production runs, against a
-real Postgres.
+A window in which nothing could be read is the other case (AR-02): no order
+written, none unchanged, and some refused by the parse. That is a shape KeyCRM
+changed for every order, or a parser defect, not one bad order, and reported as
+a success it moved the watermark past every order and kept
+`orders_sync_failing` quiet. The order step fails on it (`OrdersRefused`).
 
-A window in which the parse could read nothing is the other case (AR-02): no
-order written, none unchanged, and the parse refused some. That is a shape
-KeyCRM changed for every order, or a parser defect, not one bad order, and
-reported as a success it moved the watermark past every order and kept
-`orders_sync_failing` quiet. The writer still raises nothing — the repairs
-ledger what it refused — and the order step fails on it (`OrdersRefused`).
+Driven through `SyncService.incremental_sync`, the tick production runs,
+against a real Postgres, the worker stood in for.
 """
 from __future__ import annotations
 
@@ -29,8 +25,6 @@ from unittest.mock import AsyncMock, patch
 import asyncpg
 import pytest
 import pytest_asyncio
-
-from core import pg_orders_write as chain
 
 DSN = os.getenv("KS_PG_DSN")
 pytestmark = [pytest.mark.usefixtures("the_worker_stands_in"),
@@ -101,38 +95,6 @@ async def _held(pool) -> list:
     async with pool.acquire() as conn:
         return sorted(r["id"] for r in await conn.fetch(
             "SELECT id FROM bronze.orders WHERE id = ANY($1::int[])", IDS))
-
-
-async def _expense_orders(pool) -> list:
-    async with pool.acquire() as conn:
-        return sorted(r["order_id"] for r in await conn.fetch(
-            "SELECT order_id FROM bronze.expenses WHERE order_id = ANY($1::int[])", IDS))
-
-
-class TestTheWriterRefusesOnlyTheBadOrders:
-    @pytest.mark.asyncio
-    async def test_the_good_order_lands_and_the_bad_ones_are_counted(self, pool):
-        result, expense_count = await chain.upsert_orders_with_expenses(
-            _page(datetime.now(timezone.utc)))
-        assert result.changed_ids == [GOOD]
-        assert result.failed == 3
-        assert sorted(oid for oid, _ in result.refused) == [NO_PRICE, BAD_TOTAL, NO_QTY]
-        assert all(why.startswith("unparseable: ") for _, why in result.refused)
-        assert await _held(pool) == [GOOD]
-        # A refused order's expenses go with it.
-        assert expense_count == 1
-        assert await _expense_orders(pool) == [GOOD]
-
-    @pytest.mark.asyncio
-    async def test_a_page_of_nothing_but_bad_orders_raises_nothing(self, pool):
-        """The writer's answer, which the repairs ledger by id; the order step
-        is what fails on it (`TestAWindowNothingCouldRead`)."""
-        result, expense_count = await chain.upsert_orders_with_expenses(
-            _page(datetime.now(timezone.utc))[1:])
-        assert (result.count, result.changed_ids, result.failed, expense_count) == (
-            0, [], 3, 0)
-        assert result.unparseable == 3
-        assert await _held(pool) == []
 
 
 class TestTheOrderStepGoesOn:

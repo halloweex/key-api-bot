@@ -1,16 +1,13 @@
-//! The Rust buyers load against the Python one's own answers.
+//! The worker's buyers landing against its specification.
 //!
-//! `contract/buyers.json` is exported from the Python app by
-//! `tests/rust_k2_buyers_contract.py`, and
-//! `tests/unit/test_rust_k2_buyers_contract.py` fails the Python suite the day
-//! the app reads, parses, judges or writes the buyers differently. Then this
-//! fails until the Rust side follows: the tables, the rows' fields, the
-//! portion, the three statements and every other statement of Python's
-//! transaction, CPython's own answers for `fromisoformat`, `float()` and
-//! `repr()`, what every payload reads and parses to and the column that
-//! refuses it, and what the step sends for every batch. The write itself is
-//! the harness's to prove against a real Postgres
-//! (`tests/integration/test_rust_k2_buyers.py`).
+//! `contract/buyers.json` is what Python's writer of this landing did, exported
+//! from the app until К2 step 5c deleted that writer. It is frozen, and it is
+//! what the landing must do: the tables and columns, the statements and their
+//! order in the write's transaction, and what every payload parses to and the
+//! column that refuses it. A change to the landing changes that file by hand,
+//! in the same commit. Python's names here are the deleted writer's. What the
+//! write leaves in a real Postgres is the harness's to prove
+//! (`tests/integration/test_rust_k2_live.py`).
 
 use ks_worker::k2_live;
 use ks_worker::landing::buyers::live::{

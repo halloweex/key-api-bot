@@ -95,10 +95,9 @@ def _as_decimal(value: Any) -> Optional[Decimal]:
 # accepted and written down when step 4 shipped.
 #
 # Deliberately NOT stood down when a write chain owns the order tables
-# (DN-22b, settling DN-22a's review): the chain's writer ships through
-# `pg_landing.write_orders`, the only writer of `bronze.orders` there may be,
-# so the watermark keeps moving under the chain and an 8-hour silence still
-# means orders stopped landing. `tests/unit/test_write_chains.py` pins both
+# (DN-22b, settling DN-22a's review): the Rust worker, which writes the
+# orders, stamps the watermark in the same transaction, so an 8-hour silence
+# still means orders stopped landing. `tests/unit/test_write_chains.py` pins both
 # halves — one writer, and this watch not asking the registry.
 WATCHED_MIRRORS: Tuple[str, ...] = ("bronze.orders",)
 
@@ -834,7 +833,7 @@ async def reconcile_order_versions(
     **It does not stand down when a write chain owns the order tables**
     (DN-22b). The stand-down stopped the sync's mirror (which step 14's S14-09
     deleted with DuckDB's order writer), never the capture: the chain's writer
-    ships through `write_orders`' core, which captures in the same
+    captures in the same
     transaction, so a day with no version is still a broken writer — and this
     is the one liveness check on the one table nothing can rebuild, at the
     moment its writer changes hands.
@@ -885,8 +884,7 @@ async def reconcile_order_versions(
         )
         # Orders the archive does not cover at all. Should be impossible: the
         # baseline in revision 0010 seeded every row `bronze.orders` held, and
-        # every row written since goes through `write_orders`, which captures
-        # in the same transaction. That is exactly why it is worth asking — an
+        # every row written since is captured in its own transaction. That is exactly why it is worth asking — an
         # invariant with no known way to break is the one whose breach nobody
         # would otherwise notice.
         uncovered = await conn.fetch(
@@ -932,8 +930,8 @@ async def reconcile_order_versions(
                 f"creates ~48 orders a day and a new order has no previous "
                 f"version to match, so it always writes one. Every transition "
                 f"since then is lost and cannot be recovered — KeyCRM serves "
-                f"current state only. Check the mirror: the capture runs "
-                f"inside write_orders, so a failing mirror stops the archive."
+                f"current state only. Check the orders' write: the capture runs "
+                f"inside it (ks-rust-worker), so a failing write stops the archive."
             ),
         ))
 
@@ -967,7 +965,7 @@ async def reconcile_order_versions(
                 f"in the same transaction as its header, and the migration "
                 f"seeded a baseline for everything that predated it, so this "
                 f"should not be reachable. Something is writing bronze.orders "
-                f"without going through write_orders."
+                f"beside the Rust worker and pg_landing._write_order_rows."
             ),
         ))
 
