@@ -4,7 +4,7 @@
 -- NOT CREATED ON PRODUCTION until the owner says yes to it. Nothing runs this
 -- file on its own: no migration, no initdb script, no deploy step. CI runs it
 -- on its throwaway Postgres (.github/workflows/rust-pilot.yml, job `k1`), and
--- so does rust/harness/k1-ch-sync.sh, so the shadow ships as this role there
+-- so does rust/harness/k1-ch-sync.sh, so the worker ships as this role there
 -- and a grant it lacks fails there.
 --
 -- On the owner's yes, by hand, as the superuser, after the migrations — the
@@ -32,10 +32,10 @@
 -- * INSERT and UPDATE on `meta.mirror_state`, the stamp of each ship, and
 --   SELECT on it, which `ON CONFLICT ... DO UPDATE SET failures_since_ok =
 --   meta.mirror_state.failures_since_ok + 1` needs to read the row it
---   updates. Every row of it: Postgres grants by table. Which rows the worker
---   writes is the code's — `rust_shadow.*` for the shadow, the live
---   `clickhouse.*` only once the switch names Rust — and the nightly judge
---   (core/ch_rust_shadow.py) reads them.
+--   updates; the first ship after a start reads when the last good one was.
+--   Every row of it: Postgres grants by table. Which rows the worker writes is
+--   the code's: `clickhouse.*`, which the nightly judge of ClickHouse's copy
+--   reads (core/ch_rust_shadow.py), and the derivation's own.
 -- * The lease is `pg_try_advisory_lock`, which needs no grant, and so is the
 --   heavy-job lock of web's the live derivation holds on the same session.
 -- * What the live derivation writes (К3 step 4: Silver, Gold, the UTM verdicts,

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# К1's harness on one machine (plan, revision 4): Python's ch_sync and the
-# Rust worker's, one throwaway Postgres 17.2 and one ClickHouse 24.8,
-# compared with tolerance zero by tests/integration/test_rust_k1_ch_sync.py.
+# К1's harness on one machine (plan, revision 4): the Rust worker's ship of the
+# ClickHouse copy, on one throwaway Postgres 17.2 and one ClickHouse 24.8, held
+# to what Python's did with the same data before it was deleted
+# (tests/integration/test_rust_k1_ch_sync.py, tolerance zero).
 #
 #   rust/harness/k1-ch-sync.sh            build, run, tear down
 #   KEEP=1 rust/harness/k1-ch-sync.sh     leave the two stores running
@@ -80,8 +81,8 @@ docker run --rm --init --network "$net" -e TZ=UTC \
     -e KS_PG_DSN="postgresql://ks_app:$secret@$pg:5432/ks" \
     -v "$root:/app" -w /app "$PY_IMAGE" sh -c 'alembic upgrade head >/dev/null'
 
-# The worker's own logins, from the files production would run on the owner's
-# yes, so the shadow ships as them here and a grant they lack fails here.
+# The worker's own logins, from the files production's were made by, so it
+# ships as them here and a grant they lack fails here.
 echo "== the worker's logins"
 docker exec -i "$pg" psql -U postgres -d ks -q -v ON_ERROR_STOP=1 -v password="$secret" \
     -f - < "$root/deploy/rust/ks_rust_worker.sql"

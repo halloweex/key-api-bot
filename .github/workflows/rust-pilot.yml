@@ -14,9 +14,10 @@
 # against the ones the pilot was proven against
 # (tests/integration/golden/rust_trend_answers.json), so a Python change that
 # moves the trend fails in the pull request that made it. `k1` is the core's
-# first component (the plan, revision 4): Python's ch_sync and the Rust
-# worker's on one Postgres and one ClickHouse, tolerance zero, and the nightly
-# judge of the worker's shadow on what they shipped. `k2` is the second's: the
+# first component (the plan, revision 4): the ClickHouse copy the Rust worker
+# ships alone, held on one Postgres and one ClickHouse to what Python's ship
+# did with the same data before it was deleted, tolerance zero, and the nightly
+# judge on what it shipped. `k2` is the second's: the
 # eight landings the worker writes alone, held on one Postgres to what Python's
 # writers did with the same batches before they were deleted, tolerance zero.
 # `k3` is the third's: the derivation job, Python's into the
@@ -316,16 +317,20 @@ jobs:
         if: always()
         run: docker rm -f -v drift-pg || true
 
-  # К1, the core's first component (the plan, revision 4): Python's ch_sync and
-  # the Rust worker's on one Postgres and one ClickHouse, compared with
-  # tolerance zero, and the nightly judge of the worker's shadow
-  # (core/ch_rust_shadow.py) on what they shipped. rust/harness/k1-ch-sync.sh in
-  # CI's shape. The worker is the binary of Dockerfile.rust's `worker` stage,
-  # the image the deploy pushes, and it ships the shadow as its own two logins,
-  # made from deploy/rust/ks_rust_worker.sql and ks_rust_worker_clickhouse.sql,
-  # so a grant they lack fails here. A skip fails the job.
+  # К1, the core's first component (the plan, revision 4): the ClickHouse copy,
+  # which the Rust worker ships and nobody else. On one Postgres and one
+  # ClickHouse its statements, answers, state rows and tables are compared,
+  # tolerance zero, with what Python's ship did with the same data, recorded
+  # before it was deleted (tests/helpers/k1_golden.py); the nightly judge
+  # (core/ch_rust_shadow.py) reads what it shipped; and `ks-worker run` is
+  # started beside a copy an hour old and beside a fresh one.
+  # rust/harness/k1-ch-sync.sh in CI's shape. The worker is the binary of
+  # Dockerfile.rust's `worker` stage, the image the deploy pushes, and it ships
+  # as its own two logins, made from deploy/rust/ks_rust_worker.sql and
+  # ks_rust_worker_clickhouse.sql, so a grant they lack fails here. A skip
+  # fails the job.
   k1:
-    name: K1, Python against Rust, Postgres and ClickHouse
+    name: K1, the worker's ClickHouse copy
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
