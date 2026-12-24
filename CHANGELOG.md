@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.432
+
+- fix(dashboard): the goal bar's first of the month; one name for goods with no category
+
+
 ## 3.0.431
 
 - docs(sync): the order mark's stamp stands still on half a window
