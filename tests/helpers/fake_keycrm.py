@@ -39,12 +39,19 @@ class Answer:
     hangs: bool = False
     # Seconds before each tenth of it.
     drip: float = 0.0
+    # In chunks and without a length, as a server that packs as it goes.
+    chunked: bool = False
 
     @property
     def raw(self) -> bytes:
-        head = [f"HTTP/1.1 {self.status} Invented", f"Content-Length: {len(self.body)}"]
+        length, body = f"Content-Length: {len(self.body)}", self.body
+        if self.chunked:
+            parts = [part for part in (body[:99], body[99:]) if part]
+            length = "Transfer-Encoding: chunked"
+            body = b"".join(b"%x\r\n%b\r\n" % (len(part), part) for part in [*parts, b""])
+        head = [f"HTTP/1.1 {self.status} Invented", length]
         head += [f"{name}: {value}" for name, value in self.headers.items()]
-        return "\r\n".join([*head, "", ""]).encode("latin-1") + self.body
+        return "\r\n".join([*head, "", ""]).encode("latin-1") + body
 
 
 Change = Callable[[Answer], Answer]

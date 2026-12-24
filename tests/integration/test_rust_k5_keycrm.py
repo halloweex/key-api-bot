@@ -314,6 +314,9 @@ PASSING = {
     "cut short": lambda answer: replace(answer, sent=-9),
     "cut in the headers": lambda answer: replace(answer, sent=20),
     "closed unanswered": lambda answer: replace(answer, sent=0),
+    "chunks cut short": lambda answer: replace(answer, chunked=True, sent=-9),
+    # All of the text is there, and nothing that says so.
+    "chunks without the last": lambda answer: replace(answer, chunked=True, sent=-5),
     "spoiled gzip": _spoiled,
 }
 SILENT = {
@@ -361,7 +364,7 @@ def test_silence_is_a_failure_that_asks_for_five_seconds(asked, ending, failure,
     assert end["waits"] == [5.0] * min(times, 2)
 
 
-@pytest.mark.parametrize("scheme, queue, waiting", [("http", 0, 1), ("https", 9, 0)],
+@pytest.mark.parametrize("scheme, queue, waiting", [("http", 1, 2), ("https", 9, 0)],
                          ids=["no connection", "no handshake"])
 def test_silence_before_there_is_a_connection(scheme, queue, waiting, tmp_path):
     """Nobody takes a connection here: past a full queue the kernel does not
@@ -395,10 +398,13 @@ def test_nobody_listens(tmp_path):
     assert [end["end"] for end in ends] == ["connection"] * 5 + ["breaker"]
 
 
-def test_gzip_without_its_trailer_is_whole_to_both(tmp_path):
-    [end] = both([ask("products")], tmp_path, lambda crm: crm.on(
-        "page=2", lambda answer: replace(answer, body=answer.body[:-8])))
-    assert end["end"] == "whole"
+@pytest.mark.parametrize("change", [
+    lambda answer: replace(answer, chunked=True),
+    lambda answer: replace(answer, body=answer.body[:-8]),
+], ids=["in chunks", "gzip without its trailer"])
+def test_these_answers_are_whole_to_both(change, tmp_path):
+    [end] = both([ask("products")], tmp_path, lambda crm: crm.on("page=2", change))
+    assert (end["end"], len(end["found"]), end["waits"]) == ("whole", 120, [])
 
 
 # ─── A listing that changes while it is read ─────────────────────────────────
@@ -534,6 +540,15 @@ def test_where_python_ends_in_silence(what, asked, ending, tmp_path):
     assert (rust["end"], rust["page"]) == (in_rust, int(ending[-1])), rust["error"]
 
 
+def test_an_empty_answer_says_nothing_of_keycrms_health(tmp_path):
+    """Python calls it a success, and its five failures in a row begin again."""
+    asked, script = [ask("users")] * 7, _in_turn((12, DOWN), (1, _body("")), (3, DOWN))
+    python, rust = ([end["end"] for end in run(client, asked, script, {}, tmp_path)["ends"]]
+                    for client in ("python", "rust"))
+    assert python == ["connection"] * 4 + ["whole", "connection", "whole"]
+    assert rust == ["connection"] * 4 + ["data", "connection", "breaker"]
+
+
 @pytest.mark.parametrize("what", ["an empty body", "a list alone", "no data"])
 def test_what_is_no_record_is_not_handed_over_as_one(what, tmp_path):
     change = SILENCE_IN_PYTHON[what][0]
@@ -548,18 +563,19 @@ def test_what_is_no_record_is_not_handed_over_as_one(what, tmp_path):
     assert [(n, failure["end"]) for n, failure in rust[1]["failed"]] == [(2, "data")]
 
 
-@pytest.mark.parametrize("change, bounds, ended", [
+@pytest.mark.parametrize("ending, change, bounds, ended", [
     # Python waits as long as something comes, and reads as much as there is.
-    (lambda answer: replace(answer, drip=0.1), {"silence_s": 0.5, "attempt_s": 0.6}, "connection"),
-    (WELL, {"body": 1500}, "data"),
-    (lambda answer: replace(answer, headers={}, body=gzip.decompress(answer.body)), {"body": 1500}, "data"),
+    ("page=2", lambda answer: replace(answer, drip=0.1), {"silence_s": 0.5, "attempt_s": 0.6}, "connection"),
+    # The first page: were its own bound not kept, the second would meet the other.
+    ("page=1", WELL, {"body": 1500}, "data"),
+    ("page=1", lambda answer: replace(answer, headers={}, body=gzip.decompress(answer.body)),
+     {"body": 1500}, "data"),
 ], ids=["too slow", "too large unpacked", "too large as sent"])
-def test_the_two_bounds_python_lacks(change, bounds, ended, tmp_path):
-    python, rust = (run(client, [ask("products")], lambda crm: crm.on("page=2", change, 3), bounds,
+def test_the_two_bounds_python_lacks(ending, change, bounds, ended, tmp_path):
+    python, rust = (run(client, [ask("products")], lambda crm: crm.on(ending, change, 3), bounds,
                         tmp_path)["ends"][0] for client in ("python", "rust"))
     assert (python["end"], len(python["found"])) == ("whole", 120)
-    # The first page is within them: it is smaller than the second.
-    assert (rust["end"], rust["page"]) == (ended, 2 if "attempt_s" in bounds else 1)
+    assert (rust["end"], rust["page"]) == (ended, int(ending[-1]))
 
 
 # ─── The address, the certificate and the key ────────────────────────────────
