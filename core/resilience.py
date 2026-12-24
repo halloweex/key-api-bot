@@ -50,13 +50,15 @@ class CircuitBreaker:
     States:
     - CLOSED: Normal operation, requests pass through
     - OPEN: Circuit is tripped, requests fail immediately
-    - HALF_OPEN: Testing if service recovered
+    - HALF_OPEN: Testing if service recovered, one more trial every
+      `recovery_timeout` until one of them ends in a verdict
     """
     config: CircuitBreakerConfig = field(default_factory=CircuitBreakerConfig)
     state: CircuitState = CircuitState.CLOSED
     failure_count: int = 0
     last_failure_time: float = 0
     half_open_attempts: int = 0
+    half_open_since: float = 0
 
     def __post_init__(self):
         self._lock = asyncio.Lock()
@@ -73,10 +75,18 @@ class CircuitBreaker:
                     logger.info("Circuit breaker entering half-open state")
                     self.state = CircuitState.HALF_OPEN
                     self.half_open_attempts = 0
+                    self.half_open_since = time.time()
                     return True
                 return False
 
             if self.state == CircuitState.HALF_OPEN:
+                # A trial can end without a verdict: a 4xx, a 200 that is not
+                # JSON and a cancelled request record neither success nor
+                # failure. Waiting for one that would never come, the breaker
+                # refused every request until the process restarted.
+                if time.time() - self.half_open_since >= self.config.recovery_timeout:
+                    self.half_open_attempts = 0
+                    self.half_open_since = time.time()
                 # Allow limited requests in half-open
                 if self.half_open_attempts < self.config.half_open_requests:
                     self.half_open_attempts += 1
