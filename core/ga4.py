@@ -304,7 +304,7 @@ def _raise_unless_ok(response: httpx.Response) -> None:
 # counts. Measured on 2026-12-10: one request of two events by minute, cut to
 # two countries, cost about 60 of the property's 200 000 realtime tokens a day.
 
-REALTIME_API = "https://analyticsdata.googleapis.com/v1beta"
+API_V1BETA = "https://analyticsdata.googleapis.com/v1beta"
 #: How far back a standard property's realtime report reaches, in minutes.
 REALTIME_MINUTES = 30
 
@@ -347,6 +347,23 @@ def parse_realtime(payload: Dict[str, Any]) -> Dict[int, Dict[str, int]]:
     return out
 
 
+async def _report(
+    client: httpx.AsyncClient, token: str, method: str, body: Dict[str, Any],
+) -> Dict[str, Any]:
+    """One v1beta report of the property."""
+    try:
+        response = await client.post(
+            f"{API_V1BETA}/properties/{property_id()}:{method}",
+            json=body,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=TIMEOUT_S,
+        )
+    except httpx.HTTPError as exc:
+        raise GA4Unavailable(f"GA4 unreachable: {type(exc).__name__}") from exc
+    _raise_unless_ok(response)
+    return response.json()
+
+
 async def run_realtime(
     client: httpx.AsyncClient,
     token: str,
@@ -354,15 +371,88 @@ async def run_realtime(
     countries: Optional[Sequence[str]] = None,
 ) -> Dict[int, Dict[str, int]]:
     """The last 30 minutes of ``events``, parsed by ``parse_realtime``."""
-    url = f"{REALTIME_API}/properties/{property_id()}:runRealtimeReport"
-    try:
-        response = await client.post(
-            url,
-            json=realtime_request(events, countries),
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=TIMEOUT_S,
-        )
-    except httpx.HTTPError as exc:
-        raise GA4Unavailable(f"GA4 unreachable: {type(exc).__name__}") from exc
-    _raise_unless_ok(response)
-    return parse_realtime(response.json())
+    return parse_realtime(await _report(
+        client, token, "runRealtimeReport", realtime_request(events, countries)))
+
+
+# ─── People on a page ───────────────────────────────────────────────────────
+#
+# What is above counts events; these count visitors, each once over the range
+# asked: ``activeUsers`` live, ``totalUsers`` over whole days. The live report
+# has no page address, only the title (``unifiedScreenName``). The daily one
+# has the host and the path, and runs behind: on 2026-12-24 its last minute at
+# 18:43 was 16:34.
+
+def _string_filter(field: str, value: str, match: str = "EXACT") -> Dict[str, Any]:
+    return {"filter": {"fieldName": field, "stringFilter": {
+        "matchType": match, "value": value, "caseSensitive": True}}}
+
+
+def _all_of(expressions: Sequence[Dict[str, Any]],
+            countries: Optional[Sequence[str]]) -> Dict[str, Any]:
+    both = list(expressions)
+    if countries:
+        both.append({"filter": {
+            "fieldName": "country", "inListFilter": {"values": list(countries)},
+        }})
+    return {"andGroup": {"expressions": both}}
+
+
+def live_people_request(
+    titles: str, countries: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """The body of a realtime report: visitors of the last 30 minutes on pages
+    whose whole title matches the regular expression ``titles``."""
+    return {
+        "metrics": [{"name": "activeUsers"}],
+        "dimensionFilter": _all_of(
+            [_string_filter("unifiedScreenName", titles, "FULL_REGEXP")], countries),
+        "minuteRanges": [{"startMinutesAgo": REALTIME_MINUTES - 1, "endMinutesAgo": 0}],
+    }
+
+
+def people_request(
+    host: str, path: str, start: date, end: date,
+    countries: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """The body of a report over whole days: visitors of ``start..end`` on
+    ``host``, on paths that begin with ``path``."""
+    return {
+        "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
+        "metrics": [{"name": "totalUsers"}],
+        "dimensionFilter": _all_of(
+            [_string_filter("hostName", host),
+             _string_filter("pagePath", path, "BEGINS_WITH")], countries),
+    }
+
+
+def parse_people(payload: Dict[str, Any]) -> int:
+    """The one number of a report without dimensions; no row means nobody."""
+    rows = payload.get("rows") or []
+    cells = rows[0].get("metricValues", []) if rows else []
+    return int(float(cells[0].get("value", 0))) if cells else 0
+
+
+async def run_live_people(
+    client: httpx.AsyncClient,
+    token: str,
+    titles: str,
+    countries: Optional[Sequence[str]] = None,
+) -> int:
+    """Visitors of the last 30 minutes on pages titled ``titles``."""
+    return parse_people(await _report(
+        client, token, "runRealtimeReport", live_people_request(titles, countries)))
+
+
+async def run_people(
+    client: httpx.AsyncClient,
+    token: str,
+    host: str,
+    path: str,
+    start: date,
+    end: date,
+    countries: Optional[Sequence[str]] = None,
+) -> int:
+    """Visitors of ``start..end`` on ``host``, on paths beginning ``path``."""
+    return parse_people(await _report(
+        client, token, "runReport", people_request(host, path, start, end, countries)))
