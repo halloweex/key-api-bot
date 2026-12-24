@@ -30,6 +30,8 @@ def _healthy_payload():
             "reconciliation_pg": {"last_success_at": "2026-08-08T05:30:00+03:00", "age_seconds": 50400},
             # …and its ClickHouse half (OD-08 (a)).
             "reconciliation_ch": {"last_success_at": "2026-08-08T05:30:00+03:00", "age_seconds": 50400},
+            # The night's verdict on ClickHouse's copy (core/ch_rust_shadow.py).
+            "rust_shadow": {"last_success_at": "2026-08-08T01:15:00+03:00", "age_seconds": 65700},
         },
         # The Postgres copy of landing. Absent, `run_canary` reports
         # `mirror_block_missing` — that is the point of the block, and it is

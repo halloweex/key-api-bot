@@ -391,19 +391,20 @@ class TestThroughTheScheduler:
 
         monkeypatch.delenv(job_lease.LEASES_ENV, raising=False)
         monkeypatch.setattr(pg, "_pool", None)   # its own pool, closed below
+        job = _probe_job()
         s = BackgroundScheduler()
         await s.start()
         try:
-            lease = await s.claim_job_run("ch_sync")
+            lease = await s.claim_job_run(job)
             assert lease.guarded
         finally:
             s.shutdown(wait=False)
             await pg.close_pool()
         async with _session() as other:
             deadline = time.monotonic() + 5
-            while not await _try_lock(other, "ch_sync") and time.monotonic() < deadline:
+            while not await _try_lock(other, job) and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
-            assert await other.fetchval(job_lease.UNLOCK_SQL, job_lease.lease_key("ch_sync"))
+            assert await other.fetchval(job_lease.UNLOCK_SQL, job_lease.lease_key(job))
 
 
 # ─── The lease alone, for code that writes what a job writes ──────────────────
@@ -415,8 +416,8 @@ class TestTheLeaseAlone:
         await _write_switch(job, "rust")
         try:
             async with _leases() as leases, _session() as other:
-                lease = await _scheduler(leases).claim_job_lease(job)
-                assert lease.guarded
+                lease = await leases.claim_lease(job)
+                assert isinstance(lease, job_lease.Lease) and lease.guarded
                 assert await _try_lock(other, job) is False
                 await lease.release()
                 assert await _try_lock(other, job) is True
@@ -428,70 +429,10 @@ class TestTheLeaseAlone:
         job = _probe_job()
         async with _session("ks-rust-worker") as holder, _leases() as leases:
             assert await _try_lock(holder, job)
-            with pytest.raises(job_lease.RunsElsewhere) as refused:
-                await _scheduler(leases).claim_job_lease(job)
-        assert refused.value.decision.reason == job_lease.LEASE_HELD
-        assert refused.value.decision.detail["holder_application"] == "ks-rust-worker"
-
-
-class TestTheClickHouseComparison:
-    """The daily comparison ships Silver and derives Gold into `ch_sync`'s
-    tables, so it holds `ch_sync`'s lease, and it reads Postgres' Silver and
-    then its Gold, so it holds the derivation's (К3 step 4): the real job, its
-    checks stubbed (`tests/helpers/mirror_landing.py`), its leases real."""
-
-    @pytest.mark.parametrize("job", ["ch_sync", "pg_warehouse_derive"])
-    @pytest.mark.asyncio
-    async def test_while_another_process_runs_either_job_nothing_is_shipped(
-            self, monkeypatch, job):
-        from core import scheduler as scheduler_module
-        from tests.helpers.mirror_landing import _run
-
-        monkeypatch.setattr(scheduler_module, "CH_SYNC_LEASE_RETRY_S", 0)
-        mocks: dict = {}
-        async with _session("ks-rust-worker") as holder, _leases() as leases, \
-                _session() as after:
-            assert await _try_lock(holder, job)
-            monkeypatch.setattr(scheduler_module.BackgroundScheduler, "_leases", leases)
-            persisted, _, _ = await _run({}, mocks=mocks)
-            [other] = {"ch_sync", "pg_warehouse_derive"} - {job}
-            assert await _try_lock(after, other), "the lease it had was kept"
-        assert mocks["reconcile_clickhouse"].await_count == 0
-        [unwatched] = [i for i in persisted["issues"]
-                       if i.check_name == "gold_values_unwatched"]
-        assert f"{job} held its lease" in unwatched.description
-        assert "ks-rust-worker" in unwatched.description
-        assert persisted["error_message"] is None   # a verdict, not a raise
-
-    @pytest.mark.asyncio
-    async def test_otherwise_it_ships_holding_both_leases_and_gives_them_back(
-            self, monkeypatch):
-        """Kills: a derivation committing, in the worker, between the Silver
-        the comparison ships and the Gold it compares it with."""
-        from core import scheduler as scheduler_module
-        from tests.helpers.mirror_landing import _run
-
-        jobs = ("ch_sync", "pg_warehouse_derive")
-        taken_by_another_meanwhile = []
-
-        async def ship_and_compare():
-            async with _session() as other:
-                taken_by_another_meanwhile.extend(
-                    [await _try_lock(other, job) for job in jobs])
-            return []
-
-        mocks: dict = {}
-
-        def look_from_another_process():
-            mocks["reconcile_clickhouse"].side_effect = ship_and_compare
-
-        async with _leases() as leases, _session() as after:
-            monkeypatch.setattr(scheduler_module.BackgroundScheduler, "_leases", leases)
-            await _run({}, mocks=mocks, hook=look_from_another_process)
-            assert taken_by_another_meanwhile == [False, False]
-            for job in jobs:
-                assert await _try_lock(after, job) is True
-                assert await after.fetchval(job_lease.UNLOCK_SQL, job_lease.lease_key(job))
+            refused = await leases.claim_lease(job)
+        assert isinstance(refused, job_lease.NotRunHere)
+        assert refused.reason == job_lease.LEASE_HELD
+        assert refused.detail["holder_application"] == "ks-rust-worker"
 
 
 # ─── The admin levers that run a job's body themselves ────────────────────────
@@ -576,52 +517,76 @@ def _cli():
     return module
 
 
+# A job web runs and no other test leases.
+JOB = "dq_digest"
+
+
 class TestTheCli:
     @pytest.mark.asyncio
     async def test_it_switches_a_job_to_rust_and_back(self, capsys):
         cli = _cli()
         try:
-            assert await cli.run(["set", "ch_sync", "rust"]) == 0
+            assert await cli.run(["set", JOB, "rust"]) == 0
             async with _leases() as python:
-                decision = await python.claim("ch_sync")
+                decision = await python.claim(JOB)
                 assert isinstance(decision, job_lease.NotRunHere)
                 assert decision.reason == job_lease.EXECUTED_BY_RUST
 
             capsys.readouterr()
             assert await cli.run(["show"]) == 0
             [line] = [ln for ln in capsys.readouterr().out.splitlines()
-                      if ln.startswith("ch_sync ")]
+                      if ln.startswith(f"{JOB} ")]
             assert line.split()[1:3] == ["rust", "rust"]
 
-            assert await cli.run(["set", "ch_sync", "python"]) == 0
+            assert await cli.run(["set", JOB, "python"]) == 0
             async with _leases() as python:
-                lease = await python.claim("ch_sync")
+                lease = await python.claim(JOB)
                 assert isinstance(lease, job_lease.Lease) and lease.guarded
                 await lease.release()
         finally:
-            await _clear_switch("ch_sync")
+            await _clear_switch(JOB)
 
     @pytest.mark.asyncio
     async def test_setting_what_the_row_says_leaves_it_and_its_time_alone(self, capsys):
         """The time is when the job changed hands: `show` prints it as "since",
         and the derivation's watch and night count from it. Mutation: write the
         row whatever it said."""
-        cli, key = _cli(), job_lease.switch_key("ch_sync")
+        cli, key = _cli(), job_lease.switch_key(JOB)
         row = "SELECT value, updated_at FROM meta.chain_watermarks WHERE key = $1"
         try:
             async with _session() as conn:
-                assert await cli.run(["set", "ch_sync", "rust"]) == 0
+                assert await cli.run(["set", JOB, "rust"]) == 0
                 since = await conn.fetchval(
                     "UPDATE meta.chain_watermarks SET updated_at = now() - interval '3 days' "
                     "WHERE key = $1 RETURNING updated_at", key)
                 capsys.readouterr()
-                assert await cli.run(["set", "ch_sync", "rust"]) == 0
+                assert await cli.run(["set", JOB, "rust"]) == 0
                 assert tuple(await conn.fetchrow(row, key)) == ("rust", since)
                 assert "'rust' already" in capsys.readouterr().out
 
-                assert await cli.run(["set", "ch_sync", "python"]) == 0
+                assert await cli.run(["set", JOB, "python"]) == 0
                 value, moved = await conn.fetchrow(row, key)
                 assert value == "python" and moved > since
+        finally:
+            await _clear_switch(JOB)
+
+    @pytest.mark.asyncio
+    async def test_ch_sync_is_listed_and_has_no_way_back_here(self, capsys):
+        """The worker reads the row before every ship, so it stays and is
+        shown; saying python there would stop the one ship there is. Mutation:
+        refuse nothing, or drop the job from the list with its Python body."""
+        cli = _cli()
+        try:
+            assert await cli.run(["set", "ch_sync", "rust"]) == 0
+            capsys.readouterr()
+            assert await cli.run(["set", "ch_sync", "python"]) == 2
+            refused = capsys.readouterr().err
+            assert "keycrm-web:3.0.426" in refused and "job_executor.py" in refused
+
+            assert await cli.run(["show"]) == 0
+            [line] = [ln for ln in capsys.readouterr().out.splitlines()
+                      if ln.startswith("ch_sync ")]
+            assert line.split()[1:3] == ["rust", "rust"]
         finally:
             await _clear_switch("ch_sync")
 

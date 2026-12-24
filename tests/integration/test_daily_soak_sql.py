@@ -124,25 +124,27 @@ class TestTheFiles:
         assert without_layer_runs(*HISTORY_CHECKS[0]) == \
             without_layer_runs(*HISTORY_CHECKS[1])
 
-    def test_d8s_blind_checks_are_every_warn_the_clickhouse_comparison_files(self):
-        """D8 reads a finding that only says ClickHouse did not compare as
-        UNKNOWN, not as a disagreement (OD-08 review). The list is derived:
-        `gold_values_unwatched` and every WARN `reconcile_clickhouse` files
-        itself — each is ClickHouse saying it could not look."""
+    def test_d8s_blind_checks_are_every_name_for_a_night_that_did_not_look(self):
+        """D8 reads a finding that only says ClickHouse was not compared as
+        UNKNOWN, not as a disagreement (OD-08 review). The list is derived from
+        the night's judge: `gold_values_unwatched`, and every WARN filed where
+        the comparison is made or given up, `judge` and `run_nightly` — not the
+        worker's own rows (`liveness`), whose WARNs are findings."""
         import ast
         import inspect
 
-        from core import ch_silver
+        from core import ch_rust_shadow, ch_silver
 
-        tree = ast.parse(inspect.getsource(ch_silver.reconcile_clickhouse))
         warns = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                kws = {k.arg: k.value for k in node.keywords}
-                name, sev = kws.get("check_name"), kws.get("severity")
-                if (isinstance(name, ast.Constant) and isinstance(sev, ast.Attribute)
-                        and sev.attr == "WARN"):
-                    warns.add(name.value)
+        for function in (ch_rust_shadow.judge, ch_rust_shadow.run_nightly):
+            for node in ast.walk(ast.parse(inspect.getsource(function))):
+                if isinstance(node, ast.Call):
+                    kws = {k.arg: k.value for k in node.keywords}
+                    name, sev = kws.get("check_name"), kws.get("severity")
+                    if isinstance(sev, ast.Attribute) and sev.attr == "WARN":
+                        assert isinstance(name, ast.Name), ast.dump(node)
+                        warns.add(getattr(ch_rust_shadow, name.id))
+        assert len(warns) == 2, warns
         sql = _uncommented((SQL_DIR / "09_d8_mirror_landing.sql").read_text(encoding="utf-8"))
         block = re.search(r"blind_checks AS \((.*?)\n\),", sql, flags=re.S).group(1)
         assert set(re.findall(r"'(\w+)'", block)) == warns | {ch_silver.GOLD_UNWATCHED}
@@ -523,22 +525,99 @@ class TestD9Alerts:
         assert (v, detail) == ("PASS", "nothing firing, nothing resolved in 24 h")
 
 
+# The two runs D8 judges at the fixed noon: this morning's, and last night's
+# verdict on ClickHouse's copy.
+D8_TODAY_0730 = datetime(2030, 6, 5, 7, 30, tzinfo=KYIV)
+D8_LAST_NIGHT = datetime(2030, 6, 5, 1, 15, tzinfo=KYIV)
+
+
+async def d8_night(conn, run_id, *findings, started_at=D8_LAST_NIGHT, error=None):
+    """A run of the night's judge: `findings` are (name, table, severity)."""
+    await dq_run(conn, run_id, layer="rust_shadow", started_at=started_at, error=error)
+    for name, table, severity in findings:
+        await dq_issue(conn, run_id, name, table=table, severity=severity)
+
+
+NOT_COMPARED = ("gold_values_unwatched", "gold.daily_revenue", "CRITICAL")
+
+
 @needs_pg
 class TestD8JudgesTheRun:
-    """D8 reads the 07:30 `mirror_landing` run out of the journal itself. It
-    read an hourly copy and gated on the copy's freshness until step 14's
-    S14-20 (the copy-freshness tests went with the gate)."""
+    """D8 reads the 07:30 `mirror_landing` run and the night's verdict on
+    ClickHouse's copy out of the journal itself. It read an hourly copy and
+    gated on the copy's freshness until step 14's S14-20 (the copy-freshness
+    tests went with the gate)."""
 
-    TODAY_0730 = datetime(2030, 6, 5, 7, 30, tzinfo=KYIV)
+    FILE = "09_d8_mirror_landing.sql"
 
     async def _clean_mirror_landing_run(self, conn):
-        await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing", started_at=self.TODAY_0730)
+        await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing", started_at=D8_TODAY_0730)
+        await d8_night(conn, DQ_RUN_IDS[1])
 
     @pytest.mark.asyncio
-    async def test_a_clean_run_passes_d8(self, pool):
+    async def test_a_clean_day_passes_d8(self, pool):
         async with scenario(pool) as conn:
             await self._clean_mirror_landing_run(conn)
-            v, detail = await verdict(conn, "09_d8_mirror_landing.sql")
+            v, detail = await verdict(conn, self.FILE)
+        assert v == "PASS" and "ClickHouse's copy judged" in detail, detail
+
+    @pytest.mark.asyncio
+    async def test_a_night_nobody_judged_fails_d8(self, pool):
+        """Yesterday's verdict is no answer for last night. Mutation: drop
+        `n_copy_runs` from the verdict, or the night's start from `copy_run`."""
+        async with scenario(pool) as conn:
+            await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing",
+                         started_at=D8_TODAY_0730)
+            await d8_night(conn, DQ_RUN_IDS[1],
+                           started_at=D8_LAST_NIGHT - timedelta(days=1))
+            v, detail = await verdict(conn, self.FILE)
+        assert v == "FAIL", detail
+        assert "nothing judged ClickHouse's copy since 05.06 01:00 Kyiv" in detail, detail
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name, table", [
+        ("ch_silver_roundtrip", "silver.orders"),
+        ("ch_engines_gold_mismatch", "gold.daily_revenue"),
+        ("rust_live_stale", "silver.orders")])
+    async def test_what_the_night_found_fails_d8(self, pool, name, table):
+        async with scenario(pool) as conn:
+            await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing",
+                         started_at=D8_TODAY_0730)
+            await d8_night(conn, DQ_RUN_IDS[1], (name, table, "CRITICAL"))
+            v, detail = await verdict(conn, self.FILE)
+        assert v == "FAIL" and f"finding(s) on the derived tables: {name}" in detail, detail
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hour, minute, night_of, v", [
+        (5, 4, 4, "PASS"), (5, 5, 4, "FAIL"), (5, 5, 5, "PASS")])
+    async def test_a_night_still_running_is_judged_by_the_one_before(
+            self, pool, hour, minute, night_of, v):
+        """The last attempt fires at 04:55; until 05:05 the night before is the
+        newest there is a verdict to expect of. (Before 07:45 the morning run
+        judged is yesterday's.)"""
+        async with scenario(pool) as conn:
+            await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing",
+                         started_at=D8_TODAY_0730 - timedelta(days=1))
+            await d8_night(conn, DQ_RUN_IDS[1],
+                           started_at=D8_LAST_NIGHT.replace(day=night_of))
+            got, detail = await verdict(
+                conn, self.FILE, now=datetime(2030, 6, 5, hour, minute, tzinfo=KYIV))
+        assert got == v, detail
+
+    @pytest.mark.asyncio
+    async def test_a_verdict_after_a_blind_night_is_the_one_read(self, pool):
+        """The night could not compare; a run asked for at ten did, and one at
+        eleven came before the next ship. Mutation: read the newest run."""
+        async with scenario(pool) as conn:
+            await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing",
+                         started_at=D8_TODAY_0730)
+            await d8_night(conn, DQ_RUN_IDS[1], NOT_COMPARED, error="not compared",
+                           started_at=D8_LAST_NIGHT.replace(hour=4, minute=55))
+            await d8_night(conn, DQ_RUN_IDS[2], started_at=D8_LAST_NIGHT.replace(hour=10))
+            await d8_night(conn, DQ_RUN_IDS[2] + 1,
+                           ("ch_reconcile_pending", "silver.orders", "WARN"),
+                           error="not compared", started_at=D8_LAST_NIGHT.replace(hour=11))
+            v, detail = await verdict(conn, self.FILE)
         assert v == "PASS", detail
 
     @pytest.mark.asyncio
@@ -831,45 +910,47 @@ class TestReconciliationChHistory(TestReconciliationPgHistory):
 class TestD8ABlindComparisonIsNotADisagreement:
     """OD-08 review, fifth finding: `gold_values_unwatched` is filed on
     `gold.daily_revenue`, which D8 counted as a disagreement between the two
-    stores and marked FAIL. It says only that ClickHouse did not compare; the
+    stores and marked FAIL. It says only that ClickHouse was not compared; the
     soak's rule for a check that could not see is UNKNOWN. Mutation: drop the
     `blind` branch of the verdict and the first two read FAIL."""
 
-    TODAY_0730 = datetime(2030, 6, 5, 7, 30, tzinfo=KYIV)
+    FILE = "09_d8_mirror_landing.sql"
 
-    async def _run_with(self, conn, *findings):
-        await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing", started_at=self.TODAY_0730)
-        for name, table in findings:
-            await dq_issue(conn, DQ_RUN_IDS[0], name, table=table)
+    async def _night_with(self, conn, *findings, error="the copy was not compared"):
+        await dq_run(conn, DQ_RUN_IDS[0], layer="mirror_landing", started_at=D8_TODAY_0730)
+        await d8_night(conn, DQ_RUN_IDS[1], *findings, error=error,
+                       started_at=D8_LAST_NIGHT.replace(hour=4, minute=55))
 
     @pytest.mark.asyncio
-    async def test_no_ks_ch_url_is_unknown_not_a_disagreement(self, pool):
+    async def test_a_copy_never_comparable_is_unknown_not_a_disagreement(self, pool):
         """The reviewer's reproduction: the one finding, on gold.daily_revenue."""
         async with scenario(pool) as conn:
-            await self._run_with(conn, ("gold_values_unwatched", "gold.daily_revenue"))
-            v, detail = await verdict(conn, "09_d8_mirror_landing.sql")
+            await self._night_with(conn, NOT_COMPARED)
+            v, detail = await verdict(conn, self.FILE)
         assert v == "UNKNOWN", detail
-        assert "ClickHouse did not compare Gold (gold_values_unwatched WARN)" in detail
+        assert "ClickHouse did not compare Gold (gold_values_unwatched CRITICAL)" in detail
         assert "finding(s) on the derived tables" not in detail
 
     @pytest.mark.asyncio
     async def test_a_clickhouse_outage_is_unknown(self, pool):
         """An outage files the WARN about ClickHouse on silver.orders beside it."""
         async with scenario(pool) as conn:
-            await self._run_with(conn, ("ch_silver_unreachable", "silver.orders"),
-                                 ("gold_values_unwatched", "gold.daily_revenue"))
-            v, detail = await verdict(conn, "09_d8_mirror_landing.sql")
+            await self._night_with(conn, ("ch_silver_unreachable", "silver.orders", "WARN"),
+                                   NOT_COMPARED)
+            v, detail = await verdict(conn, self.FILE)
         assert v == "UNKNOWN", detail
-        assert "ch_silver_unreachable WARN, gold_values_unwatched WARN" in detail
+        assert "ch_silver_unreachable WARN, gold_values_unwatched CRITICAL" in detail
 
     @pytest.mark.asyncio
     async def test_a_disagreement_beside_a_blind_spot_still_fails(self, pool):
+        """A Silver that differs settles the night whether or not Gold could be
+        compared beside it."""
         async with scenario(pool) as conn:
-            await self._run_with(conn, ("gold_cell_values", "gold.daily_revenue"),
-                                 ("gold_values_unwatched", "gold.daily_revenue"))
-            v, detail = await verdict(conn, "09_d8_mirror_landing.sql")
+            await self._night_with(conn, ("ch_silver_roundtrip", "silver.orders", "CRITICAL"),
+                                   NOT_COMPARED, error=None)
+            v, detail = await verdict(conn, self.FILE)
         assert v == "FAIL", detail
-        assert "1 finding(s) on the derived tables: gold_cell_values" in detail
+        assert "1 finding(s) on the derived tables: ch_silver_roundtrip" in detail
         assert "gold_values_unwatched" not in detail
 
 

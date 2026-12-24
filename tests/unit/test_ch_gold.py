@@ -1,24 +1,19 @@
-"""What is left of step 4 of «Одна бронза»: ClickHouse Gold's shape and codec.
+"""What is left of step 4 of «Одна бронза»: ClickHouse Gold as Python reads it.
 
 The copy mode — `ship_gold`, `reconcile_ch_gold` and their five `ch_gold_*`
-conditions — was deleted by the owner's decision O11 (a) (2026-11-11); step 5's
-derivation (`core/ch_silver.py`) had superseded it and nothing ran it. What
-stays is the table's DDL and the TSV codec typed to it, which the derivation
-and the engines' comparison import, so their tests stay: the wire format gets a
-round-trip test because it is the one place where every column's type is
-decided by hand.
+conditions — was deleted by the owner's decision O11 (a) (2026-11-11), and the
+derivation that superseded it is the Rust worker's since К1's last step. What
+stays is the TSV codec the night's comparison reads the table with, typed by
+hand, so it is held to rows written as ClickHouse writes them
+(`tests/helpers/ch_copy.py`) and to the table the worker creates.
 """
 from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
 
-from core.ch_gold import (
-    COLUMNS,
-    _TABLE_DDL,
-    parse_tsv,
-    render_tsv,
-)
+from core.ch_gold import COLUMNS, _GOLD_TYPES, parse_tsv
+from tests.helpers import ch_copy
 from tests.helpers.recon_chains_ddl import declared_columns
 
 
@@ -41,6 +36,10 @@ def _row(**overrides):
     return tuple(base[c] for c in COLUMNS)
 
 
+def _written(rows) -> str:
+    return ch_copy.render_tsv(rows, COLUMNS, _GOLD_TYPES).decode("utf-8")
+
+
 class TestTheWireFormat:
     def test_round_trip_is_identity(self):
         rows = [
@@ -48,34 +47,33 @@ class TestTheWireFormat:
             _row(sales_type="b2b", source_id=None, revenue=Decimal("0.00")),
             _row(date=date(2024, 1, 1), sales_type="exhibition", source_id=5),
         ]
-        assert parse_tsv(render_tsv(rows).decode("utf-8")) == rows
+        assert parse_tsv(_written(rows)) == rows
 
-    def test_null_source_id_is_backslash_n(self):
-        line = render_tsv([_row(source_id=None)]).decode("utf-8")
-        assert "\\N" in line.split("\t")[2]
+    def test_a_roll_up_s_source_is_read_as_none(self):
+        line = _written([_row(source_id=None)])
+        assert line.split("\t")[2] == "\\N"
+        assert parse_tsv(line)[0][COLUMNS.index("source_id")] is None
 
     def test_decimals_survive_as_decimals(self):
-        (row,) = parse_tsv(render_tsv([_row()]).decode("utf-8"))
+        (row,) = parse_tsv(_written([_row()]))
         assert isinstance(row[COLUMNS.index("revenue")], Decimal)
         assert row[COLUMNS.index("avg_order_value")] == Decimal("35284.75")
 
-    def test_escaping_is_written_even_for_data_that_never_needs_it(self):
+    def test_an_escaped_value_is_read_back_whole(self):
         hostile = _row(sales_type="re\ttail\\n")
-        (back,) = parse_tsv(render_tsv([hostile]).decode("utf-8"))
+        (back,) = parse_tsv(_written([hostile]))
         assert back == hostile
 
-    def test_empty_set_renders_empty_body(self):
-        assert render_tsv([]) == b""
+    def test_an_empty_table_is_no_rows(self):
         assert parse_tsv("") == []
 
 
-class TestTheDDLAndTheColumnListAgree:
-    """The derivation inserts COLUMNS by name into the table this DDL creates,
-    live and staging, and the comparison reads them back by name: a column
-    the DDL lacks fails every hourly derivation, one only the DDL has is
-    written by nothing. Compared as a set, so the statement's layout, types
-    and column order stay its own. On a real ClickHouse the whole path runs
-    in `tests/integration/test_own_entity_not_revenue.py::TestClickHouse`."""
+class TestTheTableAndTheColumnListAgree:
+    """The worker inserts the columns by name into the table its DDL creates,
+    live and staging, and the comparison reads COLUMNS back by name: one the
+    table lacks fails every night, one only the table has is judged by
+    nothing. Compared as a set, so the statement's layout, types and column
+    order stay its own."""
 
-    def test_the_table_declares_exactly_the_shipped_columns(self):
-        assert declared_columns(_TABLE_DDL.format(name="gold.daily_revenue")) == set(COLUMNS)
+    def test_the_table_declares_exactly_the_columns_read(self):
+        assert declared_columns(ch_copy.gold_ddl()) == set(COLUMNS)

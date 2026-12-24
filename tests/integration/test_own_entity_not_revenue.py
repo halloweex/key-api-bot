@@ -358,10 +358,12 @@ class TestTheNameRuleInPostgres:
 #
 # ClickHouse never recomputes the rule: it receives Silver as Postgres stored
 # it and derives its own Gold from `GOLD_MEASURES` over the copied column. So
-# what has to hold is that the round trip carries the column, and that the
-# two engines' Gold then agree cell for cell with the entity out of both.
-# Skipped without `KS_CH_URL` (no ClickHouse in CI); point it at a throwaway
-# 24.8 server, production's version.
+# what has to hold is that the copy carries the column, and that the two
+# engines' Gold then agree cell for cell with the entity out of both. The copy
+# is made here by the worker's own statements (`tests/helpers/ch_copy.py`); the
+# worker itself ships in `tests/integration/test_rust_k1_ch_sync.py`. Skipped
+# without `KS_CH_URL` (this suite's CI job has no ClickHouse); point it at a
+# throwaway 24.8 server, production's version.
 
 needs_clickhouse = pytest.mark.skipif(
     not os.getenv("KS_CH_URL"), reason="needs a live ClickHouse at KS_CH_URL")
@@ -371,57 +373,37 @@ needs_clickhouse = pytest.mark.skipif(
 class TestClickHouse:
     @pytest.mark.asyncio
     async def test_the_copy_and_its_gold_agree_with_postgres(self, own):
-        """`reconcile_clickhouse` ships this fixture's Silver, reads it back
-        and sets ClickHouse's Gold against Postgres', both grains, at zero
-        tolerance: no finding is agreement. Then ClickHouse's roll-up is read
-        directly — the entity is out of it too, not merely equal to a wrong
-        Postgres."""
+        """This fixture's Silver copied, read back by the night's judge and
+        ClickHouse's Gold set against Postgres', both grains, at zero
+        tolerance: everything compared and no finding is agreement. Then
+        ClickHouse's roll-up is read directly — the entity is out of it too,
+        not merely equal to a wrong Postgres."""
+        from core import ch_rust_shadow
         from core.ch_common import execute
-        from core.ch_silver import (
-            GOLD_STAGING, GOLD_STATE, GOLD_TABLE, SILVER_STAGING, SILVER_STATE, SILVER_TABLE,
-            reconcile_clickhouse,
-        )
+        from core.ch_silver import GOLD_STATE, SILVER_STATE
+        from tests.helpers import ch_copy
+        from tests.helpers.recon_clickhouse import kept_mirror_state
 
         _store, pool = own
-        async with pool.acquire() as conn:
-            saved = await conn.fetch(
-                "SELECT * FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
-                [SILVER_STATE, GOLD_STATE])
-        # From nothing: the ship creates a table only if it is absent, and the
-        # cohort tests leave `silver.orders` in a ten-column shape of their
-        # own, which one EXCHANGE turns into a staging table no full row fits.
-        for database, tables in (("silver", (SILVER_TABLE, SILVER_STAGING)),
-                                 ("gold", (GOLD_TABLE, GOLD_STAGING))):
-            await execute(f"CREATE DATABASE IF NOT EXISTS {database}")
-            for table in tables:
-                await execute(f"DROP TABLE IF EXISTS {table}")
-        try:
-            issues = await reconcile_clickhouse()
-            assert [(i.check_name, i.description) for i in issues] == []
-            day = DAY.isoformat()
-            rollup = await execute(
-                "SELECT sales_type, toFloat64(sum(revenue)), sum(orders_count)"
-                " FROM gold.daily_revenue"
-                f" WHERE source_id IS NULL AND date = toDate('{day}')"
-                " GROUP BY sales_type ORDER BY sales_type FORMAT TabSeparated")
-            assert [tuple(line.split("\t")) for line in rollup.strip().splitlines()] == [
-                ("b2b", "4200", "3"), ("internal", "400", "1"), ("retail", "1000", "1")]
-            flags = await execute(
-                "SELECT id, is_active_source FROM silver.orders"
-                f" WHERE buyer_id = {OWN} ORDER BY id FORMAT TabSeparated")
-            assert [line.split("\t") for line in flags.strip().splitlines()] == [
-                [str(oid), "false"] for oid in sorted(OWN_ORDERS)]
-        finally:
-            async with pool.acquire() as conn:
-                await conn.execute(
-                    "DELETE FROM meta.mirror_state WHERE table_name = ANY($1::text[])",
-                    [SILVER_STATE, GOLD_STATE])
-                for row in saved:
-                    columns = list(row.keys())
-                    await conn.execute(
-                        f"INSERT INTO meta.mirror_state ({', '.join(columns)}) VALUES "
-                        f"({', '.join(f'${i}' for i in range(1, len(columns) + 1))})",
-                        *row.values())
+        async with kept_mirror_state(SILVER_STATE, GOLD_STATE):
+            assert len(await ch_copy.ship(pool)) == len(ORDERS)
+            # No margin: the fixture's Silver was rebuilt seconds ago.
+            verdict = await ch_rust_shadow.judge(margin=timedelta(0))
+        assert [(i.check_name, i.description) for i in verdict.issues] == []
+        assert verdict.complete, verdict.reasons
+        day = DAY.isoformat()
+        rollup = await execute(
+            "SELECT sales_type, toFloat64(sum(revenue)), sum(orders_count)"
+            " FROM gold.daily_revenue"
+            f" WHERE source_id IS NULL AND date = toDate('{day}')"
+            " GROUP BY sales_type ORDER BY sales_type FORMAT TabSeparated")
+        assert [tuple(line.split("\t")) for line in rollup.strip().splitlines()] == [
+            ("b2b", "4200", "3"), ("internal", "400", "1"), ("retail", "1000", "1")]
+        flags = await execute(
+            "SELECT id, is_active_source FROM silver.orders"
+            f" WHERE buyer_id = {OWN} ORDER BY id FORMAT TabSeparated")
+        assert [line.split("\t") for line in flags.strip().splitlines()] == [
+            [str(oid), "false"] for oid in sorted(OWN_ORDERS)]
 
 
 @needs_clickhouse

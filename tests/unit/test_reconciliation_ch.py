@@ -15,11 +15,8 @@ import pytest
 
 from core.data_quality import DiscrepancyClass, classify_order_discrepancies
 from core.reconciliation_io import CH_HEADER_FIELDS
-from tests.helpers.recon_clickhouse import (
-    fresh_clickhouse_copies,
-    kept_mirror_state,
-    needs_clickhouse,
-)
+from tests.helpers import ch_copy
+from tests.helpers.recon_clickhouse import kept_mirror_state, needs_clickhouse
 from tests.integration.pg_tab_seed import DSN, derive, needs_postgres, seed, tab_in_postgres
 
 
@@ -214,7 +211,7 @@ EXCLUDED = 17
 
 
 async def _window_edges(conn, pool):
-    """Bronze in Postgres, Silver derived from it: what the hourly ship sends."""
+    """Bronze in Postgres, Silver derived from it: what the worker ships."""
     await seed(conn, orders=[
         # (id, source_id, status_id, grand_total, ordered_at, buyer, manager, promocode)
         (11, 1, 12, 100.00, datetime(2026, 6, 10, 9, tzinfo=UTC), 900, 4, None),
@@ -235,7 +232,7 @@ async def _window_edges(conn, pool):
 @needs_clickhouse
 @pytest.mark.asyncio
 async def test_the_copy_answers_its_window_its_sources_and_its_exclusions(monkeypatch):
-    """Silver shipped by the real hourly tick, then June asked of the copy
+    """Silver copied into the worker's own table, then June asked of the copy
     with one id excluded: the orders of June by the Kyiv date, on a source
     this system syncs, less the exclusion — each with its header facts.
     Mutation: drop the window, the source filter or the exclusion."""
@@ -243,9 +240,8 @@ async def test_the_copy_answers_its_window_its_sources_and_its_exclusions(monkey
     from core.reconciliation_io import clickhouse_orders_in_window
 
     async with kept_mirror_state(ch_silver.SILVER_STATE, ch_silver.GOLD_STATE), \
-            tab_in_postgres(DSN, monkeypatch, _window_edges):
-        await fresh_clickhouse_copies()
-        assert "error" not in await ch_silver.ch_silver_sync()
+            tab_in_postgres(DSN, monkeypatch, _window_edges) as pool:
+        assert len(await ch_copy.ship(pool)) == 7
         got = await clickhouse_orders_in_window(
             date(2026, 6, 1), date(2026, 6, 30), exclude_ids={EXCLUDED})
 

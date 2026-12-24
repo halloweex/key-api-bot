@@ -3,10 +3,9 @@ deploy/rust/ks_rust_worker_clickhouse.sql), held to what the worker does.
 
 In Postgres: SELECT on exactly the tables its statements read, INSERT and
 UPDATE on exactly the ones they write, the schemas they live in, and the
-limits every session carries. In ClickHouse: the shadow's five tables and
-nothing live, until the switch's half is uncommented on its own yes. The K1
-harness ships the shadow as both logins, so a grant they lack fails there; a
-grant nobody needs fails here.
+limits every session carries. In ClickHouse: the copy's five tables, by name,
+and nothing else. The K1 harness ships as both logins, so a grant they lack
+fails there; a grant nobody needs fails here.
 
 What К2's live write needs is the one named exception: the migrations grant
 it, as ks_app, which owns the tables — 0041 the journal its batches come
@@ -438,10 +437,10 @@ def test_the_password_is_never_written_down():
     assert CH_STATEMENTS.count("BY '@PASSWORD_SHA256@'") == 2
 
 
-SHADOW_TABLES = {
-    "silver.orders_rust", "silver.orders_rust_staging",
-    "gold.daily_revenue_rust", "gold.daily_revenue_rust_staging",
-    "history.order_versions_rust",
+CH_TABLES = {
+    "silver.orders", "silver.orders_staging",
+    "gold.daily_revenue", "gold.daily_revenue_staging",
+    "history.order_versions",
 }
 
 
@@ -452,32 +451,25 @@ def _ch_grants(text: str) -> dict:
                 text, re.M)}
 
 
-def test_clickhouse_grants_the_shadow_and_nothing_live():
+def test_clickhouse_grants_the_copys_tables_and_nothing_else():
+    """What one ship sends to each: Silver and Gold are truncated, filled and
+    swapped, the archive is appended to and never dropped or truncated. Kills:
+    a whole database granted, and the shadow's tables granted still, which
+    nothing writes since К1's last step."""
     granted = _ch_grants(CH_STATEMENTS)
-    assert set(granted) == SHADOW_TABLES
+    assert set(granted) == CH_TABLES
     for table, privileges in granted.items():
-        assert privileges <= {"SELECT", "INSERT", "CREATE TABLE", "DROP TABLE", "TRUNCATE"}, table
-        # The archive is appended to, never swapped or truncated.
-        if table.startswith("history."):
-            assert privileges == {"SELECT", "INSERT", "CREATE TABLE"}
+        assert privileges == {"SELECT", "INSERT", "CREATE TABLE"} | (
+            set() if table.startswith("history.") else {"DROP TABLE", "TRUNCATE"}), table
     assert not re.search(r"\bON\s+\*|\.\*\s+TO", CH_STATEMENTS)
-
-
-def test_the_switchs_half_is_written_down_and_commented_out():
-    """The live tables' grants exist only as comments: a yes of their own."""
-    live = _ch_grants("\n".join(line.lstrip("- ") for line in CH_SQL.splitlines()
-                                if line.startswith("-- GRANT")))
-    assert {t.replace("_rust", "") for t in SHADOW_TABLES} == set(live)
+    assert "_rust" not in CH_STATEMENTS.replace("ks_rust_worker", "")
 
 
 def test_the_names_are_the_ones_the_worker_writes():
-    """The shadow's names, as `Names::new(Target::Shadow, "history")` makes them."""
-    worker = (REPO / "rust/crates/ks-worker/src/ch_sync.rs").read_text()
-    assert 'SHADOW_SUFFIX: &str = "_rust"' in worker
-    for name in ("silver.orders{suffix}", "silver.orders{suffix}_staging",
-                 "gold.daily_revenue{suffix}", "gold.daily_revenue{suffix}_staging",
-                 "{history_db}.order_versions{suffix}"):
-        assert f'format!("{name}")' in worker, name
+    """As the frozen contract names them, which the crate's own test holds
+    `ch_sync::Names` to. Kills: a grant on a table no ship writes."""
+    tables = json.loads((REPO / "rust/contract/ch_sync.json").read_text())["tables"]
+    assert set(tables.values()) == CH_TABLES
 
 
 def test_the_service_reads_as_these_logins_and_nothing_starts_it():

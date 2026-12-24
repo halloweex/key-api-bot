@@ -2,7 +2,7 @@
 //! `ch_sync`, the hourly ClickHouse copy.
 //!
 //! ```text
-//! ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
+//! ks-worker ch-sync [--history-chunk N] [--dump DIR]
 //! ks-worker k2-live
 //! ks-worker gender --names FILE
 //! ks-worker gender-check
@@ -60,27 +60,30 @@
 //! or `{"error": …}` and exit 1. Every products write keeps the history by
 //! itself, guard and all.
 //!
-//! `ch-sync` is one run, its answer on stdout: Python's keys
-//! (`_run_ch_sync`'s result) when it ran, exit 1 when either half failed; or
-//! a skip record in К0's shape — `{"skipped": true, "reason": …}` — exit 0,
-//! because a skip is not an error. `--dump` writes every statement sent to
-//! ClickHouse (`statements.jsonl`) and every finding (`findings.jsonl`):
-//! what the harness compares with Python's.
+//! `ch-sync` is one ship of the ClickHouse copy, its answer on stdout:
+//! `silver_rows`, `gold_rows` and `history`, or `error`, exit 1 when either
+//! half failed; or a skip record in К0's shape — `{"skipped": true, "reason":
+//! …}` — exit 0, because a skip is not an error. `--dump` writes every
+//! statement sent to ClickHouse (`statements.jsonl`) and every finding
+//! (`findings.jsonl`): what the harness compares with Python's, recorded.
 //!
-//! The live run (`--target live`) is the job's only when К0's switch says so:
+//! It ships only while К0's switch says so:
 //! `meta.chain_watermarks['executor:ch_sync']` exactly `rust`. Anything else
-//! is `executed_by_python`, and nothing is sent anywhere. Either target then
-//! takes its lease — `ch_sync` for live, `ch_sync:shadow` for the shadow —
-//! and a lease another process holds is `lease_held`.
+//! is `executed_by_python`, and nothing is sent anywhere, though Python has no
+//! ship left to make (К1's last step). It then takes the job's lease,
+//! `ch_sync`, and a lease another process holds is `lease_held`.
 //!
-//! `run` is the long-running worker: an hourly tick, as `IntervalTrigger(hours=1)`
-//! fires — the first an hour after the start — each tick asking the switch
-//! afresh, and running the shadow too when `KS_WORKER_SHADOW` lists
-//! `ch_sync`; when it lists `derive`, the derivation's shadow asked every
-//! minute, as `pg_warehouse_derive` is; the live derivation asked every
-//! minute too, its switch first; and beside them, whatever it lists, the К2
-//! batches Python hands over written as they come
-//! (`ks_worker::k2_live`). `k2-live` is that last part alone, until a signal.
+//! `run` is the long-running worker. It ships the copy every hour, the first
+//! time an hour after the last good ship (`meta.mirror_state`'s
+//! `clickhouse.silver_orders`) or at once when that has passed, so a restart
+//! never postpones it, but never within ten minutes of the last try, so a ship
+//! that takes the worker down does not go round with it; a ship that failed
+//! waits the hour like any other, and each asks the switch afresh. When `KS_WORKER_SHADOW` lists `derive`, the
+//! derivation's shadow is asked every minute, as `pg_warehouse_derive` is; the
+//! live derivation is asked every minute too, its switch first; and beside
+//! them, whatever it lists, the К2 batches Python hands over are written as
+//! they come (`ks_worker::k2_live`). `k2-live` is that last part alone, until
+//! a signal.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -94,8 +97,9 @@ use ks_core::lease::{
     ChainSwitch, Executor, ExecutorSwitch, JobLease, Lease, PgAdvisoryLease, lease_key, lease_name,
 };
 use ks_core::pg::PgSettings;
+use ks_core::watermark::{self, Since};
 use ks_core::{ch, config};
-use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names, Target};
+use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names};
 use ks_worker::derive;
 use ks_worker::gender::{self, Classifier};
 use ks_worker::k2_live;
@@ -104,7 +108,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const USAGE: &str = "usage:
-  ks-worker ch-sync --target shadow|live [--history-chunk N] [--dump DIR]
+  ks-worker ch-sync [--history-chunk N] [--dump DIR]
   ks-worker k2-live
   ks-worker gender --names FILE
   ks-worker gender-check
@@ -115,6 +119,9 @@ const USAGE: &str = "usage:
 
 /// Which jobs the long-running worker shadows.
 const SHADOW_ENV: &str = "KS_WORKER_SHADOW";
+/// Names the list may still carry and nothing here shadows any more.
+const SHADOWS_GONE: [&str; 2] = [JOB_ID, "k2"];
+/// How often the ClickHouse copy is shipped.
 const PERIOD: Duration = Duration::from_secs(3600);
 
 /// Whether `KS_WORKER_SHADOW` lists `name`.
@@ -129,26 +136,17 @@ fn lists(jobs: &str, name: &str) -> bool {
 }
 
 struct Once {
-    target: Target,
     chunk: usize,
     dump: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Once, String> {
-    let mut target = None;
     let mut chunk = HISTORY_CHUNK;
     let mut dump = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
-            "--target" => {
-                target = Some(match value()?.as_str() {
-                    "live" => Target::Live,
-                    "shadow" => Target::Shadow,
-                    other => return Err(format!("--target is live or shadow, not {other}")),
-                });
-            }
             "--history-chunk" => {
                 chunk = value()?
                     .parse()
@@ -160,14 +158,10 @@ fn parse(args: &[String]) -> Result<Once, String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    Ok(Once {
-        target: target.ok_or("--target is required: live or shadow")?,
-        chunk,
-        dump,
-    })
+    Ok(Once { chunk, dump })
 }
 
-/// Python's own stand-down, in Python's shape: no `KS_CH_URL`.
+/// The stand-down without a `KS_CH_URL`.
 fn stood_down(reason: &str) -> Value {
     json!({ "skipped": reason, "history": { "skipped": reason } })
 }
@@ -202,22 +196,19 @@ async fn switched(settings: &PgSettings, pool: &PgPool, job_id: &str) -> Result<
     }
 }
 
-/// The job once, if it is this process's to run: the switch for the live
-/// tables, then the target's lease.
+/// The ClickHouse copy shipped once, if it is this process's to ship: the
+/// switch, then the job's lease.
 async fn run_once(
     settings: &PgSettings,
     pool: &PgPool,
     clickhouse: &ClickHouse,
-    target: Target,
     chunk: usize,
     alerts: &dyn AlertSink,
 ) -> Value {
-    if target == Target::Live
-        && let Err(skip) = switched(settings, pool, JOB_ID).await
-    {
+    if let Err(skip) = switched(settings, pool, JOB_ID).await {
         return skip;
     }
-    let name = lease_name(JOB_ID, target == Target::Shadow);
+    let name = lease_name(JOB_ID, false);
     let lease = match PgAdvisoryLease::new(settings).try_acquire(&name).await {
         Ok(Some(lease)) => lease,
         Ok(None) => {
@@ -234,7 +225,7 @@ async fn run_once(
         pg: pool,
         timeout: settings.timeout,
         ch: clickhouse,
-        names: Names::new(target, &ch_sync::history_db()),
+        names: Names::new(&ch_sync::history_db()),
         history_chunk: chunk,
         alerts,
     }
@@ -244,6 +235,39 @@ async fn run_once(
         tracing::warn!("{name}: {error}");
     }
     result
+}
+
+/// How long after its start the worker first ships the copy
+/// (`ch_sync::first_run_in`): the last good ship and the last try, asked of
+/// their state row once. A row that cannot be read is a ship nobody can call
+/// fresh, so at once.
+async fn first_ship(pool: &PgPool, timeout: Duration) -> Duration {
+    let row = Names::new(&ch_sync::history_db()).silver_state;
+    let ago = |what: &str, since: Option<f64>| match since {
+        Some(since) => format!("last {what} {since:.0} s ago"),
+        None => format!("no {what} recorded"),
+    };
+    let (since, last) = match watermark::since(pool, timeout, &row).await {
+        Ok(since) => (
+            since,
+            format!(
+                "{}, {}",
+                ago("good ship", since.ok),
+                ago("try", since.tried)
+            ),
+        ),
+        Err(error) => (
+            Since::default(),
+            format!("its last good ship could not be read: {error}"),
+        ),
+    };
+    let due = ch_sync::first_run_in(since, PERIOD);
+    tracing::info!(
+        "ks-worker: {JOB_ID} first in {} s ({last}), then every {} s",
+        due.as_secs(),
+        PERIOD.as_secs()
+    );
+    due
 }
 
 /// A derivation's lease (К0), or the record a run that did not get it
@@ -466,15 +490,7 @@ async fn once(args: &[String]) -> ExitCode {
         (Ok(Some(clickhouse)), Ok(settings)) => {
             let clickhouse = clickhouse.recording(recorder.clone());
             let pool = settings.pool();
-            let result = run_once(
-                &settings,
-                &pool,
-                &clickhouse,
-                options.target,
-                options.chunk,
-                &alerts,
-            )
-            .await;
+            let result = run_once(&settings, &pool, &clickhouse, options.chunk, &alerts).await;
             pool.close().await;
             result
         }
@@ -751,7 +767,6 @@ async fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let shadow = shadows(JOB_ID);
     let live_floor = derive::floor_from_env();
     let derive_floor = if shadows(derive::NAME) {
         let floor = live_floor;
@@ -784,15 +799,16 @@ async fn run() -> ExitCode {
         first_tick: true,
         started: None,
     };
-    tracing::info!(shadow, "ks-worker: {JOB_ID} every {} s", PERIOD.as_secs());
     if k3 {
         tracing::info!(
             "ks-worker: the derivation's shadow asked every {} s",
             derive::PERIOD.as_secs()
         );
     }
-    if shadows("k2") {
-        tracing::info!("ks-worker: {SHADOW_ENV} lists k2, whose shadow is gone: it does nothing");
+    for gone in SHADOWS_GONE.into_iter().filter(|name| shadows(name)) {
+        tracing::info!(
+            "ks-worker: {SHADOW_ENV} lists {gone}, whose shadow is gone: it does nothing"
+        );
     }
     // К2 step 4: the live writes, on this pool and no connection of their
     // own (the login has four: the pool's two and the lease's one). Always
@@ -812,9 +828,18 @@ async fn run() -> ExitCode {
     );
     let stop = shutdown();
     tokio::pin!(stop);
+    // When the copy is first due, asked beside the loop so that nothing waits
+    // for the answer. Until it comes, the tick an hour after the start stands.
+    let mut first = Box::pin(first_ship(&pool, settings.timeout));
+    let mut asked = false;
     loop {
         tokio::select! {
             _ = ticks.tick() => {}
+            due = &mut first, if !asked => {
+                asked = true;
+                ticks.reset_after(due);
+                continue;
+            }
             _ = derives.tick(), if k3 => {
                 let floor = derive_floor.unwrap_or_default();
                 let answer = derive_shadow(&settings, &pool, floor, false, first_derive, false).await;
@@ -855,26 +880,17 @@ async fn run() -> ExitCode {
                 continue;
             }
         };
-        for target in [Target::Live, Target::Shadow] {
-            if target == Target::Shadow && !shadow {
-                continue;
-            }
-            let result = run_once(
-                &settings,
-                &pool,
-                &clickhouse,
-                target,
-                HISTORY_CHUNK,
-                &LogSink,
-            )
-            .await;
-            if result["reason"] == "executed_by_python" {
-                tracing::debug!(?target, "ClickHouse sync: {result}");
-            } else {
-                tracing::info!(?target, "ClickHouse sync: {result}");
-            }
+        let result = run_once(&settings, &pool, &clickhouse, HISTORY_CHUNK, &LogSink).await;
+        if result["reason"] == "executed_by_python" {
+            tracing::warn!(
+                "ClickHouse sync: {result}: Python has no ship left, so nothing ships the copy"
+            );
+        } else {
+            tracing::info!("ClickHouse sync: {result}");
         }
     }
+    // Before the pool closes: a question still in flight holds a connection.
+    drop(first);
     k2_live::stopped(live).await;
     pool.close().await;
     ExitCode::SUCCESS
@@ -918,20 +934,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_list_that_still_names_k2_finds_the_jobs_it_names() {
+    fn a_list_that_still_names_the_gone_shadows_finds_the_one_that_is_left() {
         for jobs in ["ch_sync,k2,derive", " derive , k2, ch_sync "] {
-            assert!(lists(jobs, JOB_ID), "{jobs:?}");
             assert!(lists(jobs, derive::NAME), "{jobs:?}");
+            for gone in SHADOWS_GONE {
+                assert!(lists(jobs, gone), "{jobs:?}");
+            }
         }
+        assert!(!SHADOWS_GONE.contains(&derive::NAME));
     }
 
     #[test]
     fn a_name_nothing_asks_about_is_no_error_and_no_job() {
-        for jobs in ["", ",", "k2", "nobody,ch_sync2,derive:shadow"] {
-            assert!(!lists(jobs, JOB_ID), "{jobs:?}");
+        for jobs in ["", ",", "k2", "ch_sync", "nobody,ch_sync2,derive:shadow"] {
             assert!(!lists(jobs, derive::NAME), "{jobs:?}");
         }
-        assert!(lists("nobody,ch_sync", JOB_ID));
+        assert!(lists("nobody,derive", derive::NAME));
+    }
+
+    #[test]
+    fn a_ship_by_hand_takes_no_target() {
+        let args = |line: &str| -> Vec<String> { line.split(' ').map(str::to_owned).collect() };
+        let options = parse(&args("--history-chunk 7 --dump d")).unwrap();
+        assert_eq!((options.chunk, options.dump), (7, Some(PathBuf::from("d"))));
+        assert_eq!(parse(&[]).map(|o| o.chunk), Ok(HISTORY_CHUNK));
+        for refused in ["--target live", "--target shadow", "--history-chunk 0"] {
+            assert!(parse(&args(refused)).is_err(), "{refused}");
+        }
     }
 
     #[test]

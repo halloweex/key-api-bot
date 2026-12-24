@@ -31,7 +31,11 @@ VERSION_COLUMNS = (
     "status_group_id", "grand_total", "ordered_at", "buyer_id", "manager_id",
     "manager_comment", "promocode", "updated_at",
 )
-TABLES = ("gold.daily_revenue", "silver.orders", "bronze.orders", "app.order_versions")
+# The managers too: Silver's sales types come from them, and one that another
+# test left behind would move the digests recorded over this fixture
+# (`tests/helpers/k1_golden.py`).
+TABLES = ("gold.daily_revenue", "silver.orders", "bronze.orders", "app.order_versions",
+          "app.manager_classifications", "bronze.managers")
 
 PROMOCODES = (
     "SPRING10", "", "tab\tinside", "line\nbreak", "cr\rreturn", "back\\slash",
@@ -86,7 +90,7 @@ def gaps(versions: List[tuple]) -> List[int]:
 
 
 async def seed(pool) -> Dict[str, int]:
-    """Empty the four tables, land orders and versions, derive Silver and Gold."""
+    """Empty the tables, land orders and versions, derive Silver and Gold."""
     from core.pg_gold import rebuild_gold
     from core.pg_silver import rebuild_silver
 

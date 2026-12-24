@@ -43,5 +43,20 @@ RUST_WATCH_RETIRED = frozenset({
     "rust_trend_differs", "rust_trend_handed_over", "rust_trend_unwatched",
 })
 
+# К1's last step: the 07:30 job's own ship of ClickHouse's copy, the worker's
+# shadow beside it, and the live copy judged in WARNs of its own beside the
+# morning's verdict. The night files `ch_silver_roundtrip`, `ch_engines_gold_*`
+# and `gold_values_unwatched` now (core/ch_rust_shadow.py), and the journal
+# holds nights filed under these.
+K1_RETIRED = frozenset({
+    "ch_silver_sync_failed",
+    "rust_shadow_silver_differs", "rust_shadow_gold_differs", "rust_shadow_history_differs",
+    "rust_shadow_live_differs", "rust_shadow_stale", "rust_shadow_failing",
+    "rust_shadow_unwatched",
+    "rust_live_silver_differs", "rust_live_gold_differs", "rust_live_history_differs",
+    "rust_live_unwatched",
+})
 
-ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values(), K2_RETIRED, RUST_WATCH_RETIRED)
+
+ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values(), K1_RETIRED, K2_RETIRED,
+                               RUST_WATCH_RETIRED)

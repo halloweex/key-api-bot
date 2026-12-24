@@ -112,6 +112,12 @@ REGISTRY: Dict[str, ConditionSpec] = {
     "dq_missing:reconciliation_ch": _c("the layer reports freshness again"),
     "dq_never:reconciliation_ch": _c("the layer's first successful run"),
     "dq_stale:reconciliation_ch": _c("a successful run inside the age limit"),
+    # And the night's verdict on ClickHouse's copy, the one that re-aggregates
+    # Gold (core/ch_rust_shadow.py): it left the 07:30 job for a layer of its
+    # own with К1's last step, so its age is its own to watch.
+    "dq_missing:rust_shadow": _c("the layer reports freshness again"),
+    "dq_never:rust_shadow": _c("the layer's first successful run"),
+    "dq_stale:rust_shadow": _c("a successful run inside the age limit"),
     # The 05:30 job's CRITICAL discrepancies, one condition per (arm, class)
     # (`core.scheduler.discrepancy_conditions`). Until L4-01 such a page
     # carried no condition at all, so nothing ever announced it resolved.
@@ -429,25 +435,18 @@ REGISTRY: Dict[str, ConditionSpec] = {
     # ── data-quality findings: ClickHouse copies and derivations ──
     "ch_reconcile_pending": _c("silver ships fresh again (hourly ch_sync)"),
     "ch_silver_unreachable": _c("ClickHouse answers again"),
-    "ch_silver_sync_failed": _c("the next hourly ship succeeds"),
-    "ch_silver_roundtrip": _c("the copy reads back equal"),
-    # The Rust worker's shadow of ch_sync, judged at night (core/ch_rust_shadow.py):
-    # WARN only, read in the digest, never a page.
-    "rust_shadow_silver_differs": _c("a night's comparison finds the shadow's Silver equal"),
-    "rust_shadow_gold_differs": _c("a night's comparison finds the shadow's Gold equal"),
-    "rust_shadow_history_differs": _c("a night's comparison finds the shadow archive equal"),
-    "rust_shadow_live_differs": _c("the live copy and the shadow read back equal"),
-    "rust_shadow_stale": _c("the worker ships the shadow hourly again"),
-    "rust_shadow_failing": _c("the shadow's next ship succeeds"),
-    "rust_shadow_unwatched": _c("a night compares the whole shadow"),
-    # The same night once executor:ch_sync says rust: the live copy the worker
-    # ships, which the morning check never reads. WARN only, the digest.
-    "rust_live_silver_differs": _c("a night's comparison finds the live Silver equal"),
-    "rust_live_gold_differs": _c("a night's comparison finds the live Gold equal"),
-    "rust_live_history_differs": _c("a night's comparison finds the live archive equal"),
-    "rust_live_stale": _c("the worker ships the live copy hourly again"),
-    "rust_live_failing": _c("the live copy's next ship succeeds"),
-    "rust_live_unwatched": _c("a night compares the whole live copy"),
+    "ch_silver_roundtrip": _c("a night's comparison finds the copy equal"),
+    # The worker's own state rows for the copy, beside the night's comparison
+    # (core/ch_rust_shadow.py): WARN only, read in the digest, never a page.
+    "rust_live_stale": _c("the worker ships the copy hourly again"),
+    "rust_live_failing": _c("the copy's next ship succeeds"),
+    # `ch_silver_sync_failed` (the 07:30 job's own ship), the seven
+    # `rust_shadow_*` (the worker's shadow beside Python's copy) and
+    # `rust_live_silver_differs`, `rust_live_gold_differs`,
+    # `rust_live_history_differs`, `rust_live_unwatched` (the live copy judged
+    # in WARNs, beside the morning's verdict) went with К1's last step
+    # (2026-12-23): the night files the names around this comment. Not reused
+    # (tests/helpers/retired_conditions.py).
     # Gold's copy mode (step 4) filed five more until the owner's decision
     # O11 (a) (2026-11-11) deleted it from `core/ch_gold.py`: step 5's
     # derivation had superseded it and nothing ran it. `ch_gold_unreachable`,
@@ -461,10 +460,9 @@ REGISTRY: Dict[str, ConditionSpec] = {
     # The archive copy stopped receiving (L2-02): below its own MAX(id) the
     # buckets agree, so only Postgres' side of the ship can say so.
     "ch_history_stalled": _c("the archive ships within 3 h and nothing waits past it"),
-    # OD-08 (a): the one independent re-aggregation of Gold did not run —
-    # KS_CH_URL unset, a failed ship or read-back, a raise. WARN while DuckDB's
-    # Gold is still compared, CRITICAL once it is not.
-    "gold_values_unwatched": _c("a mirror_landing run in which ClickHouse compares Gold again"),
+    # OD-08 (a): a night no attempt of which compared the two engines' Gold —
+    # KS_CH_URL unset, ClickHouse down, the copy never comparable, a raise.
+    "gold_values_unwatched": _c("a night that compares the two engines' Gold"),
 
     # ── data-quality findings: the order-version archive (report-only) ──
     "order_versions_stalled": _c("a version row lands again"),

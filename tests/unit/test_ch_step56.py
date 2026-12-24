@@ -1,11 +1,10 @@
-"""Steps 5–6: silver into ClickHouse, Gold derived there, the archive inherited.
+"""Steps 5–6: silver in ClickHouse, Gold derived there, the archive inherited.
 
-The load-bearing test in this file is `TestOneSilverTwoGolds`: from one
-Silver, ClickHouse derives the Gold Postgres derives, both grains, at zero
-tolerance — which is what dissolves the "рукописная проекция №3" objection.
-A measure rewritten for ClickHouse by hand, or a roll-up grouped or keyed
-differently, is named there before the daily comparison has to. It needs a
-live ClickHouse at KS_CH_URL as well as the test Postgres.
+The Rust worker ships and derives them (К1); this holds what Python reads the
+copy with and judges it by. The load-bearing test, one Silver from which
+ClickHouse derives the Gold Postgres derives, both grains, at zero tolerance,
+runs the worker itself: `test_one_silver_two_golds` in
+`tests/integration/test_rust_k1_ch_sync.py`.
 """
 from __future__ import annotations
 
@@ -16,24 +15,14 @@ from decimal import Decimal
 import pytest
 
 from core import ch_history, ch_silver
-from core.ch_silver import (
-    SILVER_COLUMNS,
-    _SILVER_DDL,
-    compare_gold_cells,
-    parse_tsv,
-    render_tsv,
-)
+from core.ch_silver import SILVER_COLUMNS, compare_gold_cells, parse_tsv
 from core.data_quality import Severity
+from tests.helpers import ch_copy
 from tests.helpers.recon_chains_ddl import declared_columns
 from tests.helpers.recon_clickhouse import (
-    FakeClickHouse,
-    archive_in_postgres,
-    clickhouse_at_the_transport,
-    fresh_clickhouse_copies,
-    kept_mirror_state,
-    needs_clickhouse,
+    FakeClickHouse, archive_in_postgres, clickhouse_at_the_transport,
 )
-from tests.integration.pg_tab_seed import DSN, derive, needs_postgres, seed, tab_in_postgres
+from tests.integration.pg_tab_seed import needs_postgres
 
 
 def _silver_row(**overrides):
@@ -66,6 +55,10 @@ def _gold_cell(**overrides):
     return tuple(base[c] for c in order)
 
 
+def _written(rows) -> str:
+    return ch_copy.render_tsv(rows, SILVER_COLUMNS, ch_silver._TYPES).decode("utf-8")
+
+
 class TestSilverWireFormat:
     def test_round_trip_is_identity(self):
         rows = [
@@ -75,84 +68,22 @@ class TestSilverWireFormat:
             _silver_row(id=1003, sales_type="exhibition", source_id=5,
                         is_new_customer=False),
         ]
-        assert parse_tsv(render_tsv(rows).decode("utf-8")) == rows
+        assert parse_tsv(_written(rows)) == rows
 
-    def test_bools_render_as_clickhouse_bools(self):
-        line = render_tsv([_silver_row()]).decode("utf-8")
-        cells = line.strip().split("\t")
-        assert cells[SILVER_COLUMNS.index("is_return")] == "false"
-        assert cells[SILVER_COLUMNS.index("is_new_customer")] == "true"
+    def test_a_datetime_without_an_offset_is_utc(self):
+        # DateTime('UTC') is printed as bare seconds; read as anything else,
+        # every order of the copy would differ by the container's offset.
+        line = _written([_silver_row()])
+        assert "+00" not in line and "2026-08-27 12:30:05" in line
+        (row,) = parse_tsv(line)
+        assert row[SILVER_COLUMNS.index("ordered_at")] == datetime(
+            2026, 8, 27, 12, 30, 5, tzinfo=timezone.utc)
 
-    def test_datetimes_render_without_offset(self):
-        # DateTime('UTC') refuses '+00:00'; the renderer writes bare seconds.
-        line = render_tsv([_silver_row()]).decode("utf-8")
-        assert "+00" not in line
-        assert "2026-08-27 12:30:05" in line
-
-    def test_the_table_declares_exactly_the_shipped_columns(self):
-        """The ship inserts SILVER_COLUMNS by name into the table this DDL
-        creates, and the round trip reads them back by name. A set, so the
+    def test_the_table_declares_exactly_the_columns_read(self):
+        """The worker inserts the columns by name into the table its DDL
+        creates, and the night reads SILVER_COLUMNS back by name. A set, so the
         statement's layout, types and column order stay its own."""
-        assert declared_columns(_SILVER_DDL.format(name="silver.orders")) == set(SILVER_COLUMNS)
-
-
-# One Silver for both engines, every measure non-trivial on DAY: one buyer on
-# two sources (a roll-up's distinct count is not the sum of its fine rows'),
-# a returning buyer, a return, b2b, and Opencart, which counts as no revenue.
-DAY, EARLIER = date(2026, 6, 10), date(2026, 5, 11)
-
-
-def _at(day, hour):
-    return datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc)
-
-
-async def _every_measure(conn, pool):
-    await seed(conn, orders=[
-        # (id, source_id, status_id, grand_total, ordered_at, buyer, manager, promocode)
-        (3, 1, 12, 50.00, _at(EARLIER, 9), 502, None, None),
-        (1, 1, 12, 100.00, _at(DAY, 9), 501, None, None),
-        (2, 4, 12, 300.00, _at(DAY, 10), 501, None, None),
-        (4, 1, 12, 250.00, _at(DAY, 11), 502, None, None),
-        (5, 1, 19, 80.00, _at(DAY, 12), 503, None, None),
-        (6, 2, 12, 1000.00, _at(DAY, 13), 504, 15, None),
-        (7, 3, 12, 500.00, _at(DAY, 14), 505, None, None),
-    ])
-    await derive(pool)
-
-
-@needs_postgres
-@needs_clickhouse
-class TestOneSilverTwoGolds:
-    @pytest.mark.asyncio
-    async def test_clickhouse_derives_the_gold_postgres_derives(self, monkeypatch):
-        """`reconcile_clickhouse` ships Postgres' Silver, derives Gold inside
-        ClickHouse and sets it against Postgres' Gold cell by cell, both
-        grains: no finding is agreement. Then ClickHouse's Gold for DAY is
-        read directly — the roll-up's buyers are not the sum of its fine
-        rows'. Mutation: rewrite a measure for ClickHouse alone, or group the
-        roll-up by source too — a `ch_engines_gold_*` finding."""
-        from core.ch_common import execute
-
-        async with kept_mirror_state(ch_silver.SILVER_STATE, ch_silver.GOLD_STATE), \
-                tab_in_postgres(DSN, monkeypatch, _every_measure):
-            await fresh_clickhouse_copies()
-            issues = await ch_silver.reconcile_clickhouse()
-            text = await execute(
-                "SELECT sales_type, source_id, toString(revenue), orders_count,"
-                " unique_customers, new_customers, returning_customers, returns_count,"
-                " toString(returns_revenue) FROM gold.daily_revenue"
-                f" WHERE date = toDate('{DAY.isoformat()}')"
-                " ORDER BY sales_type, source_id NULLS FIRST FORMAT TabSeparated")
-
-        assert [(i.check_name, i.description) for i in issues] == []
-        assert [tuple(line.split("\t")) for line in text.strip().splitlines()] == [
-            ("b2b", "\\N", "1000", "1", "1", "1", "0", "0", "0"),
-            ("b2b", "2", "1000", "1", "1", "1", "0", "0", "0"),
-            ("retail", "\\N", "650", "3", "2", "1", "1", "1", "80"),
-            ("retail", "1", "350", "2", "2", "1", "1", "1", "80"),
-            ("retail", "3", "0", "0", "0", "0", "0", "0", "0"),
-            ("retail", "4", "300", "1", "1", "1", "0", "0", "0"),
-        ]
+        assert declared_columns(ch_copy.silver_ddl()) == set(SILVER_COLUMNS)
 
 
 class TestTheEngineVerdict:
@@ -192,18 +123,9 @@ class TestTheEngineVerdict:
 
 
 class TestTheArchiveCopy:
-    def test_microseconds_survive_the_render(self):
-        row = (1, 1001, datetime(2026, 8, 27, 19, 27, 25, 123456,
-                                 tzinfo=timezone.utc), "baseline",
-               1, 20, 4, Decimal("10.00"), None, 7, None, None, None, None)
-        assert b"19:27:25.123456" in ch_history.render_tsv([row])
-
     @pytest.mark.asyncio
     async def test_unconfigured_stands_down(self, monkeypatch):
-        monkeypatch.delenv(ch_silver.URL_ENV, raising=False)
-        assert await ch_history.ship_history() == {
-            "skipped": f"{ch_silver.URL_ENV} is not set"
-        }
+        monkeypatch.delenv("KS_CH_URL", raising=False)
         assert await ch_history.reconcile_ch_history() == []
 
     @needs_postgres
@@ -233,12 +155,13 @@ class TestTheColumnListsHaveOneHome:
     """The review's finding: the copies restated their column lists, so a
     revision 0012 adding a column to Postgres would silently never reach
     ClickHouse while every round-trip check stayed green — the copy would be
-    verifying itself against its own stale list. So what is shipped and
-    compared is held to the tables Postgres holds, as migrated."""
+    verifying itself against its own stale list. So what is compared is held
+    to the tables Postgres holds, as migrated, and what the worker ships to
+    the same lists (`tests/unit/test_rust_k1_contract.py`)."""
 
     @needs_postgres
     @pytest.mark.asyncio
-    async def test_every_column_postgres_holds_is_shipped_and_compared(self):
+    async def test_every_column_postgres_holds_is_compared(self):
         import asyncpg
 
         from core import ch_gold
@@ -255,10 +178,9 @@ class TestTheColumnListsHaveOneHome:
         held = {}
         for r in rows:
             held.setdefault(r["t"], set()).add(r["column_name"])
-        # Silver: what the ship reads out of Postgres and inserts.
+        # Silver: what the night reads on both sides.
         assert held["silver.orders"] == set(ch_silver.SILVER_COLUMNS)
-        # Gold: what ClickHouse's derivation writes and the comparison reads,
-        # and the columns its codec parses.
+        # Gold: what the comparison reads, and the columns its codec parses.
         assert held["gold.daily_revenue"] == set(ch_silver.GOLD_COLUMNS) == set(ch_gold.COLUMNS)
 
     def test_clickhouse_s_gold_is_parsed_in_the_order_it_is_selected(self):
@@ -270,10 +192,7 @@ class TestTheColumnListsHaveOneHome:
         assert tuple(ch_gold.COLUMNS) == tuple(ch_silver.GOLD_COLUMNS)
 
     def test_type_maps_cover_exactly_the_shared_columns(self):
-        from core import ch_history, ch_silver
-
         assert set(ch_silver._TYPES) == set(ch_silver.SILVER_COLUMNS)
-        assert set(ch_history._TYPES) == set(ch_history.COLUMNS)
 
     def test_gold_type_map_covers_the_cell_shape_too(self):
         from core import ch_gold

@@ -5,15 +5,14 @@
 //! - [`pg`]: Postgres through sqlx, under the names and defaults `core/pg.py`
 //!   gives asyncpg (`KS_PG_DSN`, `KS_PG_POOL_MIN`, `KS_PG_POOL_MAX`,
 //!   `KS_PG_TIMEOUT`).
-//! - [`ch`]: ClickHouse over HTTP, credentials in headers
-//!   (`core/ch_common.py`'s `execute` and `ensure_database`).
+//! - [`ch`]: ClickHouse over HTTP, credentials in headers.
 //! - [`tsv`]: ClickHouse's TabSeparated, both ways, typed per table.
 //! - [`money`]: hryvnia as a decimal, never a float.
 //! - [`kyiv`]: the Kyiv calendar date of an instant.
 //! - [`warehouse`]: Silver's column order and Gold's measures — the one text
 //!   every engine renders (`core/warehouse_sql.py`, `core/pg_gold.py`).
-//! - [`watermark`]: `meta.mirror_state`, the two statements
-//!   `core/ch_common.py` runs.
+//! - [`watermark`]: `meta.mirror_state`, a success, a failure, and how long
+//!   ago the last success was.
 //! - [`alert`]: where a job's finding goes. An interface: nothing here
 //!   reaches the alert journal or Telegram.
 //! - [`lease`]: whose job it is, and the lease that keeps two processes from

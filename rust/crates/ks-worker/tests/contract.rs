@@ -1,18 +1,19 @@
-//! The Rust `ch_sync` against the Python one's own texts.
+//! The Rust `ch_sync` against the texts of the Python one it was ported from.
 //!
-//! `contract/ch_sync.json` is exported from the Python app by
-//! `tests/rust_k1_contract.py`, and `tests/unit/test_rust_k1_contract.py`
-//! fails the Python suite the day the app renders anything here
-//! differently. Then this fails until the Rust side follows: column lists
-//! and types, every DDL, the Gold derivation, the watermark statements,
-//! TabSeparated for adversarial rows, and the Kyiv date of instants either
-//! side of every clock change.
+//! `contract/ch_sync.json` is what Python's ship rendered the day К1's last
+//! step deleted it, and no longer exported: column lists and types, every
+//! DDL, the Gold derivation, the watermark statements, TabSeparated for
+//! adversarial rows, and the Kyiv date of instants either side of every clock
+//! change. What Python still owns of it — Silver's and Gold's columns, the
+//! Gold measures, the names it reads the copy by, the parser — is held to the
+//! same file by `tests/unit/test_rust_k1_contract.py`, which fails the Python
+//! suite the day one side moves; the file and this side follow in that change.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use ks_core::tsv::{self, Cell, Column};
 use ks_core::{kyiv, warehouse, watermark};
 use ks_worker::ch_sync::{
-    self, GOLD_DDL, HISTORY_COLUMNS, HISTORY_DDL, Names, SILVER_COLUMNS, SILVER_DDL, Target,
+    self, GOLD_DDL, HISTORY_COLUMNS, HISTORY_DDL, Names, SILVER_COLUMNS, SILVER_DDL,
 };
 use serde_json::Value;
 
@@ -71,7 +72,7 @@ fn the_gold_derivation_is_pythons() {
         .map(|(name, expression)| (name.to_owned(), expression))
         .collect();
     assert_eq!(measures, pairs(&contract["gold_measures"]));
-    let (fine, rollup) = ch_sync::derive_gold_sql(&Names::new(Target::Live, "history"));
+    let (fine, rollup) = ch_sync::derive_gold_sql(&Names::new("history"));
     assert_eq!(fine, text(&contract["derive_gold_fine"]));
     assert_eq!(rollup, text(&contract["derive_gold_rollup"]));
 }
@@ -79,18 +80,18 @@ fn the_gold_derivation_is_pythons() {
 #[test]
 fn the_names_are_pythons() {
     let contract = contract();
-    let live = Names::new(Target::Live, "history");
+    let names = Names::new("history");
     let tables = &contract["tables"];
-    assert_eq!(live.silver, text(&tables["silver"]));
-    assert_eq!(live.silver_staging, text(&tables["silver_staging"]));
-    assert_eq!(live.gold, text(&tables["gold"]));
-    assert_eq!(live.gold_staging, text(&tables["gold_staging"]));
-    assert_eq!(live.history, text(&tables["history"]));
+    assert_eq!(names.silver, text(&tables["silver"]));
+    assert_eq!(names.silver_staging, text(&tables["silver_staging"]));
+    assert_eq!(names.gold, text(&tables["gold"]));
+    assert_eq!(names.gold_staging, text(&tables["gold_staging"]));
+    assert_eq!(names.history, text(&tables["history"]));
     let states = &contract["state_rows"];
-    assert_eq!(live.silver_state, text(&states["silver"]));
-    assert_eq!(live.gold_state, text(&states["gold"]));
-    assert_eq!(live.history_state, text(&states["history"]));
-    assert_eq!(live.heal_state, text(&states["history_heal"]));
+    assert_eq!(names.silver_state, text(&states["silver"]));
+    assert_eq!(names.gold_state, text(&states["gold"]));
+    assert_eq!(names.history_state, text(&states["history"]));
+    assert_eq!(names.heal_state, text(&states["history_heal"]));
 }
 
 #[test]

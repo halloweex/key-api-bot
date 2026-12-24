@@ -107,23 +107,22 @@ RULE_LOADED_AT = datetime.now(timezone.utc)
 FIRST_REBUILT_AT: Optional[datetime] = None
 
 # One process, several actors over the same Postgres layer: the scheduler's
-# rebuild tick (silver → gold), the checks that read the layer in one
-# snapshot, and the ClickHouse ship-and-derive. Unserialised, they race in
-# three documented ways the review named: a silver rebuild landing between
-# the reconcile's two reads turns the flagship engines-verdict into a false
-# CRITICAL; two CH shippers interleaving TRUNCATE/EXCHANGE can swap an empty
-# staging into place under a fresh OK watermark; and Silver's TRUNCATE, which
-# is not MVCC-safe, let even REPEATABLE READ compare against an emptied
-# table. The third went with that TRUNCATE: since the review's A23 every clear
-# of a Postgres layer in this process is a DELETE, which a snapshot reads
-# whole (the module docstring, and `pg_utm_parse` for silver.order_utm). (The
-# витрина's own rebuild-and-check was one of the actors until the owner's
-# decision O6.) One lock, taken by every actor for its whole
-# read-derive-write span, removes the other two. (A derivation the Rust worker
-# runs, К3 step 4, is outside this process and this lock: the daily comparison
-# holds that job's lease too, `_under_ch_sync_lease`.) It is a coordination lock over
-# network-bound work — deliberately NOT the DuckDB store lock, whose rule
-# ("never held across the network") stays intact.
+# rebuild tick (silver → gold), the UTM parses, and the checks that read the
+# layer in one snapshot. Unserialised, a rebuild could land between two reads
+# of one check, and two parses could interleave. One lock, taken by every
+# actor for its whole read-derive-write span, removes both.
+#
+# Three races the review named are gone with their actors. Silver's TRUNCATE,
+# which is not MVCC-safe, let even REPEATABLE READ compare against an emptied
+# table: since the review's A23 every clear of a Postgres layer in this process
+# is a DELETE, which a snapshot reads whole (the module docstring, and
+# `pg_utm_parse` for silver.order_utm). The daily ClickHouse comparison read
+# Postgres twice, and two ClickHouse shippers could cross their EXCHANGEs: both
+# went with Python's ship (К1's last step). The night's comparison
+# (`core/ch_rust_shadow.py`) reads Postgres in one snapshot and takes no lock.
+# (The витрина's own rebuild-and-check was one of the actors until the owner's
+# decision O6.) A derivation the Rust worker runs, К3 step 4, is outside this
+# process and this lock.
 PG_LAYER_LOCK = asyncio.Lock()
 
 SILVER_TABLE = "silver.orders"

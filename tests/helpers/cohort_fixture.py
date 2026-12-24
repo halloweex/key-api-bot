@@ -151,14 +151,14 @@ TYPES = {
 
 
 async def _seed(orders=ORDERS):
-    """`silver.orders` by the shipper's own DDL, so the column types are
+    """`silver.orders` by the worker's own DDL, so the column types are
     production's (`is_active_source Bool`, `LowCardinality` sales type)."""
     from core.ch_common import execute
-    from core.ch_silver import _SILVER_DDL
+    from tests.helpers.ch_copy import silver_ddl
 
     await execute("CREATE DATABASE IF NOT EXISTS silver")
     await execute("DROP TABLE IF EXISTS silver.orders")
-    await execute(_SILVER_DDL.format(name="silver.orders"))
+    await execute(silver_ddl())
     values = ", ".join(
         f"({oid}, {buyer}, toDate('{day}'), false, 'retail', {total}, {source},"
         f" {'true' if active else 'false'})"

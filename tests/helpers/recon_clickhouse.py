@@ -3,14 +3,11 @@
 CI has no ClickHouse, so most of these tests meet it at its HTTP transport:
 `clickhouse_at_the_transport` answers every request the real
 `core.ch_common.execute` makes from a `FakeClickHouse`, which holds the
-archive copy as a list of ids and refuses the statements a test names.
-`CLICKHOUSE_DOWN` is an address nothing listens on: a ClickHouse that is
-down, the connection refused by the real client. Postgres is the test
-database in all of them.
+archive copy as a list of ids. Postgres is the test database in all of them.
 
 The two-engine tests need the real server: `needs_clickhouse` skips them
 without `KS_CH_URL` (point it at a throwaway 24.8, production's version), and
-`fresh_clickhouse_copies` drops the copies the ship creates only when absent.
+`tests/helpers/ch_copy.py` makes the copy they read.
 """
 from __future__ import annotations
 
@@ -30,35 +27,27 @@ DSN = os.getenv("KS_PG_DSN")
 needs_clickhouse = pytest.mark.skipif(
     not os.getenv("KS_CH_URL"), reason="needs a live ClickHouse at KS_CH_URL")
 
-CLICKHOUSE_DOWN = "http://127.0.0.1:9"
-
 
 class FakeClickHouse:
-    """ClickHouse as the archive's comparison and the Silver ship meet it.
+    """ClickHouse as the archive's comparison meets it.
 
     `archive` is the ids `history.order_versions` holds: the copy's
     high-water mark and its per-10 000-id bucket counts are answered from
-    them. A statement naming one of the `refuse` words is answered as a
-    failing server answers it, HTTP 500. Anything else (DDL, TRUNCATE, an
-    INSERT, EXCHANGE, a count of an empty table) succeeds and holds nothing.
+    them. Nothing else is asked of it.
     """
 
-    def __init__(self, archive: Iterable[int] = (), refuse: Iterable[str] = ()):
+    def __init__(self, archive: Iterable[int] = ()):
         self.archive = sorted(archive)
-        self.refuse = tuple(word.lower() for word in refuse)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        sql = (request.url.params.get("query") or request.content.decode("utf-8")).lower()
-        if any(word in sql for word in self.refuse):
-            return httpx.Response(
-                500, text="Code: 241. DB::Exception: Memory limit (total) exceeded")
+        sql = request.content.decode("utf-8").lower()
         if "group by" in sql:
             buckets = Counter(i // 10_000 for i in self.archive)
             return httpx.Response(
                 200, text="".join(f"{b}\t{n}\n" for b, n in sorted(buckets.items())))
         if "max(" in sql:
             return httpx.Response(200, text=f"{max(self.archive, default=0)}\n")
-        return httpx.Response(200, text="")
+        return httpx.Response(501, text=f"nothing here answers {sql[:120]!r}")
 
 
 def clickhouse_at_the_transport(monkeypatch, fake: FakeClickHouse) -> FakeClickHouse:
@@ -147,17 +136,3 @@ async def archive_in_postgres(monkeypatch) -> AsyncIterator[Archive]:
         finally:
             await pool.execute("DELETE FROM app.order_versions")
             await pool.close()
-
-
-async def fresh_clickhouse_copies() -> None:
-    """Silver's and Gold's copies dropped from the real ClickHouse: the ship
-    creates a table only when it is absent, and another test may have left
-    one in a shape of its own."""
-    from core.ch_common import execute
-    from core.ch_silver import GOLD_STAGING, GOLD_TABLE, SILVER_STAGING, SILVER_TABLE
-
-    for database, tables in (("silver", (SILVER_TABLE, SILVER_STAGING)),
-                             ("gold", (GOLD_TABLE, GOLD_STAGING))):
-        await execute(f"CREATE DATABASE IF NOT EXISTS {database}")
-        for table in tables:
-            await execute(f"DROP TABLE IF EXISTS {table}")

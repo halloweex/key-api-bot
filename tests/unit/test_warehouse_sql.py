@@ -42,11 +42,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class TestEveryRenderingIsTheBytesFrom57fd7c22:
     def test_the_literal_covers_what_the_plan_names(self):
-        """Silver's rebuild, the recompute, and Gold for Postgres and
-        ClickHouse — a literal that lost a key would pass the parametrised
-        test below by having nothing to compare. (Pass 1 and pass 2, with and
-        without the buyer filter, until the review's A23 made the rebuild one
-        INSERT, re-recorded under the owner's decision O1 (a).)"""
+        """Silver's rebuild, the recompute, and Gold for Postgres — a literal
+        that lost a key would pass the parametrised test below by having
+        nothing to compare. (Pass 1 and pass 2, with and without the buyer
+        filter, until the review's A23 made the rebuild one INSERT, re-recorded
+        under the owner's decision O1 (a); ClickHouse's derivation until К1's
+        last step left it to the Rust worker, `tests/unit/test_rust_k1_contract.py`.)"""
         assert set(RENDERINGS) == {
             "silver_sales_type_case(POSTGRES)",
             "silver_select_sql(POSTGRES)",
@@ -55,8 +56,6 @@ class TestEveryRenderingIsTheBytesFrom57fd7c22:
             "pg_warehouse_dq._row_values_sql()",
             "pg_gold.select_sql()",
             "pg_gold.insert_sql()",
-            "ch_silver.derive_gold_sql()[0]",
-            "ch_silver.derive_gold_sql()[1]",
             "GOLD_MEASURES",
         }
         assert set(render()) == set(RENDERINGS)

@@ -403,9 +403,20 @@ async def _mirror_landing(layer, found):
          patch("core.mirror_reconciliation.reconcile_order_versions",
                AsyncMock(return_value=list(found))), \
          patch("core.mirror_reconciliation.reconcile_buyer_completeness", clean), \
-         patch("core.ch_silver.reconcile_clickhouse", clean), \
          patch("core.ch_history.reconcile_ch_history", clean):
         await BackgroundScheduler()._run_dq_mirror_landing()
+
+
+async def _clickhouse_night(layer, found):
+    """The night's judge of ClickHouse's copy, a comparison that compared
+    everything and found `found`."""
+    from core import ch_rust_shadow
+    from core.scheduler import BackgroundScheduler
+
+    verdict = ch_rust_shadow.Verdict(issues=list(found), compared=["silver", "gold"])
+    with patch.object(ch_rust_shadow, "judge", AsyncMock(return_value=verdict)), \
+         patch.object(ch_rust_shadow, "judged_since", AsyncMock(return_value=False)):
+        await BackgroundScheduler()._run_rust_shadow_check()
 
 
 async def _reconciliation(layer, found, *, error=None):
@@ -451,6 +462,10 @@ PAGING_LAYERS = {
         ([_issue("ch_reconcile_pending", _WARN)],
          [_discrepancy(_DRIFT, _CRIT), _discrepancy(_MISMATCH, _WARN)]),
         ["recon_ch:status_drift"], ["ch_reconcile_pending", "recon_ch:value_mismatch"]),
+    "rust_shadow": _Layer(
+        _clickhouse_night,
+        [_issue("ch_silver_roundtrip", _CRIT), _issue("rust_live_stale", _WARN)],
+        ["ch_silver_roundtrip"], ["rust_live_stale"]),
 }
 
 

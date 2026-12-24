@@ -11,15 +11,19 @@ lease, so a run still in flight finishes before the other side starts one.
 Usage, inside the web container (it has the DSN):
 
     docker exec keycrm-web python /app/scripts/job_executor.py show
-    docker exec keycrm-web python /app/scripts/job_executor.py set ch_sync rust
-    docker exec keycrm-web python /app/scripts/job_executor.py set ch_sync python
+    docker exec keycrm-web python /app/scripts/job_executor.py set pg_warehouse_derive rust
+    docker exec keycrm-web python /app/scripts/job_executor.py set pg_warehouse_derive python
 
-`show` lists every job the scheduler registers: who executes it, the
-switch's value and since when, its lease key and who holds the lease now.
-`set` refuses a job the scheduler does not register and any executor but
-`python` or `rust`; `python` is the way back, and the row is kept so that
-`updated_at` says when it was taken. Setting what the row already says leaves
-it alone, that time with it.
+`show` lists every job the scheduler registers, and those only the Rust
+worker runs: who executes it, the switch's value and since when, its lease key
+and who holds the lease now. `set` refuses a job on neither list and any
+executor but `python` or `rust`; `python` is the way back, and the row is kept
+so that `updated_at` says when it was taken. Setting what the row already says
+leaves it alone, that time with it.
+
+`ch_sync` has no way back here: Python's ship into ClickHouse was deleted in
+К1's last step, so `set ch_sync python` is refused (`WORKER_ONLY`). Its row
+stays, because the worker ships only while it says rust.
 
 `set pg_warehouse_derive rust` also grants the worker's login its writes on
 the tables the derivation writes, in the switch's own transaction
@@ -49,6 +53,10 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import job_lease  # noqa: E402 — after the path above
+
+# The jobs Python has no body of any more, with the last web image that had
+# one. No scheduler registers them; the Rust worker runs them by their row.
+WORKER_ONLY = {"ch_sync": "keycrm-web:3.0.426"}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -84,15 +92,15 @@ async def _show(conn, jobs: List[str]) -> int:
               f"{value if value is not None else '-':<8} {since:<26} "
               f"{key:<20} {await _holder(conn, key)}")
     for name in sorted(set(switches) - set(jobs)):
-        print(f"warning: {job_lease.switch_key(name)} names no job the "
-              f"scheduler registers; it switches nothing", file=sys.stderr)
+        print(f"warning: {job_lease.switch_key(name)} names no job the scheduler "
+              f"registers and none of the worker's; it switches nothing", file=sys.stderr)
     return 0
 
 
 def _refusal(jobs: List[str], job_id: str, executor: str) -> Optional[str]:
     if job_id not in jobs:
-        return (f"{job_id!r} is not a job the scheduler registers; "
-                f"one of: {', '.join(jobs)}")
+        return (f"{job_id!r} is not a job the scheduler registers or the worker "
+                f"runs; one of: {', '.join(jobs)}")
     if executor not in job_lease.EXECUTORS:
         return (f"executor {executor!r} is neither "
                 f"{job_lease.PYTHON!r} nor {job_lease.RUST!r}")
@@ -100,6 +108,11 @@ def _refusal(jobs: List[str], job_id: str, executor: str) -> Optional[str]:
         return (f"Python has no writer of {job_id[len('k2:'):]} left (К2 step 5c), so a "
                 "row saying python would only have the worker refuse every batch. The way "
                 "back is a web image from before step 5c, and its own job_executor.py")
+    if job_id in WORKER_ONLY and executor == job_lease.PYTHON:
+        return (f"Python has no {job_id} left (К1's last step), so a row saying python "
+                "would only stop the worker, and nothing would ship ClickHouse's copy. The "
+                f"way back is a web image from before that step, {WORKER_ONLY[job_id]} the "
+                "last that is certain to have it, and its own job_executor.py")
     return None
 
 
@@ -122,7 +135,7 @@ async def run(argv: List[str]) -> int:
 
     # К2's writers switch per landing, by the same rows (core.k2_executor).
     k2 = [k2_executor.switch_name(landing) for landing in k2_journal.LANDINGS]
-    jobs = list(await registered_job_ids()) + k2
+    jobs = [*await registered_job_ids(), *WORKER_ONLY, *k2]
     if args.command == "set":
         refused = _refusal(jobs, args.job_id, args.executor)
         if refused is not None:

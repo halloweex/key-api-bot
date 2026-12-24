@@ -1,7 +1,7 @@
 [package]
 name = "ks-worker"
 version = "0.1.0"
-description = "The core's jobs in Rust; К1 runs one, ch_sync, the ClickHouse copy"
+description = "The core's jobs in Rust: the ClickHouse copy, the load from KeyCRM, the derivation"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true

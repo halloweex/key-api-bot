@@ -72,8 +72,8 @@ table and the reason). For the content-diff captures that costs nothing — the
 next run catches up. For an in-transaction capture it is that run's rows.
 
 Why a row in `meta.mirror_state` and not a table of its own: it already has
-the shape (attempted, ok, consecutive failures, the error), `ch_common`
-stamps ClickHouse's tables there the same way, and nothing that reads it
+the shape (attempted, ok, consecutive failures, the error), the ClickHouse
+ships are stamped there the same way, and nothing that reads it
 iterates every row — each reader asks for its own names — so new rows judge
 nothing they were not written for.
 

@@ -190,7 +190,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/admin/users/{id}/features` | Which tabs one account may open (PATCH, admin) |
 | `/api/managers` | Managers with sales_type and 365d revenue (admin only) |
 | `/api/managers/{id}/retail-status` | Classify a manager; raises the Postgres derivation signal (POST, admin) |
-| `/api/health/data-quality` | Latest run of every watched layer (`data_quality.WATCHED_LAYERS`: integrity, mirror_landing, reconciliation_pg, reconciliation_ch) with its top 20 issues, or diffs for the two reconciliation arms (за сессией) (admin) |
+| `/api/health/data-quality` | Latest run of every watched layer (`data_quality.WATCHED_LAYERS`: integrity, mirror_landing, reconciliation_pg, reconciliation_ch, rust_shadow) with its top 20 issues, or diffs for the two reconciliation arms (за сессией) (admin) |
 | `/api/health/detailed` | Component status — Meilisearch, WebSocket rooms, the sync, the forecast model — and process metrics (admin, O8 (a), 2026-11-11) |
 | `/api/metrics` | Uptime, request counts and timings per route template (admin, O8 (a), 2026-11-11) |
 | `/api/warehouse/status` | The Postgres derivation: owed or not, when built, the last journalled run (`cutover` and `duckdb_frozen` went with step 13's switch in step 14's S14-15) |
@@ -359,7 +359,7 @@ meta ──── the store's own bookkeeping
 - History, written by nothing (OD-11): `app.sync_metadata`, `app.warehouse_refreshes` (~65k rows back to 2026-03-14, still the best forensic trail of the DuckDB warehouse), `app.reconciliation_log`
 
 ClickHouse holds a second copy of Silver and derives its own Gold from it
-(`core/ch_silver.py`, hourly `ch_sync`), the archive of order versions
+(the Rust worker's hourly `ch_sync`), the archive of order versions
 (`history.order_versions`) and the cohorts' reads.
 
 **Source filtering** (`REVENUE_SOURCE_IDS`, materialised as Silver's `is_active_source`):
@@ -2691,13 +2691,13 @@ What each figure is, and why it is not the obvious one:
 | `halfwritten_repair` | every 2 h | re-fetch orders with revenue and no line items |
 | `dq_integrity_check` | 01, 07, 13, 19 | Postgres-only since step 14's S14-14: sync freshness, snapshot continuity, the `pg_` twins (Silver, Gold, UTM, order tables), the chain invariants, the analysts' capture stamps (WARN at most) |
 | `dq_reconciliation` | 05:30 | compare 90 days against KeyCRM, per order — Postgres and ClickHouse, one fetch; слои `reconciliation_pg`, `reconciliation_ch`; re-fetches by id what Postgres lacks or holds wrong, an order's expenses (O3 (a)) and its discount (revision 0038) included (Postgres only) (DuckDB's arm and its layer `reconciliation` went in step 14's S14-12) |
-| `dq_mirror_landing` | 07:30 | Postgres alone and ClickHouse against it, tolerance zero: the UTM verdicts' completeness, Gold's two grains, the order-version archive's liveness, the buyers' completeness, ClickHouse's Silver round trip and Gold, its archive. Reconciliation A against DuckDB went in step 14's S14-12 |
+| `dq_mirror_landing` | 07:30 | Postgres alone, tolerance zero: the UTM verdicts' completeness, Gold's two grains, the order-version archive's liveness, the buyers' completeness; and ClickHouse's copy of that archive against it. ClickHouse's Silver and Gold are judged at night since К1's last step (`rust_shadow_check`); Reconciliation A against DuckDB went in step 14's S14-12 |
 | `replicate_operational` | every 1 h | `derive_gender_pg` (the one writer of new buyers' gender verdicts); the id is kept, the operational copy out of DuckDB went in step 14's S14-13, and the copy of `data/bot.db`, standing down under `KS_BOT_STORE=postgres`, on 2026-11-19 |
-| `ch_sync` | every 1 h | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6); stands down without `KS_CH_URL` |
+| `ch_sync` | every 1 h, by `ks-rust-worker` | Ship silver → ClickHouse, derive gold there, append the archive (шаги 5–6). No job of web's scheduler: its Python body went with К1's last step (see "Who executes a job" below) |
 | `bank_statement_sync` | every 1 h at :23, not 05:23 | The bank statement KeyCRM holds into `bronze.bank_transactions`: the last 7 days again, the totals compared, months that differ re-read (≤ 60 requests, 6 s apart); canary `bank_statement_sync_failing` (WARN) |
 | `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
 | `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
-| `rust_shadow_check` | 01:20–04:20 hourly | The Rust worker's ClickHouse copy of `ch_sync` against Postgres, tolerance zero. While `executor:ch_sync` says `rust`, the live copy the worker ships (`rust_live_*`), with or without a shadow; otherwise its shadow (`*_rust` tables, `rust_shadow_*`), also against Python's copy, and only while `KS_WORKER_SHADOW` lists `ch_sync`. The first attempt that compares everything or finds a difference journals layer `rust_shadow`, the last journals what it has; WARN only, read in the 09:00 digest (`core/ch_rust_shadow.py`) |
+| `rust_shadow_check` | 01:05–04:55 every 10 min, until one attempt settles the night | The one verdict on ClickHouse's Silver and Gold (OD-08 (a)): the copy the Rust worker ships against Postgres, tolerance zero. A difference pages at once (`ch_silver_roundtrip`, `ch_engines_gold_*`), and so does a night whose last attempt still could not compare the two Golds (`gold_values_unwatched`). Layer `rust_shadow`, watched by the canary at 30 h (`core/ch_rust_shadow.py`, шаги 5–6) |
 | `k2_journal_trim` | daily 04:10 | The bound of `meta.k2_journal`, through which every batch goes to the Rust worker: batches answered over a day ago go, and payloads no batch names; one the worker still owes, a late answer not yet collected and the newest 50 refusals of each landing stay (`core/k2_journal.py`). Two nights missed are a WARN, `k2_journal_untrimmed`, in the digest |
 | `rust_k3_shadow_check` | 02:50–04:50 hourly | К3's derivation: the `*_rust` tables the Rust worker derives beside Silver, Gold, the UTM verdicts and the verdict log, against the live ones, tolerance zero, once both sides have derived from the rows as they stand; while `KS_WORKER_SHADOW` lists `derive`. While `executor:pg_warehouse_derive` says `rust` both sides are the worker's and that comparison stands down: Python's parser decides again every UTM verdict stored since the switch, and the log's labels are held to this code's rules (`rust_k3_live_differs`). Layer `rust_k3_shadow`, WARN only, read in the 09:00 digest (`core/rust_k3_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
@@ -2722,10 +2722,11 @@ to a Rust worker on its own, and no job runs in two processes at once.
   Python's. No row exists until somebody switches a job, so until then
   every job runs here as before. Read by both sides before every run,
   written only by `scripts/job_executor.py`:
-  `docker exec keycrm-web python /app/scripts/job_executor.py set ch_sync rust`,
-  and back with `… set ch_sync python` — no deploy, no restart, the next
+  `docker exec keycrm-web python /app/scripts/job_executor.py set <job> rust`,
+  and back with `… set <job> python` — no deploy, no restart, the next
   tick reads it; `… show` lists every job, its switch and who holds its
-  lease. The CLI refuses a job the scheduler does not register.
+  lease. The CLI refuses a job the scheduler does not register, but for
+  `ch_sync`, which only the worker runs (below).
 - **The lease** is `pg_try_advisory_lock(key)`, session-level, taken by
   whoever the switch names just before a run and released after it. Not
   granted is `skipped`, not an error, and the next tick asks again. The key
@@ -2743,18 +2744,10 @@ to a Rust worker on its own, and no job runs in two processes at once.
   themselves — `/api/warehouse/refresh` and `/rebuild-silver`
   (`pg_warehouse_derive`) and `/api/reconcile` (`dq_reconciliation`) —
   which answer 409 rather than run beside another process or a Rust-owned
-  job. `dq_mirror_landing`'s ClickHouse comparison, which ships Silver and
-  derives Gold into `ch_sync`'s tables, holds `ch_sync`'s lease for the
-  ship and the comparison whoever the switch names (`claim_job_lease`, the
-  lease alone; five tries 30 s apart, never a wait), and the derivation's
-  beside it, because it reads Postgres' Gold after it has shipped Postgres'
-  Silver and a derivation in between, in another process, would page two
-  engines that agree. A lease still held
-  ships nothing and files `gold_values_unwatched` naming the holder. Not
-  fenced, and K2's to fence with the order tables: the sync doors that run
-  the same work through `sync_service` (`/api/sync/resync`,
+  job. Not fenced, and K2's to fence with the order tables: the sync doors
+  that run the same work through `sync_service` (`/api/sync/resync`,
   `/refresh-statuses`, the buyer syncs). Names with a `:` are left to the
-  Rust worker's own leases (`ch_sync:shadow`); no scheduler job carries one.
+  Rust worker's own leases (`derive:shadow`); no scheduler job carries one.
 - **When Postgres cannot be asked** a job runs in Python without a lease,
   as before, except one this process last saw switched to Rust, which stays
   skipped; one WARNING says so, and one INFO when it answers again. A lease
@@ -2809,20 +2802,32 @@ to a Rust worker on its own, and no job runs in two processes at once.
     parse holds it for its whole session, or the worker's capture would log
     what a reclassify moved as `change`.
   - What is not the worker's judging itself: `pg_silver_row_values` four times
-    a day, ClickHouse's Gold at 07:30, KeyCRM at 05:30, and for the UTM
+    a day, ClickHouse's Gold at night, KeyCRM at 05:30, and for the UTM
     verdicts the night's `rust_k3_live_differs` (`rust_k3_shadow_check`).
   - Set it back to `python` before rolling web or the worker back to an image
     from before this step: an older worker never runs the job, and an older
     web skips it and pages nothing.
-- **`ch_sync` is the Rust worker's since 2026-12-02 21:34 UTC**
-  (`executor:ch_sync` = `rust`; the way back is `… set ch_sync python`,
-  and Python's next hourly tick ships). The worker ships `silver.orders`,
-  `gold.daily_revenue` and `history.order_versions` at :47 past every hour.
-  `dq_mirror_landing`'s ClickHouse comparison still ships a copy of its own
-  at 07:30 before it compares, so it judges Python's derivation and never
-  the worker's. The worker's copy is judged at night by
-  `rust_shadow_check`, which reads the live copy against Postgres whenever
-  the switch says `rust` and files `rust_live_*` (WARN, the 09:00 digest).
+- **`ch_sync` is the Rust worker's alone**: it has executed the job since
+  2026-12-02 21:34 UTC, and К1's last step (2026-12) deleted Python's ship.
+  Every hour it ships `silver.orders`, derives `gold.daily_revenue` inside
+  ClickHouse and appends `history.order_versions`. After a start its first
+  ship is due an hour after the last good one (`clickhouse.silver_orders` in
+  `meta.mirror_state`), and at once when that has passed or cannot be read:
+  counted from the start, as it was, every deploy that replaced the worker
+  put the copy off by an hour. A ship that failed waits the hour like any
+  other. No start ships within ten minutes of the last try, which is stamped
+  (`last_attempted_at`) as it begins: Docker starts a dead worker again at
+  once, and a ship that killed it would otherwise come first every time, while
+  the load from KeyCRM and the derivation, the same worker's, stood.
+  By hand: `docker exec ks-rust-worker /usr/local/bin/ks-worker ch-sync`.
+  - The row `executor:ch_sync` stays, because the worker ships only while it
+    says `rust`; `… show` lists it, and `… set ch_sync python` is refused,
+    since nobody would ship then. The way back is a web image from before that
+    step, 3.0.426 the last that is certain to have it, with the bot's of the
+    same version, and that image's own `job_executor.py`.
+  - The shadow it was proven on is gone: a `ch_sync` left in
+    `KS_WORKER_SHADOW` is logged once and does nothing. The copy is judged at
+    night, by `rust_shadow_check` (шаги 5–6 below).
 - **К2's landings are written by the Rust worker alone** (revision 0042, К2
   step 4; with no Python write behind it since step 5c, 2026-12). Fetching
   from KeyCRM and the sync's schedule stay Python's until К5; what the worker
@@ -2942,8 +2947,7 @@ to a Rust worker on its own, and no job runs in two processes at once.
   - **The shadow the worker was proven on is gone** (revision 0051): the
     thirteen `*_rust` tables beside the landings, their nightly judge and
     `ks-worker k2-replay`. A `k2` left in `KS_WORKER_SHADOW` is nothing to
-    do, for web and for the worker. К1's shadow (`ch_sync`) and К3's
-    (`derive`) are their own.
+    do, for web and for the worker. К3's shadow (`derive`) is its own.
   - **The row `executor:k2:<landing>` chooses nothing any more.** Web hands
     a batch over whatever it says; the worker reads it and refuses a batch
     `switch` while it says anything but `rust`, because a web from before
@@ -3574,7 +3578,10 @@ Cap what rebounds; only delete what stays deleted.
   down, and the page was announced resolved with ClickHouse still down. The
   history that watch rests on is `deploy/daily_soak/22_reconciliation_ch_history.sql`,
   DN-21's bar for `reconciliation_pg` (20) applied to this arm, read the way
-  the canary now reads it. The same for `integrity` since O10 (a)+(c)
+  the canary now reads it. `rust_shadow`, the night's verdict on ClickHouse's
+  copy, joined them at 30 h with К1's last step (2026-12), when the 07:30 job
+  stopped comparing that copy: a night that compared nothing carries
+  `error_message` too, so it moves no age. The same for `integrity` since O10 (a)+(c)
   (2026-11-11): a run in which every Postgres twin and the chain invariants
   filed only their `*_unwatched` findings is journalled with `error_message`
   and moves no age (`scheduler.blind_integrity_run`), while the scan's own
@@ -4481,83 +4488,110 @@ derived, переезд стоит одну пересборку. **С реше�
 с тех пор копию не запускало ничего. Шиппер, сверка обратным чтением и пять
 условий `ch_gold_unreachable`, `ch_gold_ship_failed`, `ch_gold_row_missing`,
 `ch_gold_row_extra`, `ch_gold_value_mismatch` удалены; имена не
-переиспользуются. В `core/ch_gold.py` осталось то, что деривация шага 5
-импортирует, а не повторяет: DDL таблицы (`_TABLE_DDL`), её колонки
-(`COLUMNS` — тот же объект, что `core.pg_gold.GOLD_COLUMNS`) и TSV-кодек.
-Что шаг 4 обкатал, живёт дальше в шаге 5:
+переиспользуются. В `core/ch_gold.py` осталось то, чем питон читает таблицу
+обратно: её колонки (`COLUMNS` — тот же объект, что
+`core.pg_gold.GOLD_COLUMNS`) и разбор TSV; DDL держит воркер, который её и
+создаёт. Что шаг 4 обкатал, живёт дальше в шаге 5:
 
-- **Связность**: web в сети `ks-data`, где живёт `ks-clickhouse` без
-  опубликованных портов. **Выкладка, меняющая членство, требует
-  `--force-recreate web`** — restart его не даёт (урок D3).
-- **Включается `KS_CH_URL`** (`http://ks-clickhouse:8123`); без него часовой
-  `ch_sync` стоит, а суточная сверка с OD-08 (a) не молчит: слой
-  `mirror_landing` получает `gold_values_unwatched` (см. шаги 5–6). Пароль
-  `ks_app` (пользователь заведён платформой с правами на `bronze/silver/
-  gold.*`) — `KS_CH_PASSWORD` из `.env`; кредензии едут заголовками, не в URL.
+- **Связность**: web и `ks-rust-worker` в сети `ks-data`, где живёт
+  `ks-clickhouse` без опубликованных портов. **Выкладка, меняющая членство,
+  требует `--force-recreate web`** — restart его не даёт (урок D3).
+- **Включается `KS_CH_URL`** (`http://ks-clickhouse:8123`): воркеру он
+  открывает отгрузку, web — когорты и ночную сверку. Без него ночь с
+  OD-08 (a) не молчит: слой `rust_shadow` получает `gold_values_unwatched`
+  (см. шаги 5–6). Пароль `ks_app` (пользователь заведён платформой с правами
+  на `bronze/silver/gold.*`) — `KS_CH_PASSWORD` из `.env`, у воркера свой
+  логин `ks_rust_worker`; кредензии едут заголовками, не в URL.
 - **Форма доставки**: staging + атомарный `EXCHANGE TABLES` — транзакций нет,
   и TRUNCATE+INSERT по живой таблице дал бы читателю пустую.
 - **Свежесть — дело вотермарки** (`meta.mirror_state`, строка
-  `clickhouse.gold_daily_revenue`, её пишет деривация шага 5), а не сверки.
+  `clickhouse.gold_daily_revenue`, её пишет воркер), а не сверки.
 
 ### Шаги 5–6: ClickHouse считает Gold сам, и архив наследуется
 
-Шаг 4 (копия голда) превзойдён; его режим копии удалён (O11 (a)). Часовой `ch_sync` теперь:
-`core/ch_silver.py` отгружает **silver целиком** (staging + EXCHANGE, копия —
-допуск ноль на круге) и **деривит gold внутри ClickHouse** из этого silver;
-`core/ch_history.py` дописывает в `history.order_versions` разность множеств
-id — всё, что есть в `app.order_versions` и чего нет в копии (`ship_history`:
-append-only, курсора нет, а не «поверх собственного `MAX(id)`»: BIGSERIAL
+Шаг 4 (копия голда) превзойдён; его режим копии удалён (O11 (a)). Часовой
+`ch_sync` исполняет один Rust-воркер (`ks-rust-worker`,
+`rust/crates/ks-worker/src/ch_sync.rs`): с 02.12.2026, а питоновская отгрузка
+удалена последним шагом К1 в декабре 2026. Он отгружает **silver целиком**
+(staging + EXCHANGE, копия — допуск ноль) и **деривит gold внутри ClickHouse**
+из этого silver; в `history.order_versions` дописывает разность множеств
+id — всё, что есть в `app.order_versions` и чего нет в копии
+(append-only, курсора нет, а не «поверх собственного `MAX(id)`»: BIGSERIAL
 коммитится не по порядку, и отгрузка выше `MAX(id)` навсегда пропустила бы
 версию, закоммиченную после большей). Строка, потерянная копией ниже её
-`MAX(id)`, поэтому доезжает следующей же отгрузкой, с WARNING в логе и
-INFO `ch_history_selfhealed` в суточной сверке следующих 24 ч (память
-процесса: перезапуск web её теряет).
+`MAX(id)`, поэтому доезжает следующей же отгрузкой, с WARNING в логе воркера и
+INFO `ch_history_selfhealed` в суточной сверке следующих 24 ч (след — строка
+`clickhouse.order_versions.heal` в `meta.mirror_state`, перезапуск её не
+теряет). Воркера держат ответы, записанные с питоновской отгрузки до удаления
+(`tests/integration/golden/k1_ch_sync.json`, джоб `k1` в `rust-pilot.yml`).
 
 **Третьего диалекта мер нет** — и это снимает возражение И1: `GOLD_MEASURES`
 написаны как `COUNT(DISTINCT CASE WHEN …)` / `COALESCE(SUM(CASE …), 0)`, и
 ClickHouse 24.8 понимает этот же текст с той же семантикой (проверено, не
-предположено). `derive_gold_sql` рендерит выражения дословно из того же
-словаря, что PG и DuckDB; тест провалится, если кто-то перепишет меру «под
-ClickHouse».
+предположено). Воркер берёт выражения из `rust/contract/ch_sync.json`, а
+`tests/unit/test_rust_k1_contract.py` держит их дословно к тому же словарю, что
+рендерит PG: тест провалится, если кто-то перепишет меру «под ClickHouse».
 
-Суточный вердикт в `dq_mirror_landing`: круг silver (ноль), **gold двух
-движков друг против друга** — независимые агрегации одного silver, ноль
-всюду, кроме документированного цента на `avg_order_value` (движки по-разному
-делят DECIMAL), — и бакеты архива (ноль ниже вотермарки; сама сверка ничего
-не чинит: потерянную ниже вотермарки строку довозит следующая часовая
-отгрузка по разнице id, и тогда сверка пишет INFO `ch_history_selfhealed`
-вместо CRITICAL; человек нужен, только если бакет длиннее, чем в Postgres,
-или версию потерял и сам Postgres). Проверено на живой паре
-PG 17.2 + CH 24.8.14.39: 730 дней, 5 225 ячеек в обоих движках, **0
-расхождений**, включая 374 дня, где uniqExact-свёртка законно не равна сумме
-мелких строк; сверка 0.7 с; архив — 12 000 унаследовано + 40 инкрементом,
-удалённая строка поймана и находка не исчезает при повторной сверке.
+**Вердикт о копии выносит ночь** (`rust_shadow_check`,
+`core/ch_rust_shadow.py`, слой `rust_shadow`), и он один. До последнего шага К1
+его выносил `dq_mirror_landing` в 07:30, но перед сравнением отгружал
+собственную копию питоном и судил её, а не ту, что читают когорты; ночь же
+судила копию воркера, но только строкой в дайджест. Теперь судья один и только
+читает:
+silver против Postgres (ноль) и **gold двух движков друг против друга** —
+независимые агрегации одного silver, ноль всюду, кроме документированного цента
+на `avg_order_value` (движки по-разному делят DECIMAL).
+
+- **Попытки каждые десять минут с 01:05 до 04:55**, до первой, решившей ночь.
+  Копия сравнима, если равна silver или отгружена позже его последней
+  пересборки больше чем на пять минут (`MARGIN`); иначе она может быть прежним
+  silver, и попытка уступает следующей. Раз в час, как было, не годилось:
+  воркер тоже отгружает раз в час, все четыре попытки стояли на одном
+  расстоянии от его отгрузок, и при одном изменении silver в час примерно
+  каждая шестая ночь проходила бы мимо всех четырёх. Пока это была строка в
+  дайджесте, промах ничего не стоил; теперь это ложная страница.
+- **Расхождение** — CRITICAL под прежними именами, `ch_silver_roundtrip` и
+  `ch_engines_gold_*`, страница сразу. Gold сравнивают и тогда, когда silver
+  разошёлся: это другая находка.
+- **Чистая ночь** журналится и объявляет решённым то, чем этот слой будил.
+- **До 04:55 не сравнили** — воркер не отгрузил, нет `KS_CH_URL`, ClickHouse не
+  отвечает, оба Gold пусты, сравнение упало: последняя попытка файлит
+  `gold_values_unwatched`, CRITICAL, и будит. Прогон несёт `error_message`:
+  возраста не двигает и ничего не решает.
+- **Судья не запускался** — канарейка, 30 ч; web, проспавший ночь, судит вскоре
+  после старта, если последнему вердикту больше 26 ч (`CATCHUP_CHECKS`).
+- **По просьбе человека** (кнопка алерта, `/api/jobs/rust_shadow_check/trigger`)
+  судит в любой час. Днём заказы идут, и копия часто ещё не сравнима: это WARN
+  `ch_reconcile_pending`, не страница.
+- `rust_live_stale` (копии больше 3 ч) и `rust_live_failing` — WARN по строкам
+  состояния воркера: они говорят почему, а не что.
+
+Архив судит по-прежнему `dq_mirror_landing` в 07:30 (`reconcile_ch_history`,
+только чтение): бакеты ниже вотермарки копии, ноль. Сам он ничего не чинит:
+потерянную ниже вотермарки строку довозит следующая часовая отгрузка по
+разнице id, и тогда сверка пишет INFO `ch_history_selfhealed` вместо CRITICAL;
+человек нужен, только если бакет длиннее, чем в Postgres, или версию потерял и
+сам Postgres. Проверено на живой паре PG 17.2 + CH 24.8.14.39 (август 2026, ещё
+питоном): 730 дней, 5 225 ячеек в обоих движках, **0 расхождений**, включая
+374 дня, где uniqExact-свёртка законно не равна сумме мелких строк; архив —
+12 000 унаследовано + 40 инкрементом, удалённая строка поймана и находка не
+исчезает при повторной сверке.
 
 **ClickHouse обязателен на параллельный период** (OD-08 (a), 30.09.2026).
 После шага 13 это единственная независимая переагрегация Gold: `reconcile_gold`
-стоит, а `pg_gold_internal_check` спрашивает Postgres о нём самом. Поэтому
-прогон, в котором двух Gold не сравнили, говорит это одним именем —
-`gold_values_unwatched` на слое `mirror_landing`: без `KS_CH_URL`; при сбое
-отгрузки или деривации (своего гейта возраста у этой сверки нет — она
-отгружает то, что сравнивает, так что сбой отгрузки и есть устаревшая копия);
-при сбое чтения обратно; при двух пустых Gold; при исключении или прогоне,
-не дошедшем до сверки — эти два файлит сам джоб, сверке нечего вернуть.
-**CRITICAL всегда с S14-12 шага 14**: до него — WARN, пока Gold DuckDB ещё
-сравнивался с Postgres, и CRITICAL, когда нет (`warehouse_checks_stand_down()`,
-константа с S14-00); S14-12 удалил `reconcile_gold` и предикат вместе с ним. Такой прогон держит `ch_silver_roundtrip`
-и `ch_engines_gold_*` как были, а не объявляет их решёнными; и архив так же:
-прогон, не посчитавший бакеты (`ch_history_unreachable`, `[]` без
-`KS_CH_URL`, исключение), держит `ch_history_buckets`, который закрывает
-только человек (`history_unverified_conditions`). `KS_CH_URL` уже в условиях
-шага 13 (`ch_url`); `reconciliation_ch` — в канарейке. В проде сегодня сверка
-идёт каждое утро, так что находки нет, а будь она — WARN в дайджест, не
-страница; а утро, на котором ClickHouse не сверили с KeyCRM, пейджит
-канарейка через `reconciliation_ch` (см. «How a failure reaches a human»).
-Что за 14 дней такого утра не было, говорит не снимок `/api/health`, а
-`deploy/daily_soak/22_reconciliation_ch_history.sql` — его прогоняют на хосте
-до мержа. Соак D8 читает прогон, где на производных таблицах только «ClickHouse
-не сравнивал» (`gold_values_unwatched` и WARN'ы самой сверки), как UNKNOWN, а
-не как расхождение хранилищ.
+удалён в S14-12, а `pg_gold_internal_check` спрашивает Postgres о нём самом.
+Поэтому ночь, в которую двух Gold не сравнили, говорит это одним именем —
+`gold_values_unwatched`, CRITICAL, — и держит `ch_silver_roundtrip` и
+`ch_engines_gold_*` как были, а не объявляет их решёнными
+(`gold_unverified_conditions`); и архив так же: прогон, не посчитавший бакеты
+(`ch_history_unreachable`, `[]` без `KS_CH_URL`, исключение), держит
+`ch_history_buckets`, который закрывает только человек
+(`history_unverified_conditions`). Утро, на котором ClickHouse не сверили с
+KeyCRM, — другой слой, `reconciliation_ch`, и другая строка в канарейке (см.
+«How a failure reaches a human»); что такого утра не было, говорит не снимок
+`/api/health`, а `deploy/daily_soak/22_reconciliation_ch_history.sql`. Соак D8
+читает и утренний прогон, и ночной вердикт, а прогон, в котором ClickHouse
+только не сравнивали, — как UNKNOWN, не как расхождение хранилищ.
 
 **База `history` в прод-CH заведена и работает** (проверено 17.09.2026;
 до этого здесь стояло «не существует», и запись читалась как «шаг 6 ещё не

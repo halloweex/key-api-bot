@@ -1,8 +1,8 @@
 """The column names a ClickHouse `CREATE TABLE` declares.
 
-For the tests that hold the DDL of the tables shipped to ClickHouse
-(`core.ch_gold._TABLE_DDL`, `core.ch_silver._SILVER_DDL`) to the columns the
-shippers insert and read back by name. A set, read off the statement
+For the tests that hold the DDL of the tables the worker makes in ClickHouse
+(`silver_ddl` and `gold_ddl` in `rust/contract/ch_sync.json`) to the columns
+Python reads back by name. A set, read off the statement
 whatever its layout, its column order or its types: a comma inside a type's
 parentheses (`Decimal(14, 2)`) or inside quotes separates nothing, `--`
 comments are dropped, and an INDEX, PROJECTION or CONSTRAINT entry is not a

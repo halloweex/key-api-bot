@@ -55,7 +55,7 @@ has succeeded for three days.
 
 Without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` the job stands down
 with nothing asked, written or stamped, as the GA4 capture does without its
-key and `ch_sync` without `KS_CH_URL`. It takes no heavy lock: it reads Meta
+key. It takes no heavy lock: it reads Meta
 and the NBU and writes only its own three tables.
 
 WHAT IT COSTS, PER ACCOUNT

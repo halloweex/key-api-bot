@@ -49,6 +49,7 @@ rust/
 │   ├── gen_access_fixtures.py   writes tests/fixtures/access_semantics.jsonl
 │   └── tests/              10 189 CPython answers; trend_rules.rs, the chart in small examples
 ├── crates/ks-loadgen/      the benchmark's closed-loop client
+├── crates/ks-core/, crates/ks-worker/   the core's jobs — see "The worker" below
 └── bench/                  bench.sh and the requests it sends (paths.txt)
 ```
 
@@ -333,3 +334,29 @@ that nobody notices, beside the harnesses.
   this role; compose names it with `KS_RUST_API_PASSWORD` from `.env`, empty
   by default so that a missing password costs the Rust step and not every
   compose command.
+
+## The worker
+
+`crates/ks-worker` is this workspace's other service: jobs of web's scheduler,
+moved here one at a time. `docker-compose.yml` runs it as `rust-worker`
+(container `ks-rust-worker`) and it listens on nothing. The header of each
+source file says what that job does; who executes what, and how a job is
+switched, is `.claude/CLAUDE.md`'s "Who executes a job".
+
+**К1, `ch_sync`, is the worker's alone** (`src/ch_sync.rs`): every hour
+Postgres' Silver is shipped to ClickHouse whole, Gold is derived from it there,
+and the archive of order versions is appended. Python's ship, and the shadow
+that proved this one beside it, were deleted in К1's last step. What holds the
+worker now that there is no Python run to set beside its own:
+
+- `contract/ch_sync.json`, once exported from Python's modules and now the
+  frozen statement of the ship: columns and types, the measures and both Gold
+  derivations, tables and state rows. `tests/unit/test_rust_k1_contract.py`
+  holds it to everything Python still derives Gold with and reads the copy by.
+- `tests/integration/test_rust_k1_ch_sync.py`: the worker against a real
+  Postgres and ClickHouse, tolerance zero, held to what Python's ship did with
+  the same data, recorded before it went
+  (`tests/integration/golden/k1_ch_sync.json`). `rust/harness/k1-ch-sync.sh`
+  runs it on one machine, and CI's job `k1` on every pull request.
+- web's night judge (`core/ch_rust_shadow.py`), which holds production's copy
+  against Postgres and pages.

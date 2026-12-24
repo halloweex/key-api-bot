@@ -105,14 +105,16 @@ def test_the_way_down_makes_them_as_0041_did():
 
 
 def test_neither_way_names_another_shadow_or_the_hand_overs_state():
-    """К1's shadow is ClickHouse's, its state rows here; К3's is five tables
-    and their rows (0049); `rust_k2.live` is the hand-over's own. Kills: a
-    name of theirs in either direction."""
-    from core import ch_rust_shadow, k2_executor, rust_k3_shadow
+    """К1's shadow was ClickHouse's, its state rows here and left to the
+    owner's hand; К3's is five tables and their rows (0049); `rust_k2.live` is
+    the hand-over's own. Kills: a name of theirs in either direction."""
+    from core import k2_executor, rust_k3_shadow
 
     k3 = _load("0049_k3_shadow")
     others = {*k3.SHADOWS.values(), k3.VERDICTS_SEQUENCE, *rust_k3_shadow.SHADOW_STATES,
-              *(ch_rust_shadow.PREFIX + ship for ship in ch_rust_shadow.SHIPS),
+              "rust_shadow.clickhouse.silver_orders",
+              "rust_shadow.clickhouse.gold_daily_revenue",
+              "rust_shadow.clickhouse.order_versions",
               k2_executor.STATE}
     assert len(others) >= 16
     sent = "\n".join([*_sent(REV_ID, "upgrade"), *_sent(REV_ID, "downgrade")])

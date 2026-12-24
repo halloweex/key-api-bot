@@ -1,5 +1,4 @@
-//! ClickHouse over HTTP — `core/ch_common.py`'s `execute` and
-//! `ensure_database`.
+//! ClickHouse over HTTP.
 //!
 //! One POST per statement. DDL and SELECT travel as the body; an INSERT
 //! travels as `?query=` with its TabSeparated rows as the body, ClickHouse's
