@@ -74,8 +74,9 @@ async def read_values_and_stamps(
     The two are different clocks for one key. `last_sync_orders` holds
     KeyCRM's newest `updated_at`, which stands still whenever nobody touches
     an order — every quiet night — while the order step rewrites the row on
-    every tick that lands a batch. The freshness check judges that one by the
-    stamp (`data_quality.JUDGED_BY_LAST_WRITE`)."""
+    every tick that lands a batch, unless KeyCRM failed half of its window.
+    The freshness check judges that one by the stamp
+    (`data_quality.JUDGED_BY_LAST_WRITE`)."""
     keys = list(keys)
     if not keys:
         return {}, {}
