@@ -414,15 +414,21 @@ def live_people_request(
 def people_request(
     host: str, path: str, start: date, end: date,
     countries: Optional[Sequence[str]] = None,
+    skip: Sequence[date] = (),
 ) -> Dict[str, Any]:
     """The body of a report over whole days: visitors of ``start..end`` on
-    ``host``, on paths that begin with ``path``."""
+    ``host``, on paths that begin with ``path``, without the days of ``skip``."""
+    expressions = [_string_filter("hostName", host),
+                   _string_filter("pagePath", path, "BEGINS_WITH")]
+    if skip:
+        expressions.append({"notExpression": {"filter": {
+            "fieldName": "date",
+            "inListFilter": {"values": [f"{day:%Y%m%d}" for day in skip]},
+        }}})
     return {
         "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
         "metrics": [{"name": "totalUsers"}],
-        "dimensionFilter": _all_of(
-            [_string_filter("hostName", host),
-             _string_filter("pagePath", path, "BEGINS_WITH")], countries),
+        "dimensionFilter": _all_of(expressions, countries),
     }
 
 
@@ -452,7 +458,10 @@ async def run_people(
     start: date,
     end: date,
     countries: Optional[Sequence[str]] = None,
+    skip: Sequence[date] = (),
 ) -> int:
-    """Visitors of ``start..end`` on ``host``, on paths beginning ``path``."""
+    """Visitors of ``start..end`` on ``host``, on paths beginning ``path``,
+    without the days of ``skip``."""
     return parse_people(await _report(
-        client, token, "runReport", people_request(host, path, start, end, countries)))
+        client, token, "runReport",
+        people_request(host, path, start, end, countries, skip)))

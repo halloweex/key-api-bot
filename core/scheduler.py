@@ -1166,7 +1166,8 @@ class BackgroundScheduler:
         )
 
         # Jobs: is buying on the site broken? (every ten minutes on the
-        # clock, one of them once a day, `core/checkout_watch.py`)
+        # clock, one of them hourly until it has counted the day,
+        # `core/checkout_watch.py`)
         #
         # Eight checks, each its own job and its own switch: add to cart in
         # GA4 realtime, the checkout probe (it puts an item in a cart, so
@@ -1188,14 +1189,15 @@ class BackgroundScheduler:
             (checkout_watch.SCRIPT, self._run_checkout_script_watch, {"minute": "*/10"}),
             (checkout_watch.BEGIN, self._run_checkout_begin_watch, {"minute": "*/10"}),
             (checkout_watch.CHEKLY, self._run_checkout_chekly_watch, {"minute": "*/10"}),
-            (checkout_watch.WEEK, self._run_checkout_week_watch, {"hour": 10, "minute": 20}),
+            (checkout_watch.WEEK, self._run_checkout_week_watch,
+             {"hour": "10-20", "minute": 20}),
             (checkout_watch.ZERO_LINES, self._run_checkout_zero_lines_watch,
              {"minute": "2-59/10"}),
         ):
             self._add_job(
                 job_id=check.job_id,
-                name=f"Checkout watch: {check.title.lower()}",
-                description=f"Alert when buying on the site breaks: {check.title.lower()}",
+                name=f"Checkout watch: {check.name.replace('_', ' ')}",
+                description=f"Alert when buying on the site breaks: {check.name.replace('_', ' ')}",
                 func=method,
                 trigger=CronTrigger(**when),
                 max_instances=1,
@@ -1718,8 +1720,8 @@ class BackgroundScheduler:
             return await checkout_watch.run(checkout_watch.CHEKLY)
 
     async def _run_checkout_week_watch(self) -> Dict[str, Any]:
-        """The same over the last seven days, once a day
-        (`core/checkout_watch.py`). Never raises; no heavy lock."""
+        """The same over the last seven days, once a day: hourly until GA4 has
+        answered (`core/checkout_watch.py`). Never raises; no heavy lock."""
         from core import checkout_watch
 
         with correlation_context():
