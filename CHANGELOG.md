@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.434
+
+- fix(checkout): the alerts speak Russian and stop going missing or saying too much
+
+
 ## 3.0.433
 
 - fix(keycrm): the breaker lets KeyCRM back in after trials without a verdict
