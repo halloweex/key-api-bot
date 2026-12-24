@@ -1,12 +1,13 @@
 """The checkout watch (`core/checkout_watch.py`): who is told, one message per
-incident, and the two checks that read data — GA4 realtime and the site's
-orders. Every value is invented."""
+incident, and every check but the probe, which has a file of its own
+(`test_checkout_probe.py`). Every value is invented."""
 from __future__ import annotations
 
 import ast
 import asyncio
 import json
-from datetime import datetime
+import re
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -29,7 +30,11 @@ def _fresh(monkeypatch):
                  "KS_CHECKOUT_ORDERS_HOURS", "KS_CHECKOUT_BLIND_MINUTES",
                  "KS_CHECKOUT_WATCH_SCRIPT", "KS_CHECKOUT_SCRIPT_FAILURES",
                  "KS_CHECKOUT_WATCH_BEGIN", "KS_CHECKOUT_BEGIN_ADD_MINUTES",
-                 "KS_CHECKOUT_BEGIN_MINUTES", "KS_CHECKOUT_BEGIN_HOURS"):
+                 "KS_CHECKOUT_BEGIN_MINUTES", "KS_CHECKOUT_BEGIN_HOURS",
+                 "KS_CHECKOUT_WATCH_CHEKLY", "KS_CHECKOUT_CHEKLY_PEOPLE",
+                 "KS_CHECKOUT_CHEKLY_SHARE", "KS_CHECKOUT_WATCH_WEEK",
+                 "KS_CHECKOUT_WEEK_PEOPLE", "KS_CHECKOUT_WEEK_SHARE",
+                 "KS_CHECKOUT_WATCH_ZERO_LINES"):
         monkeypatch.delenv(name, raising=False)
     cw.reset_state()
     yield
@@ -239,10 +244,23 @@ class TestTheRun:
             raise AssertionError("asked")
 
         monkeypatch.setitem(cw.JUDGES, "probe", judge)
-        assert (await cw.run(cw.PROBE))["reason"] == "switched_off"  # off by default
+        assert (await cw.run(cw.PROBE))["reason"] == "switched_off"  # nobody to tell
         monkeypatch.setenv("KS_CHECKOUT_WATCH_CART", "off")
         monkeypatch.setitem(cw.JUDGES, "cart", judge)
         assert (await cw.run(cw.CART))["reason"] == "switched_off"
+
+    def test_the_probe_runs_where_somebody_is_told_unless_switched_off(self, monkeypatch):
+        """It puts an item in a cart on the live shop: a web without readers,
+        a laptop or a test, must not."""
+        assert not cw.enabled(cw.PROBE)
+        assert all(cw.enabled(check) for check in cw.CHECKS if check is not cw.PROBE)
+        monkeypatch.setenv("KS_CHECKOUT_ALERT_RECIPIENTS", "333")
+        assert all(cw.enabled(check) for check in cw.CHECKS)
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_PROBE", "off")
+        assert not cw.enabled(cw.PROBE)
+        monkeypatch.setenv("KS_CHECKOUT_ALERT_RECIPIENTS", "")
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_PROBE", "on")
+        assert cw.enabled(cw.PROBE)
 
     @pytest.mark.asyncio
     async def test_a_check_that_raises_is_a_check_that_cannot_look(self, monkeypatch):
@@ -809,6 +827,348 @@ class TestGoingToCheckout:
         assert (conf.begin_add_minutes, conf.begin_minutes, conf.begin_hours) == (35, 90, (8, 23))
 
 
+# ─── 6. Sent away by Chekly ─────────────────────────────────────────────────
+
+class TestPeopleOnAPage:
+    SCOPE = ("Ukraine", "(not set)")
+
+    def _filters(self, body) -> list:
+        return [e["filter"] for e in body["dimensionFilter"]["andGroup"]["expressions"]]
+
+    def test_the_live_request_counts_visitors_by_the_page_s_whole_title(self):
+        body = ga4.live_people_request("Checkout", self.SCOPE)
+        assert body["metrics"] == [{"name": "activeUsers"}]
+        assert "dimensions" not in body  # one number, each visitor once
+        assert body["minuteRanges"] == [{"startMinutesAgo": 29, "endMinutesAgo": 0}]
+        title, country = self._filters(body)
+        assert title == {"fieldName": "unifiedScreenName", "stringFilter": {
+            "matchType": "FULL_REGEXP", "value": "Checkout", "caseSensitive": True}}
+        assert country["inListFilter"]["values"] == ["Ukraine", "(not set)"]
+
+    def test_the_daily_request_counts_visitors_by_host_and_path(self):
+        body = ga4.people_request("shop.example", "/checkouts/", date(2026, 12, 25),
+                                  date(2026, 12, 31), self.SCOPE)
+        assert body["metrics"] == [{"name": "totalUsers"}] and "dimensions" not in body
+        assert body["dateRanges"] == [{"startDate": "2026-12-25", "endDate": "2026-12-31"}]
+        host, path, country = self._filters(body)
+        assert (host["fieldName"], host["stringFilter"]["value"],
+                host["stringFilter"]["matchType"]) == ("hostName", "shop.example", "EXACT")
+        assert (path["fieldName"], path["stringFilter"]["value"],
+                path["stringFilter"]["matchType"]) == ("pagePath", "/checkouts/", "BEGINS_WITH")
+        assert country["inListFilter"]["values"] == ["Ukraine", "(not set)"]
+
+    def test_the_answer_is_one_number_and_no_row_is_nobody(self):
+        assert ga4.parse_people({"rows": [{"metricValues": [{"value": "12"}]}]}) == 12
+        assert ga4.parse_people({"kind": "analyticsData#runReport"}) == 0
+
+    @pytest.mark.asyncio
+    async def test_each_asks_its_own_report_and_a_refusal_carries_google_s_message(
+            self, monkeypatch):
+        monkeypatch.setenv("KS_GA4_PROPERTY_ID", "123")
+        asked = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            asked.append(str(request.url).rsplit("/", 1)[1])
+            if len(asked) == 3:
+                return httpx.Response(429, json={"error": {"message": "quota"}})
+            return httpx.Response(200, json={"rows": [{"metricValues": [{"value": "7"}]}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            assert await ga4.run_live_people(client, "t", "Checkout") == 7
+            days = date(2026, 12, 25), date(2026, 12, 31)
+            assert await ga4.run_people(client, "t", "shop.example", "/x", *days) == 7
+            with pytest.raises(ga4.GA4Unavailable, match="429: quota"):
+                await ga4.run_live_people(client, "t", "Checkout")
+        assert asked == ["123:runRealtimeReport", "123:runReport", "123:runRealtimeReport"]
+
+
+class TestSentAwayByChekly:
+    NOW = _at("2026-12-28 16:00")
+
+    def _runs(self, *readings, st=None, people=cw.CHEKLY_PEOPLE, share=cw.CHEKLY_SHARE):
+        """The last of the runs that saw `readings`, ten minutes apart, at NOW."""
+        st = {} if st is None else st
+        for back, (away, there) in zip(range(len(readings) - 1, -1, -1), readings):
+            verdict = cw.chekly_verdict(away, there, st, now=self.NOW - 600 * back,
+                                        min_people=people, min_share=share)
+        return verdict
+
+    def test_three_people_in_two_hours_one_at_a_time_are_a_failure(self):
+        verdict = self._runs((1, 3), (0, 3), (0, 2), (1, 2), (0, 2), (0, 2), (1, 2))
+        assert verdict.status == cw.FAIL
+        assert verdict.summary == ("3 people on Shopify's checkout (PayPal only) in 2h 00m, "
+                                   "7 on Chekly's")
+        assert verdict.evidence == {"on_shopify": 3, "on_chekly": 7}
+
+    def test_one_person_seen_by_three_runs_in_a_row_counts_once(self):
+        # Every run looks back half an hour, so the three windows overlap.
+        verdict = self._runs((1, 2), (1, 2), (1, 2))
+        assert verdict.status == cw.PENDING
+        assert verdict.evidence == {"on_shopify": 1, "on_chekly": 2}
+
+    def test_four_windows_of_half_an_hour_are_the_two_hours_and_no_more(self):
+        st: dict = {}
+        assert self._runs((3, 3), *[(0, 1)] * 9, st=st).evidence == {
+            "on_shopify": 3, "on_chekly": 6}
+        assert self._runs((3, 3), *[(0, 1)] * 10, st={}).evidence == {
+            "on_shopify": 0, "on_chekly": 4}
+        assert len(st["readings"]) == 10  # what the state holds at most
+
+    def test_a_few_among_many_are_not_a_failure(self):
+        assert self._runs((3, 13)).status == cw.PENDING
+        assert self._runs((3, 12)).status == cw.FAIL
+        assert self._runs((2, 2)).status == cw.PENDING
+
+    def test_people_ga4_never_saw_on_chekly_s_page_count(self):
+        # The page can send them away before it has reported a visit.
+        assert self._runs((3, 0)).status == cw.FAIL
+
+    def test_runs_that_did_not_happen_are_nobody_and_the_rest_still_count(self):
+        st: dict = {"readings": [[int(self.NOW // 60) - 70, 2, 4]]}
+        assert self._runs((1, 1), st=st).evidence == {"on_shopify": 3, "on_chekly": 5}
+
+    def test_it_works_again_only_when_people_stay_on_chekly_s_page(self):
+        assert self._runs((0, 0)).status == cw.PENDING  # an empty night
+        assert self._runs((0, 2)).status == cw.PENDING
+        assert self._runs((1, 9)).status == cw.PENDING
+        verdict = self._runs((0, 3))
+        assert verdict.status == cw.OK
+        assert verdict.summary == "3 people on it in 2h 00m, nobody on Shopify's checkout"
+
+    def test_the_two_checkouts_are_told_apart_by_title(self):
+        def shopify(title: str) -> bool:
+            return re.fullmatch(cw.SHOPIFY_TITLES, title) is not None
+
+        for title in ("Оформлення замовлення - Korean Story", "Checkout - Korean Story",
+                      "Checkout - Stock problems", "Оформление заказа - Корейская история"):
+            assert shopify(title) and not re.fullmatch(cw.CHEKLY_TITLES, title)
+        for title in ("Checkout", "Thank you", "Кошик - Korean Story"):
+            assert not shopify(title)
+        assert re.fullmatch(cw.CHEKLY_TITLES, "Checkout")
+
+    @pytest.mark.asyncio
+    async def test_it_asks_for_both_checkouts_from_ukraine(self, monkeypatch):
+        asked = []
+
+        async def token(_client):
+            return "t"
+
+        async def run_live_people(_client, _token, titles, countries=None):
+            asked.append((titles, countries))
+            return {cw.SHOPIFY_TITLES: 3, cw.CHEKLY_TITLES: 8}[titles]
+
+        monkeypatch.setattr(ga4, "configured", lambda: True)
+        monkeypatch.setattr(ga4, "access_token", token)
+        monkeypatch.setattr(ga4, "run_live_people", run_live_people)
+        verdict = await cw.judge_chekly({}, self.NOW, cw.settings())
+        # Abroad, bots open Shopify's checkout all night.
+        assert asked == [(cw.SHOPIFY_TITLES, ("Ukraine", "(not set)")),
+                         (cw.CHEKLY_TITLES, ("Ukraine", "(not set)"))]
+        assert verdict.evidence == {"on_shopify": 3, "on_chekly": 8}
+
+    @pytest.mark.asyncio
+    async def test_without_ga4_the_check_cannot_look(self, monkeypatch):
+        monkeypatch.setenv("KS_GA4_PROPERTY_ID", "")
+        verdict = await cw.judge_chekly({}, self.NOW, cw.settings())
+        assert verdict.status == cw.UNKNOWN and "not configured" in verdict.summary
+
+    @pytest.mark.asyncio
+    async def test_one_incident_one_message_and_the_recovery(self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        readings = [(1, 3)] * 3 + [(2, 4)] * 3 + [(0, 2)] * 12
+
+        async def people():
+            return readings.pop(0)
+
+        monkeypatch.setattr(cw, "read_people", people)
+        cw._section(cw.ORDERS.name)["last_order_at"] = _at("2026-12-28 15:41")
+        for step in range(18):
+            await cw.run(cw.CHEKLY, now=self.NOW + 600 * step)
+        assert len(out.sent) == 2
+        assert out.sent[0].startswith(
+            "🛒 Chekly's page: 3 people on Shopify's checkout (PayPal only) in 2h 00m, "
+            "7 on Chekly's\nlast site order 15:41 · GA4 realtime, Ukraine\n"
+            "→ put a product in the cart on the site and press «Оформити замовлення»")
+        # Told at 16:30; the last window with somebody sent away, 16:20-16:50,
+        # is out of the two hours at 18:30.
+        assert out.sent[1] == ("✅ Chekly's page works again: 8 people on it in 2h 00m, "
+                               "nobody on Shopify's checkout (stood 2h 00m)")
+
+    def test_the_alert_names_our_own_fix_when_that_is_off_the_site(self, monkeypatch):
+        cw._section(cw.ZERO_LINES.name)["incident"] = {"kind": cw.FAIL, "since": self.NOW}
+        assert self._runs((3, 3)).details[0] == "our sold-out lines fix is off the site"
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_ZERO_LINES", "off")
+        assert self._runs((3, 3)).details == ("GA4 realtime, Ukraine",)
+
+    def test_the_orders_alert_says_whether_chekly_sends_people_away(self):
+        assert "chekly's page: ok" in cw._others_line()
+        cw._section(cw.CHEKLY.name)["incident"] = {"kind": cw.FAIL, "since": self.NOW}
+        assert "chekly's page: failing" in cw._others_line()
+
+
+# ─── 7. The same over seven days ────────────────────────────────────────────
+
+class TestSentAwayOverAWeek:
+    def _judge(self, away: int, there: int) -> cw.Verdict:
+        return cw.week_verdict(away, there, first=date(2027, 1, 4), last=date(2027, 1, 10),
+                               min_people=cw.WEEK_PEOPLE, min_share=cw.WEEK_SHARE)
+
+    def test_it_takes_enough_people_and_a_share_of_the_buyers(self):
+        verdict = self._judge(10, 250)
+        assert verdict.status == cw.FAIL
+        assert verdict.summary == "10 people on Shopify's checkout, 250 on Chekly's (4.0%)"
+        assert verdict.details == ("04.01-10.01", "GA4, Ukraine")
+        assert self._judge(9, 100).status == cw.PENDING
+        assert self._judge(12, 400).status == cw.PENDING
+        assert self._judge(10, 0).status == cw.FAIL
+
+    def test_the_week_is_calm_well_under_either_bound(self):
+        assert self._judge(6, 60).status == cw.OK
+        assert self._judge(7, 100).status == cw.PENDING
+        assert self._judge(20, 1000).status == cw.OK
+        assert self._judge(0, 0).status == cw.OK
+
+    @pytest.mark.asyncio
+    async def test_a_week_near_the_bound_is_not_told_every_morning(self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        weeks = [(11, 250), (9, 250), (11, 250), (8, 250), (6, 250)]
+
+        async def week(_first, _last):
+            return weeks.pop(0)
+
+        monkeypatch.setattr(cw, "read_week", week)
+        for day in range(5):
+            await cw.run(cw.WEEK, now=_at("2027-01-11 10:20") + 86_400 * day)
+        assert [text.split(":")[0] for text in out.sent] == [
+            "🛒 Chekly's page, 7 days", "✅ Chekly's page, 7 days works again"]
+        assert out.sent[1].endswith("6 people on Shopify's checkout, 250 on Chekly's (2.4%) "
+                                    "(stood 4 days)")
+
+    @pytest.mark.asyncio
+    async def test_it_asks_for_seven_whole_days_by_address(self, monkeypatch):
+        asked = []
+
+        async def token(_client):
+            return "t"
+
+        async def run_people(_client, _token, host, path, start, end, countries=None):
+            asked.append((host, path, start.isoformat(), end.isoformat(), countries))
+            return 1
+
+        monkeypatch.setattr(ga4, "configured", lambda: True)
+        monkeypatch.setattr(ga4, "access_token", token)
+        monkeypatch.setattr(ga4, "run_people", run_people)
+        await cw.judge_week({}, _at("2027-01-11 10:20"), cw.settings())
+        week, scope = ("2027-01-04", "2027-01-10"), ("Ukraine", "(not set)")
+        assert asked == [("koreanstory.com.ua", "/checkouts/", *week, scope),
+                         ("pay.koreanstory.com.ua", "/checkout", *week, scope)]
+
+    @pytest.mark.asyncio
+    async def test_the_days_before_our_fix_are_not_counted(self, monkeypatch):
+        asked = []
+
+        async def week(first, last):
+            asked.append((first.isoformat(), last.isoformat()))
+            return 0, 40
+
+        monkeypatch.setattr(cw, "read_week", week)
+        verdict = await cw.judge_week({}, _at("2026-12-25 10:20"), cw.settings())
+        assert (verdict.status, verdict.summary) == (cw.PENDING, "counts from 25.12.2026")
+        await cw.judge_week({}, _at("2026-12-28 10:20"), cw.settings())
+        await cw.judge_week({}, _at("2027-01-02 10:20"), cw.settings())
+        assert asked == [("2026-12-25", "2026-12-27"), ("2026-12-26", "2027-01-01")]
+
+    @pytest.mark.asyncio
+    async def test_without_ga4_the_check_cannot_look(self, monkeypatch):
+        monkeypatch.setenv("KS_GA4_PROPERTY_ID", "")
+        verdict = await cw.judge_week({}, _at("2027-01-11 10:20"), cw.settings())
+        assert verdict.status == cw.UNKNOWN and "not configured" in verdict.summary
+
+    def test_the_bounds_of_both_come_from_the_environment(self, monkeypatch):
+        def bounds():
+            conf = cw.settings()
+            return (conf.chekly_people, conf.chekly_share, conf.week_people, conf.week_share)
+
+        assert bounds() == (3, 25, 10, 4)
+        for name, value in (("CHEKLY_PEOPLE", "4"), ("CHEKLY_SHARE", "a third"),
+                            ("WEEK_PEOPLE", "15"), ("WEEK_SHARE", "101")):
+            monkeypatch.setenv(f"KS_CHECKOUT_{name}", value)
+        assert bounds() == (4, 25, 15, 4)
+
+
+# ─── 8. Our fix for sold-out lines ──────────────────────────────────────────
+
+FIX = "<script>report('ks_zero_line_fix', 1);</script>"
+
+
+class TestSoldOutLinesFix:
+    START = _at("2026-12-28 12:00")
+
+    async def _pages(self, monkeypatch, *pages) -> list[dict]:
+        """Every ten minutes the script check reads the next page, and two
+        minutes later the fix check judges it. None is a page not read."""
+        answers = list(pages)
+        asked = []
+
+        def handler(request):
+            asked.append(str(request.url))
+            page = answers.pop(0)
+            return httpx.Response(429) if page is None else httpx.Response(200, text=page)
+
+        monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
+        results = []
+        for step in range(len(pages)):
+            await cw.run(cw.SCRIPT, now=self.START + 600 * step)
+            results.append(await cw.run(cw.ZERO_LINES, now=self.START + 600 * step + 120))
+        assert len(asked) == len(pages)  # one request for the two checks
+        return results
+
+    @pytest.mark.asyncio
+    async def test_two_pages_in_a_row_without_it_make_one_message(self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        with_it, without = _page(CHEKLY_BLOCK, FIX), _page(CHEKLY_BLOCK)
+        results = await self._pages(monkeypatch, with_it, without, with_it,
+                                    without, without, without, with_it)
+        assert [r["verdict"] for r in results] == [
+            cw.OK, cw.FAIL, cw.OK, cw.FAIL, cw.FAIL, cw.FAIL, cw.OK]
+        assert len(out.sent) == 2
+        assert out.sent[0].startswith(
+            "🛒 Sold-out lines fix: not on the cart page, so Chekly refuses carts with a "
+            "sold-out product\n→ in the theme settings, «Korean Story: оплата», tick ")
+        assert out.sent[1] == ("✅ Sold-out lines fix works again: on the cart page "
+                               "(stood 30 min)")
+
+    @pytest.mark.asyncio
+    async def test_a_page_the_shop_refused_is_no_verdict_and_no_second_failure(
+            self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        results = await self._pages(monkeypatch, _page(CHEKLY_BLOCK), None, None)
+        assert [r["verdict"] for r in results] == [cw.FAIL, cw.PENDING, cw.PENDING]
+        assert out.sent == []
+
+    @pytest.mark.asyncio
+    async def test_another_page_of_the_shop_says_nothing_about_it(self, monkeypatch):
+        def handler(request):
+            if request.url.path == "/cart":
+                return httpx.Response(302, headers={"location": "/password"})
+            return httpx.Response(200, text=_page(CHEKLY_BLOCK))
+
+        monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
+        await cw.run(cw.SCRIPT, now=self.START)
+        assert (await cw.run(cw.ZERO_LINES, now=self.START + 120))["verdict"] == cw.PENDING
+
+    @pytest.mark.asyncio
+    async def test_with_the_script_check_off_nobody_reads_the_page(self, monkeypatch):
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_SCRIPT", "off")
+        result = await cw.run(cw.ZERO_LINES, now=self.START)
+        assert (result["verdict"], result["summary"]) == (
+            cw.UNKNOWN, "the Chekly script check is switched off")
+
+
 # ─── The schedule ───────────────────────────────────────────────────────────
 
 def _registered():
@@ -824,17 +1184,23 @@ def _registered():
 
 class TestTheSchedule:
     def test_each_check_is_its_own_job_every_ten_minutes(self):
+        """The seven-day one once a day: it reads whole days."""
         s = _registered()
         bodies = {"checkout_cart_watch": "_run_checkout_cart_watch",
                   "checkout_probe": "_run_checkout_probe",
                   "checkout_orders_watch": "_run_checkout_orders_watch",
                   "checkout_script_watch": "_run_checkout_script_watch",
-                  "checkout_begin_watch": "_run_checkout_begin_watch"}
+                  "checkout_begin_watch": "_run_checkout_begin_watch",
+                  "checkout_chekly_watch": "_run_checkout_chekly_watch",
+                  "checkout_week_watch": "_run_checkout_week_watch",
+                  "checkout_zero_lines_watch": "_run_checkout_zero_lines_watch"}
+        assert set(bodies) == {check.job_id for check in cw.CHECKS}
         for job_id, body in bodies.items():
             job = s._scheduler.get_job(job_id)
             assert job is not None, job_id
             assert job.func.__wrapped__.__name__ == body
-            assert s._trigger_cadence_s(job.trigger) == 600
+            assert s._trigger_cadence_s(job.trigger) == (
+                86_400 if job_id == "checkout_week_watch" else 600)
 
     def test_the_registered_job_runs_its_check(self, monkeypatch):
         ran = []
