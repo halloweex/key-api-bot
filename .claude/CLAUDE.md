@@ -710,6 +710,22 @@ c = collections.Counter((r["m"], r["p"]) for r in map(json.loads, sys.stdin))
 for (m, p), n in c.most_common(): print(n, m, p)'
 ```
 
+### The requests we send KeyCRM
+
+`/api/health`'s `keycrm` block (`core/keycrm_meter.py`, К5's step 1) counts
+what web sends the KeyCRM API from its start, retries included: the last 60
+seconds and the last hour, the largest of each within the last day, the
+answers 429, and KeyCRM's own `X-RateLimit-*` (null: it has sent none).
+`listings` holds every listing read to its end against the `total` KeyCRM
+gave. Nothing judges any of it.
+
+**It is web's alone, and KeyCRM counts more against the key**: the bot is
+another process and `ks-tg-bot` another project. The cabinet robot
+(`core/keycrm_cabinet.py`) asks another API and is not in it. It is held in
+memory, so a deploy starts it again. The endpoint is public: no count by
+endpoint goes into it (one request a buyer is the number of new customers),
+and no count of orders.
+
 ### Checkout monitoring: is buying on the site broken? (2026-12-10)
 
 The owner asked to hear at once when buying on koreanstory.com.ua breaks.

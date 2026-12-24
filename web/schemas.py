@@ -214,6 +214,22 @@ class HealthResponse(BaseModel):
             "`goods_movements_sync_failing`."
         ),
     )
+    keycrm: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "The requests this web process has sent the KeyCRM API since "
+            "`since`, retries included, and nobody else's: the bot is another "
+            "process and `ks-tg-bot` another project on the same key. "
+            "`requests_60s` and `requests_1h` now, `max_60s_24h` and "
+            "`max_1h_24h` the largest within the last day, `refused_429_24h` "
+            "the answers 429. `rate_limit` and `rate_limit_remaining` are "
+            "KeyCRM's latest `X-RateLimit-*` headers, null while it has sent "
+            "none. `listings` holds each listing read to its end against the "
+            "`total` KeyCRM gave: `compared`, `differed` and "
+            "`last_difference` (`endpoint`, `missing` — below zero, more rows "
+            "than promised — and `at`). In memory; judged by nothing."
+        ),
+    )
     derivation: Optional[Dict[str, Any]] = Field(
         None,
         description=(

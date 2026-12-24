@@ -13,6 +13,7 @@ import time
 
 from fastapi import APIRouter, Depends, Request
 
+from core import keycrm_meter
 from core.observability import get_correlation_id, metrics
 from web.routes.auth import require_admin
 from web.config import VERSION
@@ -592,6 +593,16 @@ async def _derivation_block() -> dict:
     return {**_signal_reads(), **await _dropped_marks()}
 
 
+def _keycrm() -> "dict | None":
+    """The requests this process has sent KeyCRM (`core/keycrm_meter.py`).
+    Local state, no I/O; no canary judges it."""
+    try:
+        return keycrm_meter.METER.published()
+    except Exception as e:  # noqa: BLE001 — a health probe never fails on this
+        logger.warning(f"keycrm block unavailable: {type(e).__name__}")
+        return None
+
+
 @router.get("/health", response_model=HealthResponse)
 @limiter.limit("60/minute")
 async def health_check(request: Request):
@@ -687,6 +698,7 @@ async def health_check(request: Request):
         "bank_statement": await _bank_statement_block(),
         "finance_journal": await _finance_journal_block(),
         "goods_movements": await _goods_movements_block(),
+        "keycrm": _keycrm(),
     }
 
 
