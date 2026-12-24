@@ -90,6 +90,11 @@ minutes (the seventh once a day), each with its own switch:
    give two. Simulated from 10 October on, a checkout that sends everybody
    away in the daytime is told after a median 70-90 minutes; the probe needs
    10-20.
+   Until 24 December GA4 saw only visitors who had accepted cookies, about
+   four buyers of five; now nearly all in Ukraine. With the missing ones added
+   at random near the others, the same bound gives 13-21 incidents instead of
+   10 and tells after an hour; four people would give 6 and take 90 minutes.
+   Kept at three: the probe tells a full outage, this check the partial ones.
 7. **The same over seven days** (`checkout_week_watch`, GA4's daily report,
    once a day). What the sixth misses: a few buyers a day, one at a time. An
    incident needs `WEEK_PEOPLE` (10) on Shopify's checkout who are at least

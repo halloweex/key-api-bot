@@ -818,7 +818,9 @@ seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
   product, which the theme clears since 2026-12-24, 10 in 184 days, five of
   them on days when carts of every kind were refused. A checkout that sends
   everybody away in the daytime is told after a median 70-90 minutes; the
-  probe needs 10-20.
+  probe needs 10-20. Until 2026-12-24 GA4 saw about four buyers of five; with
+  all of them the same bound gives about three incidents a month, and
+  `KS_CHECKOUT_CHEKLY_PEOPLE=4` about one.
 - **Why a seven-day one beside it**: a few buyers a day, one at a time, never
   make three in two hours. Its days start at 2026-12-25 (`WEEK_SINCE`), the
   first whole one with the theme's fix.
