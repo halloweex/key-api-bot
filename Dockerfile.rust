@@ -1,7 +1,6 @@
-# The Rust pilot (rust/README.md): one endpoint and the access layer in
+# The Rust service (rust/README.md): one endpoint and the access layer in
 # front of every route. The deploy workflow builds it and runs it in the
-# `rust` profile; nginx routes it nothing until nginx/rust/routes.conf names
-# a route.
+# `rust` profile; nginx sends it the routes nginx/rust/routes.conf names.
 #
 # Built with `rust/` as the context, not the repository root:
 #

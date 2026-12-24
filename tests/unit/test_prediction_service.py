@@ -419,17 +419,17 @@ class TestOnlyRetailIsTrained:
 
 
 # ---------------------------------------------------------------------------
-# The trend's forecast is the stored one
+# The forecast shown is the stored one
 # ---------------------------------------------------------------------------
 
-class TestTheRangeForecastIsTheStoredOne:
-    """`/api/revenue/trend?include_forecast=true` shows the week, or a custom
-    range's future days, from `revenue_predictions` — what the last training
-    stored — as it shows the month (owner's decision, 2026-11-04). Until then
-    it ran the model on the request (`predict_range`): one feature rebuild
-    per day on the one ML thread training waits for too, over 780 days of
-    Gold read live. Here no model is loaded and running one fails the test,
-    so an answer proves it was never asked."""
+class TestTheForecastIsTheStoredOne:
+    """`/api/revenue/forecast` shows what the last training stored in
+    `revenue_predictions` (owner's decision, 2026-11-04), as the chart does,
+    which reads the same rows (`rust/crates/ks-api/tests/trend_rules.rs`).
+    Until then the chart ran the model on the request: one feature rebuild per
+    day on the one ML thread training waits for too, over 780 days of Gold
+    read live. Here no model is loaded and running one fails the test, so an
+    answer proves it was never asked."""
 
     TODAY = date(2026, 10, 21)
     # 22:30 UTC on the 20th is 01:30 on the 21st in Kyiv (EEST): the day the
@@ -465,6 +465,9 @@ class TestTheRangeForecastIsTheStoredOne:
             # has none, and never reaches a pool.
             return pd.DataFrame({"date": pd.to_datetime([]), "revenue": []})
 
+        async def actual(*args, **kwargs):
+            return 12_345.0
+
         monkeypatch.setattr(ps, "_today_kyiv", lambda: self.TODAY)
         monkeypatch.setattr(ps, "_predict_future", never)
         monkeypatch.setattr("core.store.get_store", store)
@@ -472,42 +475,19 @@ class TestTheRangeForecastIsTheStoredOne:
         _no_promotions(monkeypatch)
         svc = ps.PredictionService()
         monkeypatch.setattr(svc, "_query_daily_revenue", never)
+        monkeypatch.setattr(svc, "_get_actual_month_revenue", actual)
         assert not svc.is_ready
         return svc, asked
 
-    def _days(self, first: int, last: int):
-        return [(self.TODAY + timedelta(days=i)).isoformat() for i in range(first, last + 1)]
-
     @pytest.mark.asyncio
-    async def test_a_week_is_its_days_from_today_on(self, service):
+    async def test_it_is_today_to_the_horizon_and_no_further(self, service):
+        """A training stores sixty days, so the table holds nothing past them."""
         svc, asked = service
-        out = await svc.get_range_forecast(self.TODAY - timedelta(days=2),
-                                           self.TODAY + timedelta(days=4))
-        assert asked == [(self.TODAY, self.TODAY + timedelta(days=4), "retail")]
-        assert [p["date"] for p in out["daily_predictions"]] == self._days(0, 4)
-        assert out["predicted_total"] == out["predicted_remaining"] == 5010.0
-
-    @pytest.mark.asyncio
-    async def test_a_range_past_the_horizon_is_read_up_to_it(self, service):
-        """The table holds nothing past it anyway — a training stores sixty
-        days — and the date picker stops there."""
-        from core.prediction_service import FORECAST_HORIZON_DAYS
-
-        svc, asked = service
-        out = await svc.get_range_forecast(self.TODAY - timedelta(days=5),
-                                           self.TODAY + timedelta(days=400))
-        assert asked == [(self.TODAY, self.TODAY + timedelta(days=FORECAST_HORIZON_DAYS),
-                          "retail")]
-        assert len(out["daily_predictions"]) == FORECAST_HORIZON_DAYS + 1
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("first,last", [(100, 130), (-10, -1)],
-                             ids=["past-the-horizon", "in-the-past"])
-    async def test_a_range_with_no_day_in_the_window_reads_nothing(self, service, first, last):
-        svc, asked = service
-        assert await svc.get_range_forecast(self.TODAY + timedelta(days=first),
-                                            self.TODAY + timedelta(days=last)) is None
-        assert asked == []
+        out = await svc.get_forecast("retail")
+        assert asked == [(self.TODAY, self.TODAY + timedelta(days=60), "retail")]
+        assert [p["date"] for p in out["daily_predictions"]] == [
+            (self.TODAY + timedelta(days=i)).isoformat() for i in range(61)]
+        assert out["actual_to_date"] == 12_345.0
 
     @pytest.mark.asyncio
     async def test_a_sales_type_never_trained_has_no_forecast(self, service):
@@ -515,40 +495,21 @@ class TestTheRangeForecastIsTheStoredOne:
         used to run over b2b's history all the same, which answered numbers
         nobody had trained for."""
         svc, asked = service
-        assert await svc.get_range_forecast(self.TODAY, self.TODAY + timedelta(days=6),
-                                            "b2b") is None
-        assert asked == [(self.TODAY, self.TODAY + timedelta(days=6), "b2b")]
+        assert await svc.get_forecast("b2b") is None
+        assert asked == [(self.TODAY, self.TODAY + timedelta(days=60), "b2b")]
 
     @pytest.mark.asyncio
     async def test_its_stamp_and_metrics_are_the_rows_not_the_process(self, service):
         """A training in this process left its own day and metrics in memory,
         sixty validation days with them; the rows are what any process can
-        read, and what the forecast shown was made by."""
+        read, and what the forecast shown was made by. The stamp was null
+        after every restart until a training."""
         svc, _asked = service
         svc._metrics = {"mae": 1.0, "mape": 2.0, "wape": 3.0,
                         "validation_days": [{"date": "2026-08-01"}]}
-        out = await svc.get_range_forecast(self.TODAY, self.TODAY + timedelta(days=6))
-        assert out["last_trained"] == "2026-10-21"
-        assert out["model_metrics"] == self.METRICS
-
-    @pytest.mark.asyncio
-    async def test_the_month_reads_them_from_the_rows_too(self, service, monkeypatch):
-        """`get_forecast`: null and the rows' metrics after every restart
-        until a training, the in-memory dict after one — now the rows."""
-        svc, asked = service
-        svc._metrics = {"mae": 1.0, "validation_days": []}
-        monkeypatch.setattr(svc, "_get_actual_month_revenue",
-                            lambda *a, **k: _value(12_345.0))
         out = await svc.get_forecast("retail")
-        assert asked[-1][:2] == (self.TODAY, self.TODAY + timedelta(days=60))
         assert out["last_trained"] == "2026-10-21"
         assert out["model_metrics"] == self.METRICS
-        assert out["actual_to_date"] == 12_345.0
-
-
-async def _value(value):
-    return value
-
 
 def _no_promotions(monkeypatch):
     """An empty calendar, read without a pool: `get_forecast` asks it for
@@ -753,16 +714,6 @@ class TestTheMonthOutlook:
         assert out["month_range"] is None and out["black_friday"] is None
         assert out["planned_promotions"] is None
         assert state["reads"] == [] and state["listed"] == []
-
-    @pytest.mark.asyncio
-    async def test_the_trend_overlay_is_not_touched(self, service):
-        """The trend's forecast is `get_range_forecast`, mirrored by the Rust
-        read API: no new keys there, and no Gold read."""
-        svc, state = service
-        week = await svc.get_range_forecast(self.TODAY, self.TODAY + timedelta(days=6))
-        assert set(week) == {"predicted_remaining", "predicted_total", "daily_predictions",
-                             "model_metrics", "last_trained"}
-        assert state["reads"] == []
 
     # ── planned_promotions (revision 0039) ──────────────────────────────────
 

@@ -77,15 +77,6 @@ def collect_static_check_names() -> set:
     from core import analytics_captures
 
     names |= set(analytics_captures.conditions())
-    # The Rust pilot's watch, from the module constants its judgement files.
-    from core import rust_api_watch
-
-    names |= set(rust_api_watch.CONDITIONS)
-    # The Rust trend in shadow, the same way: its judgement files the
-    # module's constants (tests/unit/test_rust_trend_shadow.py holds that).
-    from core import rust_trend_shadow
-
-    names |= set(rust_trend_shadow.CONDITIONS)
     # The batches handed to the Rust worker, the same way: `judge` files the
     # module's constants (tests/unit/test_k2_watch.py holds that).
     from core import k2_watch

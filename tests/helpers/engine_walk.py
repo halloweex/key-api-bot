@@ -220,7 +220,7 @@ def _engine_names(tree: ast.AST) -> Set[str]:
     """Every name the file imports from `core.pg` or a `core.pg_*` or
     `core.ch_*` module, at the top or inside a function — only a call of one
     counts, so a constant among them changes nothing: `from
-    core.pg_gold_read import fetch_series`, `from core.pg import get_pool as
+    core.pg_gold_read import fetch_summary`, `from core.pg import get_pool as
     gp`, `from core.ch_cohorts import fetch`. Until the review of step 14's
     S14-06 merge the rule judged `<module>.<fn>(...)` and a bare
     `get_pool(...)` alone, so a call by such a name outside every `try` was

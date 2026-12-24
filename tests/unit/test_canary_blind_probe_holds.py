@@ -20,7 +20,7 @@ import pytest
 
 from bot import canary
 from bot.canary import (
-    BLOCK_KEY_PREFIXES, run_canary, unjudged_keys,
+    BLOCK_KEY_PREFIXES, TREND_KEYS, run_canary, unjudged_keys,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -108,18 +108,25 @@ class TestTheTableFollowsTheChecks:
     def test_every_payload_key_has_a_hold(self):
         """Every key a check judges from the payload is held by one rule or
         another when its block is missing: the table, the named list, or it
-        is the block-missing page itself."""
+        is the block-missing page itself. A check that takes the chart
+        service's own answer (`probe`) instead has its hold in
+        `unjudged_trend_keys`, which knows its keys by `TREND_KEYS`."""
         tree = ast.parse((ROOT / "bot/canary.py").read_text())
         named = set(unjudged_keys(None))
         prefixes = tuple(p for _, ps in BLOCK_KEY_PREFIXES for p in ps)
+        of_the_service = set()
         for fn in ast.walk(tree):
             if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith("check_")):
                 continue
             if fn.name in ("check_health", "check_cert_expiry"):
                 continue
+            if [arg.arg for arg in fn.args.args] == ["probe"]:
+                of_the_service |= _returned_keys(fn)
+                continue
             for key in _returned_keys(fn):
                 assert (key.endswith("_block_missing") or key in named
                         or key.startswith(prefixes)), (fn.name, key)
+        assert of_the_service == set(TREND_KEYS)
 
     def test_each_block_is_read_by_the_check_that_judges_its_families(self):
         tree = ast.parse((ROOT / "bot/canary.py").read_text())

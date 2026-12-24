@@ -11,15 +11,16 @@ outage somebody can see.
 What is proved here, through the real app and a Postgres pool that raises:
 
 - a 503 naming the surface for each router — the dashboard's summary and
-  trend, goals, traffic, expenses (both through the history gate
+  the chart's split, goals, traffic, expenses (both through the history gate
   `backfilled()` and through the router), margin, products intel,
   inventory, reports, marketing, the dashboard's customer block, the filter
   lookups and the managers screen — and the refusal counted and published
   under `read_fallback_mode.refused`;
-- the trend's forecast overlay, whose reads already degrade to "no
-  forecast", drops under a refusal while the chart answers, and the refusal
-  is counted — while the forecast's own endpoint, `/api/revenue/forecast`,
-  answers 503 like any route rather than "Forecast not available yet";
+- the forecast's own endpoint, `/api/revenue/forecast`, answers 503 like any
+  route rather than "Forecast not available yet". The chart reads the same
+  rows in the Rust service, which answers a failed read in these same words
+  and drops the forecast alone when its rows are what failed
+  (tests/integration/test_rust_pilot_trend.py);
 - the cohorts are answered by a live ClickHouse or not at all;
 - **every GET route under `/api/`, read off the app** (`TestEveryRoute`):
   with the engine failing, or with no address for it, any request that left
@@ -65,16 +66,13 @@ class Case:
         return self.name
 
 
-# The routers DN-20b names, one route each (two for the dashboard, which the
-# plan names by its two primitives). Postgres-backed only; the cohorts, which
-# are ClickHouse's, have their own class below.
+# The routers DN-20b names, one route each (two for the dashboard: its cards
+# read Gold, the chart's split reads Silver). Postgres-backed only; the
+# cohorts, which are ClickHouse's, have their own class below.
 CASES: List[Case] = [
     Case("summary", "dashboard",
          "/api/summary", WINDOW),
-    Case("trend", "dashboard",
-         "/api/revenue/trend", WINDOW),
-    # The trend's bars split into returning and new customers (the chart's
-    # toggle), read beside it through the same router.
+    # The chart's bars split into returning and new customers, its toggle.
     Case("customer_split", "dashboard",
          "/api/revenue/customer-split", WINDOW),
     Case("goals", "goals", "/api/goals"),
@@ -91,8 +89,7 @@ CASES: List[Case] = [
     # The forecast's own endpoint, which the frontend calls for the last
     # forecast date. Its reads are the goals router's; a refusal there used
     # to come back as 200 "Forecast not available yet" — an outage read as
-    # an untrained model. The trend's overlay is the other door to the same
-    # reads, and deliberately drops instead (below).
+    # an untrained model.
     Case("forecast", "goals",
          "/api/revenue/forecast"),
     # Beyond DN-20b's list: every other router behind an HTTP route refuses
@@ -200,36 +197,6 @@ class TestOffRefuses:
         assert response.status_code == 503
         assert response.json()["surface"] == "expenses"
 
-    @pytest.mark.parametrize("params", [
-        {"period": "month"},
-        {"period": "week"},
-        {"start_date": date.today().isoformat(),
-         "end_date": (date.today() + timedelta(days=5)).isoformat()},
-    ], ids=["month", "week", "future-range"])
-    def test_a_refused_forecast_drops_the_overlay_not_the_chart(
-        self, params, admin_client, stores, monkeypatch,
-    ):
-        """The trend's forecast is an overlay, and its reads already degrade
-        to "no forecast" on any failure (the handler around
-        `get_range_forecast` in the route). A refusal there is one of those failures:
-        the chart answers without the overlay, nothing is served from DuckDB,
-        and the refusal is still counted — so a broken goals port stays
-        visible under `read_fallback_mode.refused`. The forecast's own
-        endpoint is not an overlay and answers 503 (the `forecast` case).
-
-        The chart's own series is Gold's in Postgres since step 14's S14-06,
-        so it is given an answer here — the pool still raises for the
-        forecast's reads, which is what this asks about. The week and a
-        future range read the stored forecast as the month does since
-        2026-11-04, so the same refusal is theirs."""
-        monkeypatch.setattr("core.pg_gold_read.fetch_series",
-                            AsyncMock(return_value=[]))
-        response = admin_client.get("/api/revenue/trend", params={
-            **params, "include_forecast": "true"})
-        assert response.status_code == 200, response.text
-        assert "forecast" not in response.json()
-        assert read_fallback.refusals()["goals"]["count"] >= 1
-
 
 # ─── Cohorts: a live ClickHouse or nothing ─────────────────────────────────
 
@@ -283,7 +250,7 @@ class TestCohorts:
 # the refusal and answers anyway leaves it counted behind a 200. Both are
 # found here by what the route answers, however the code is written.
 DASHBOARD_ROUTES = frozenset({
-    "/api/summary", "/api/revenue/trend", "/api/revenue/customer-split",
+    "/api/summary", "/api/revenue/customer-split",
     "/api/sales/by-source",
     "/api/products/top", "/api/products/performance", "/api/brands/analytics",
     "/api/categories/breakdown", "/api/returns", "/api/customers/insights",

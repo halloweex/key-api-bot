@@ -843,28 +843,6 @@ class BackgroundScheduler:
             cadence_s=ch_rust_shadow.VERDICT_CADENCE_S,
         )
 
-        # Job: the Rust trend in shadow (the Rust plan, revision 3, step 4).
-        # The page's trend requests are asked of web itself and of
-        # ks-rust-api, on production's data, and the answers are compared
-        # byte for byte. It runs once a Kyiv day, in the evening: attempts at
-        # 20:40, 21:40 and 22:40, and the first that asks everything, or finds
-        # something, journals layer `rust_trend_shadow`. Stands down without
-        # KS_RUST_API_URL. WARN only, read in the 09:00 digest
-        # (core/rust_trend_shadow.py).
-        from core.rust_trend_shadow import (
-            ATTEMPT_HOURS as TREND_SHADOW_HOURS,
-            ATTEMPT_MINUTE as TREND_SHADOW_MINUTE,
-        )
-        self._add_job(
-            job_id="rust_trend_shadow_check",
-            name="Rust shadow: the trend compared",
-            description="Ask web and ks-rust-api the page's trend requests and compare the answers",
-            func=self._run_rust_trend_shadow_check,
-            trigger=CronTrigger(hour=TREND_SHADOW_HOURS, minute=TREND_SHADOW_MINUTE),
-            max_instances=1,
-            coalesce=True,
-        )
-
         # Job: the bound of the journal the Rust worker's batches go through
         # (`core/k2_journal.py` says what stays): nightly, at a minute no
         # other job has. A night missed to a deploy is the next one's; two
@@ -1554,17 +1532,6 @@ class BackgroundScheduler:
             await self._resolve_dq_layer(layer, issues, attempt.error,
                                          unverified=gold_unverified_conditions(issues))
             return attempt.result
-
-    async def _run_rust_trend_shadow_check(self) -> Dict[str, Any]:
-        """The page's trend requests asked of web and of the Rust pilot, compared.
-
-        Never raises: the shadow is optional, and its faults are the run's
-        result, not the scheduler's failure history.
-        """
-        from core.rust_trend_shadow import run_daily
-
-        with correlation_context():
-            return await run_daily()
 
     async def _run_k2_journal_trim(self) -> Dict[str, Any]:
         """The К2 journal's bound (`core.k2_journal.trim`). No heavy lock: it
@@ -2419,13 +2386,6 @@ class BackgroundScheduler:
                 capture_facts = analytics_captures.Facts(
                     unwatched=f"{type(e).__name__}: {e}")
             capture_issues = analytics_captures.judge(capture_facts)
-            # The Rust pilot's watch (core/rust_api_watch.py): WARN at most, a
-            # line in the 09:00 digest and never a page (the owner's decision
-            # of 2026-11-25). It asks nothing where KS_RUST_API_URL is unset,
-            # and never raises: a pilot that does not answer is its finding.
-            from core import rust_api_watch
-
-            rust_issues = rust_api_watch.judge(await rust_api_watch.read_facts())
             # The batches handed to the Rust worker (core/k2_watch.py): one
             # that waits, one refused, a journal nobody trimmed. WARN, the
             # digest's: the hand-over raises its own alert, and this finds what
@@ -2433,8 +2393,7 @@ class BackgroundScheduler:
             from core import k2_watch
 
             k2_issues = k2_watch.judge(await k2_watch.read_facts())
-            issues = (issues + pg_issues + chain_issues + capture_issues + rust_issues
-                      + k2_issues)
+            issues = issues + pg_issues + chain_issues + capture_issues + k2_issues
 
             # A run in which the twins and the chain invariants could look at
             # nothing is journalled failed (O10 (a), 2026-11-11), the way the
@@ -2477,10 +2436,8 @@ class BackgroundScheduler:
             # would enter its bullets and its Gate bucket, and a capture
             # stamping between two runs would deliver a standing CRITICAL
             # again as a new incident.
-            # The Rust pilot's watch and the worker's are digested, never
-            # paged, for the same reason.
+            # The worker's watch is digested, never paged, for the same reason.
             paged = [i for i in issues if not analytics_captures.is_capture_finding(i)
-                     and not rust_api_watch.is_watch_finding(i)
                      and not k2_watch.is_watch_finding(i)]
             if sev == Severity.CRITICAL and (
                     not error_message or pg_critical or chain_critical):
@@ -3778,10 +3735,6 @@ class BackgroundScheduler:
             # `reconciliation`, which chain 3 stood down, left the list in
             # step 14's S14-12.
             layers = list(WATCHED_LAYERS)
-            # The Rust trend's daily comparison, while there is a pilot to ask.
-            from core import rust_trend_shadow
-            if rust_trend_shadow.configured():
-                layers.append(rust_trend_shadow.LAYER)
             # К3's nightly verdict, while the shadow runs.
             from core import rust_k3_shadow
             if await rust_k3_shadow.journals_nightly():

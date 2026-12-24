@@ -1,4 +1,7 @@
-"""The Silver-grain answers of `/api/summary` and `/api/revenue/trend`.
+"""The Silver-grain answers of `/api/summary`, and the managers screen's.
+
+`/api/revenue/trend`'s, the other endpoint of the history below, are read by
+the service that answers it (`rust/crates/ks-api/src/gold.rs`).
 
 NO FALLBACK SINCE STEP 14 (S14-06)
 

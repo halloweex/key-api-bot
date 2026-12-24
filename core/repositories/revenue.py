@@ -6,7 +6,6 @@ from datetime import date, timedelta
 from typing import Optional, List, Dict, Any, Tuple
 
 from core.duckdb_constants import OFFLINE_STORE_SOURCE_ID, UNKNOWN_BRAND, brand_where
-from core.filters import by_month
 from core.models import OrderStatus
 from core.repositories.customers import _INSIGHTS_PERIOD_SQL, insights_filter_scope
 from core.sql_dialect import DOUGHNUT_SOURCE_IDS, TODAY_IN_KYIV
@@ -276,9 +275,10 @@ _MANAGER_SALES_365D_SQL = """
 # four zeros, as it has since the summary first read Gold: DuckDB's Gold had
 # no column for either, and its routing answered zeros without a row read.
 # Kept as a constant by the owner's decision 5 for step 14 (2026-10-21), even
-# though the trend shows source 5's money: correcting it is a change of its
-# own, to be made once the answer from Gold's `source_id` dimension is ready,
-# and never inside a change whose claim is that no number moved.
+# though Silver's order grain holds source 5's money
+# (`get_revenue_customer_split`): correcting it is a change of its own, to be
+# made once the answer from Gold's `source_id` dimension is ready, and never
+# inside a change whose claim is that no number moved.
 # `tests/unit/test_step12_odna_bronza.py`
 # (`test_a_source_gold_is_not_asked_about_never_reaches_it`) pins it.
 _NO_GOLD_SOURCE_TOTALS: Tuple[int, int, int, int] = (0, 0, 0, 0)
@@ -357,10 +357,10 @@ _MARKETING_LINES_PERIOD_SQL = """
 """
 
 
-# ─── The trend's sold days, split into returning and new customers ──────────
+# ─── The chart's sold days, split into returning and new customers ──────────
 #
 # The chart's toggle «Постоянные и новые» (the owner's request, 2026-12-01):
-# each sold day's money in two parts that add up to the trend's bar.
+# each sold day's money in two parts that add up to the chart's bar.
 #
 # Returning is a buyer who had bought before: Silver's first purchase
 # (`silver_recompute_ctes`) puts `is_new_customer` on an earning order placed
@@ -377,10 +377,13 @@ _MARKETING_LINES_PERIOD_SQL = """
 # `{rel}`, `{amt}` and `{where}` are the slice the header's filters select
 # (`insights_filter_scope`): the order lines and their value under a brand or
 # a category, the orders and their `grand_total` otherwise. That is the
-# trend's own choice of measure (`get_revenue_trend`), and Gold's revenue is
-# `grand_total` over the same earning rows, so on every date the two parts
-# add up to the trend's revenue under every filter. `{order_lines}` and
-# `{silver_orders}` inside `{rel}` are rendered by the runner.
+# chart's own choice of measure, and Gold's revenue is `grand_total` over the
+# same earning rows, so on every date the two parts add up to the chart's
+# revenue under every filter. The chart is the Rust service's
+# (`rust/crates/ks-api/src/trend.rs`, where the two measures are explained),
+# and `tests/integration/test_rust_pilot_trend.py` holds the two to each
+# other. `{order_lines}` and `{silver_orders}` inside `{rel}` are rendered by
+# the runner.
 _RETURNING_ROW = "x.buyer_id IS NOT NULL AND NOT x.is_new_customer"
 
 _CUSTOMER_SPLIT_MEASURES = (
@@ -418,8 +421,8 @@ class RevenueMixin:
     #
     # Postgres, and nothing else: `_reports_run`, `_marketing_run` and
     # `_lookups_run` since step 14's S14-05, and since S14-06 the dashboard's
-    # four — `_dashboard_run`, `_pg_gold_summary`, `_pg_gold_series` and
-    # `_pg_silver` — with `get_manager_sales_365d`. Each runs its statement
+    # three — `_dashboard_run`, `_pg_gold_summary` and `_pg_silver` — with
+    # `get_manager_sales_365d`. Each runs its statement
     # there and, on any failure, raises `read_fallback.refuse(<surface>, exc)`
     # — the 503 naming the surface that `fall_back` gave under
     # `KS_READ_FALLBACK=off`, production's mode since 2026-10-09. Their
@@ -549,7 +552,7 @@ class RevenueMixin:
         rows = await self._lookups_run(_CATEGORY_TREE_SQL, [category_id])
         return _at_least_the_root(category_id, [row[0] for row in rows])
 
-    # ── The Gold primitives: `/api/summary`'s totals, the trend's series ────
+    # ── The Gold primitive: `/api/summary`'s totals ─────────────────────────
     #
     # Postgres's `gold.daily_revenue`, one path since step 14's S14-06: a
     # failure is a refusal naming `dashboard`, and `KS_READ_GOLD` is not read.
@@ -577,8 +580,10 @@ class RevenueMixin:
     def _comparison_window(
         start_date: date, end_date: date, compare_type: str,
     ) -> Tuple[date, date]:
-        """The comparison period's bounds — one home for the trend, the
-        organic traffic block and the marketing report."""
+        """The comparison period's bounds — one home for the chart's split,
+        the organic traffic block and the marketing report. The chart has its
+        own (`rust/crates/ks-api/src/period.rs`), held to this one by
+        `tests/integration/test_rust_pilot_trend.py`."""
         if compare_type == "year_ago":
             from dateutil.relativedelta import relativedelta
             return start_date - relativedelta(years=1), end_date - relativedelta(years=1)
@@ -588,23 +593,6 @@ class RevenueMixin:
         period_days = (end_date - start_date).days + 1
         prev_end = start_date - timedelta(days=1)
         return prev_end - timedelta(days=period_days - 1), prev_end
-
-    async def _pg_gold_series(
-        self,
-        start_date: date,
-        end_date: date,
-        sales_type: str,
-        source_id: Optional[int],
-    ) -> List[Tuple[date, float, int]]:
-        """`(day, revenue, order_count)` rows from Gold, days with no row
-        absent — the caller fills the calendar."""
-        from core import pg_gold_read
-
-        try:
-            return await pg_gold_read.fetch_series(
-                start_date, end_date, sales_type, source_id)
-        except Exception as exc:  # noqa: BLE001 — every failure is the refusal
-            raise read_fallback.refuse("dashboard", exc)
 
     async def get_summary_stats(
         self,
@@ -641,10 +629,10 @@ class RevenueMixin:
                 lines[0][0], lines[0][1], returns[0][0], returns[0][1])
         elif promocode:
             # A promocode selects whole orders, so the cards say the money
-            # those orders brought in — `grand_total`, the trend's measure
-            # under the same filter (`get_revenue_trend`). They summed the
-            # orders' lines until 2026-11-27, so under one code the card and
-            # the chart beside it gave two totals; returns as ever unnarrowed.
+            # those orders brought in — `grand_total`, the chart's measure
+            # under the same filter. They summed the orders' lines until
+            # 2026-11-27, so under one code the card and the chart beside it
+            # gave two totals; returns as ever unnarrowed.
             orders_sql, orders_params = self._build_silver_promocode_summary_query(
                 start_date, end_date, sales_type, source_id, promocode)
             _lines_sql, _lines_params, ret_sql, ret_params = (
@@ -734,13 +722,14 @@ class RevenueMixin:
     # DuckDB's Gold carried a channel column for. Postgres's Gold carries every
     # source as a dimension and could answer 3 (Opencart) and 5 (Виставка)
     # too; it is not asked, so a number on screen did not move when the
-    # engine did. The trend routes those two to Silver's order grain, which
-    # answers them; the summary answers `_NO_GOLD_SOURCE_TOTALS`.
+    # engine did: the summary answers `_NO_GOLD_SOURCE_TOTALS`. The chart
+    # has the same list (`GOLD_SOURCES`, `rust/crates/ks-api/src/trend.rs`)
+    # and reads the others from Silver's order grain, which answers them.
     #
     # The offline store (7, the owner's decision of 2026-11-15) is asked
     # about from its first day: it had no number on screen to keep still, so
-    # its summary and trend read Gold's fine rows, which carry it as they
-    # carry every source.
+    # its summary reads Gold's fine rows, which carry it as they carry every
+    # source.
     _GOLD_SOURCE_IDS = frozenset({1, 2, 4, OFFLINE_STORE_SOURCE_ID})
 
     def _build_silver_filtered_summary_queries(
@@ -816,8 +805,8 @@ class RevenueMixin:
         promocode: str,
     ) -> Tuple[str, list]:
         """`(orders, revenue)` of the orders carrying one promocode, at the
-        order grain: `grand_total`, as `_build_silver_orders_revenue_query`
-        reads it for the trend under the same filter."""
+        order grain: `grand_total`, as the chart reads it under the same
+        filter."""
         params: list = [start_date, end_date]
         where = ["s.order_date BETWEEN ? AND ?", "NOT s.is_return", "s.is_active_source"]
         if sales_type != "all":
@@ -854,121 +843,6 @@ class RevenueMixin:
         except Exception as exc:  # noqa: BLE001 — every failure is the refusal
             raise read_fallback.refuse("dashboard", exc)
 
-    def _build_silver_orders_revenue_query(
-        self,
-        start_date: date,
-        end_date: date,
-        sales_type: str = "retail",
-        source_id: Optional[int] = None,
-        promocode: Optional[str] = None,
-    ) -> Tuple[str, list]:
-        """Revenue at the ORDER grain, for order-level filters Gold cannot express.
-
-        Same measure as Gold's daily series (`_pg_gold_series`) —
-        `SUM(grand_total)` over non-return rows on an active source — computed
-        from `silver_orders` instead of read from the pre-aggregate. Gold is
-        the fast path for the shapes the dashboard asks it about; this is the
-        general one.
-
-        Two filters need it, and both used to be a 500 rather than an answer.
-        `promocode` has no Gold column at all. And a `source_id` outside
-        `_GOLD_SOURCE_IDS` fell to a guard in DuckDB's Gold builder that built
-        `SELECT NULL::DATE, 0, 0 WHERE FALSE` while still returning three
-        bound parameters, so DuckDB raised
-        `Parameter argument/count mismatch` — that is what
-        `/api/revenue/trend?source_id=5` did, on the Виставка source worth
-        ₴266k that PR #101 had just finished putting back into the numbers.
-        (That builder went with DuckDB's Gold reads in step 14's S14-06.)
-
-        Deliberately NOT the line-grain query: an order-level filter selects
-        whole orders, so the answer is the money those orders brought in. The
-        line-grain query answers a different question and is only correct when
-        the filter is line-level.
-        """
-        params: list = [start_date, end_date]
-        where = [
-            "order_date BETWEEN ? AND ?",
-            "NOT is_return",
-            "is_active_source",
-        ]
-
-        if sales_type != "all":
-            where.append("sales_type = ?")
-            params.append(sales_type)
-
-        if source_id:
-            where.append("source_id = ?")
-            params.append(source_id)
-
-        if promocode:
-            where.append("UPPER(promocode) = UPPER(?)")
-            params.append(promocode)
-
-        sql = f"""
-            SELECT order_date AS day,
-                   COALESCE(SUM(grand_total), 0) AS revenue,
-                   COUNT(*) AS order_count
-            FROM {{silver_orders}}
-            WHERE {" AND ".join(where)}
-            GROUP BY order_date
-            ORDER BY order_date
-        """
-        return sql, params
-
-    def _build_silver_products_revenue_query(
-        self,
-        start_date: date,
-        end_date: date,
-        sales_type: str = "retail",
-        source_id: Optional[int] = None,
-        category_ids: Optional[List[int]] = None,
-        brand: Optional[str] = None,
-        promocode: Optional[str] = None,
-    ) -> Tuple[str, list]:
-        """Build a query against Silver layer for revenue trend with product filters.
-
-        Reads `silver_order_lines`, which keeps distinct order counts correct.
-        Returns (sql, params) that SELECTs day, revenue, order_count.
-        """
-        params: list = [start_date, end_date]
-        where_clauses = ["l.order_date BETWEEN ? AND ?", "NOT l.is_return", "l.is_active_source"]
-
-        if sales_type != "all":
-            where_clauses.append("l.sales_type = ?")
-            params.append(sales_type)
-
-        if source_id:
-            where_clauses.append("l.source_id = ?")
-            params.append(source_id)
-
-        if category_ids:
-            where_clauses.append(f"l.category_id IN ({','.join('?' * len(category_ids))})")
-            params.extend(category_ids)
-
-        if brand:
-            where_clauses.append(brand_where(brand, params, "l"))
-
-        if promocode:
-            # `l`, not `s`: the FROM clause below binds `silver_order_lines l`
-            # and nothing else, so `s.promocode` raised
-            # `Binder Error: Referenced table "s" not found!` — every request
-            # to /api/revenue/trend carrying a promocode was a 500. The other
-            # five promocode predicates in this file already say `l`.
-            where_clauses.append("UPPER(l.promocode) = UPPER(?)")
-            params.append(promocode)
-
-        where_sql = " AND ".join(where_clauses)
-        sql = f"""
-            SELECT l.order_date AS day,
-                   COALESCE(SUM(l.line_amount), 0) AS revenue,
-                   COUNT(DISTINCT l.order_id) AS order_count
-            FROM {{order_lines}} l
-            WHERE {where_sql}
-            GROUP BY l.order_date
-            ORDER BY l.order_date
-        """
-        return sql, params
-
     async def get_manager_sales_365d(self) -> List[Tuple]:
         """`(manager_id, sales_type, revenue)` over the last 365 Kyiv days,
         from Postgres's Silver; a failure is a refusal naming `managers`.
@@ -985,208 +859,6 @@ class RevenueMixin:
         except Exception as exc:  # noqa: BLE001 — every failure is the refusal
             raise read_fallback.refuse("managers", exc)
 
-    async def get_revenue_trend(
-        self,
-        start_date: date,
-        end_date: date,
-        source_id: Optional[int] = None,
-        category_id: Optional[int] = None,
-        brand: Optional[str] = None,
-        include_comparison: bool = True,
-        sales_type: str = "retail",
-        compare_type: str = "previous_period",
-        promocode: Optional[str] = None,
-        granularity: str = "daily",
-        period_end: Optional[date] = None,
-        through: Optional[date] = None,
-    ) -> Dict[str, Any]:
-        """Get daily revenue trend for chart.
-
-        `granularity="monthly"` answers one point a calendar month, labelled
-        `MM.YYYY`, and says so in `granularity`: the whole history by day is a
-        thousand bars whose `dd.mm` labels repeat every year. The first and
-        last month hold only their days inside the range. A month has no
-        counterpart in a window of the same number of days, so a monthly
-        answer carries no comparison.
-
-        **The comparison is the whole period's** (owner's decision,
-        2026-11-12). `period_end` is the last day of the period the request
-        names when it runs past `end_date`: this month's or this week's last
-        day, where `end_date` is today. The comparison window is then that of
-        `[start_date, period_end]`, and its series holds every day of it by
-        position, day *i* of the period beside day *i* of the window, longer
-        than `labels`: the route lays it under the forecast days it appends
-        and cuts it back to the labels (`dashboard_service.fit_trend`).
-        `through` is the last day that has happened. With it the totals, the
-        growth badge, add up only the positions through it, on both sides,
-        so this week's Monday to Thursday is set beside last week's Monday
-        to Thursday. Without it they add up both whole series, as they did
-        before. Until 2026-11-12 the month compared 1–12 November with 20–31
-        October and set each forecast day beside the day as many days back
-        as there were forecast days: under 19–30 November the line drew 1–12
-        November.
-
-        **Two measures live here, and which one you get depends on the filter.**
-        That is deliberate, and the response says which one it used.
-
-        - A **line-level** filter — category or brand — selects part of an
-          order, and `grand_total` cannot be split by it. The answer is the
-          value of the goods sold: `SUM(price_sold * quantity)`. This is what
-          brand analytics is for, and the owner ruled on 2026-08-23 that it is
-          counted honestly — all goods of that brand across every order in the
-          period, whatever the customer paid with.
-        - An **order-level** filter — promocode, source, sales_type — selects
-          whole orders, so the answer stays money that came in:
-          `SUM(grand_total)`.
-
-        The two do not add up to each other and are not meant to: retail goods
-        come to ₴57.7M against ₴56.9M of revenue, and 99.4% of that ₴0.8M gap
-        is gift certificates, whose goods were paid for when the certificate
-        was sold. See `pg_headline_vs_line_items` (`core/pg_warehouse_dq.py`).
-
-        The bug this replaced was not that both exist. It was that
-        `use_products` also switched on `promocode` — an order-level filter —
-        so applying one silently changed the measure by ₴1.5M lifetime, with
-        nothing in the response saying so.
-        """
-        # Line-level filters only. A promocode selects whole orders and
-        # belongs on the order grain; it used to land here and change the
-        # measure as a side effect.
-        use_lines = bool(category_id or brand)
-        gold_can_answer = (
-            not promocode
-            and (not source_id or source_id in self._GOLD_SOURCE_IDS)
-        )
-
-        # Both periods — current and comparison — from one grain, or the
-        # growth number becomes a ratio between two different questions. All
-        # of it from Postgres (step 14, S14-06): Gold for the shapes it is
-        # asked about, otherwise Silver — the order lines for a line-level
-        # filter, the order grain for a promocode or a source outside
-        # `_GOLD_SOURCE_IDS`.
-        monthly = granularity == "monthly"
-        if monthly:
-            include_comparison = False
-        prev_start, prev_end = self._comparison_window(
-            start_date, max(end_date, period_end or end_date), compare_type)
-        if not use_lines and gold_can_answer:
-            results = await self._pg_gold_series(
-                start_date, end_date, sales_type, source_id)
-            prev_results = (await self._pg_gold_series(
-                prev_start, prev_end, sales_type, source_id)
-                if include_comparison else [])
-        else:
-            cat_ids = (await self._category_ids(category_id)
-                       if category_id else None)
-
-            def silver_query(a: date, b: date) -> Tuple[str, list]:
-                if use_lines:
-                    return self._build_silver_products_revenue_query(
-                        a, b, sales_type, source_id, cat_ids, brand, promocode)
-                return self._build_silver_orders_revenue_query(
-                    a, b, sales_type, source_id, promocode)
-
-            results = await self._pg_silver(*silver_query(start_date, end_date))
-            prev_results = (await self._pg_silver(*silver_query(prev_start, prev_end))
-                            if include_comparison else [])
-        daily_data = {row[0]: (float(row[1]), int(row[2])) for row in results}
-
-        # Build labels and data
-        labels = []
-        data = []
-        orders_data = []
-        current = start_date
-        if monthly:
-            for label, revenue_val, orders_val in by_month(start_date, end_date, daily_data):
-                labels.append(label)
-                data.append(round(revenue_val, 2))
-                orders_data.append(orders_val)
-            current = end_date + timedelta(days=1)
-        while current <= end_date:
-            labels.append(current.strftime("%d.%m"))
-            revenue_val, orders_val = daily_data.get(current, (0, 0))
-            data.append(round(revenue_val, 2))
-            orders_data.append(orders_val)
-            current += timedelta(days=1)
-
-        datasets = [{
-            "label": "This Period",
-            "data": data,
-            "borderColor": "#16A34A",
-            "backgroundColor": "rgba(22, 163, 74, 0.1)",
-            "fill": True,
-            "tension": 0.3,
-            "borderWidth": 2
-        }]
-
-        # Add previous period comparison
-        if include_comparison:
-            # Only need day + revenue for comparison
-            prev_daily = {row[0]: float(row[1]) for row in prev_results}
-
-            prev_data = []
-            prev_current = prev_start
-            while prev_current <= prev_end:
-                prev_data.append(round(prev_daily.get(prev_current, 0), 2))
-                prev_current += timedelta(days=1)
-
-            datasets.append({
-                "label": "Previous Period",
-                "data": prev_data,
-                "borderColor": "#9CA3AF",
-                "backgroundColor": "rgba(156, 163, 175, 0.1)",
-                "fill": False,
-                "tension": 0.3,
-                "borderWidth": 2,
-                "borderDash": [5, 5]
-            })
-
-        # Build comparison object for v2 frontend
-        comparison = None
-        if include_comparison and len(datasets) > 1:
-            prev_dataset = datasets[1]
-            if through is None:
-                current_total = sum(data)
-                prev_total = sum(prev_dataset["data"])
-            else:
-                counted = max(0, min(len(data), (through - start_date).days + 1))
-                current_total = sum(data[:counted])
-                prev_total = sum(prev_dataset["data"][:counted])
-            growth_percent = ((current_total - prev_total) / prev_total * 100) if prev_total > 0 else 0
-
-            comparison = {
-                "labels": labels,
-                "revenue": prev_dataset["data"],
-                "orders": [],
-                "period": {
-                    "start": prev_start.isoformat(),
-                    "end": prev_end.isoformat(),
-                    "type": compare_type
-                },
-                "totals": {
-                    "current": round(current_total, 2),
-                    "previous": round(prev_total, 2),
-                    "growth_percent": round(growth_percent, 1)
-                }
-            }
-
-        result = {
-            "labels": labels,
-            "revenue": data,
-            "orders": orders_data,
-            "datasets": datasets,
-            # Which of the two measures the numbers above are. A caller
-            # that draws them under one axis label without reading this
-            # reintroduces the defect: the series steps by ~1.5% when a
-            # brand filter goes on, and nothing on screen says why.
-            "measure": "goods_value" if use_lines else "revenue",
-        }
-        if monthly:
-            result["granularity"] = "monthly"
-        if comparison:
-            result["comparison"] = comparison
-        return result
-
     async def get_revenue_customer_split(
         self,
         start_date: date,
@@ -1199,16 +871,16 @@ class RevenueMixin:
         granularity: str = "daily",
         include_previous: bool = True,
     ) -> Dict[str, Any]:
-        """The trend's sold days, each split into returning and new customers'
+        """The chart's sold days, each split into returning and new customers'
         money (`_CUSTOMER_SPLIT_DAILY_SQL` says who is which).
 
-        `end_date` is the last day that has happened: the route passes the
-        trend's `through`, min(period's end, today in Kyiv). Only the days
-        that sold are answered, keyed as the trend keys its points — the ISO
-        date, or under `granularity="monthly"` the trend's `MM.YYYY` — and
-        on every one `returning + new` is the trend's revenue for it, under
-        the same filters: the slice is `insights_filter_scope`, which picks
-        the trend's measure by the trend's rule (`measure` says which).
+        `end_date` is the last day that has happened: the route passes
+        min(period's end, today in Kyiv), as far as the chart's growth badge
+        counts. Only the days that sold are answered, each by its ISO date,
+        or under `granularity="monthly"` by the chart's `MM.YYYY`, and on
+        every one `returning + new` is the chart's revenue for it, under the
+        same filters: the slice is `insights_filter_scope`, which picks the
+        chart's measure by the chart's rule (`measure` says which).
 
         `previous_returning_share` is the same share over the same dates a
         year earlier (`_comparison_window`, `year_ago`), with the same
@@ -1217,8 +889,8 @@ class RevenueMixin:
         sold nothing.
 
         Postgres alone, through the dashboard's router: a failure is a
-        refusal naming `dashboard`, as for the trend beside it, and a
-        category is resolved by the filter bar's router first.
+        refusal naming `dashboard`, and a category is resolved by the filter
+        bar's router first.
         """
         cat_ids = (await self._category_ids(category_id)
                    if category_id else None)
@@ -1271,7 +943,7 @@ class RevenueMixin:
             "returning_share": _returning_share(returning_total, new_total),
             "previous_returning_share": previous_share,
             "previous_period": previous_period,
-            # The trend's two measures, as `get_revenue_trend` names them.
+            # The chart's two measures, by the chart's names.
             "measure": "goods_value" if (category_id or brand) else "revenue",
         }
 

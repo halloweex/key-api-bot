@@ -35,7 +35,7 @@ assert PLAIN_ID not in ADMIN_USER_IDS
 
 # One read per tab, chosen because it is what the page loads first.
 TAB_ENDPOINTS = {
-    "dashboard": "/api/revenue/trend",
+    "dashboard": "/api/sales/by-source",
     "products": "/api/products/intel/summary",
     "traffic": "/api/traffic/analytics",
     "inventory": "/api/stocks/summary",
@@ -317,10 +317,10 @@ class TestAnErrorIsNotAnAbsence:
             lambda *a, **k: ("2026-08-01", "2026-08-31"),
         )
 
-        async def _trend(*a, **k):
+        async def _by_source(*a, **k):
             return {}
 
-        monkeypatch.setattr(dashboard_service, "get_revenue_trend", _trend)
+        monkeypatch.setattr(dashboard_service, "get_sales_by_source", _by_source)
         # The bot's list, which the no-row path consults, says approved.
         monkeypatch.setattr(
             "web.routes.auth.check_user_access",
@@ -339,7 +339,7 @@ class TestAnErrorIsNotAnAbsence:
                 raise RuntimeError("schema is at 0020, this code requires 0021")
 
         headers = self._login_with(monkeypatch, Broken("viewer", ["traffic"]))
-        assert client.get("/api/revenue/trend", headers=headers).status_code == 401
+        assert client.get(TAB_ENDPOINTS["dashboard"], headers=headers).status_code == 401
         assert client.get("/api/traffic/analytics", headers=headers).status_code == 401
 
     def test_no_row_still_falls_back_to_the_bots_list(self, client, monkeypatch):
@@ -352,11 +352,11 @@ class TestAnErrorIsNotAnAbsence:
                 return None
 
         headers = self._login_with(monkeypatch, Empty("viewer", None))
-        assert client.get("/api/revenue/trend", headers=headers).status_code == 200
+        assert client.get(TAB_ENDPOINTS["dashboard"], headers=headers).status_code == 200
 
     def test_the_narrowing_holds_when_the_store_answers(self, client, monkeypatch):
         headers = self._login_with(monkeypatch, _FakeStore("viewer", ["traffic"]))
-        assert client.get("/api/revenue/trend", headers=headers).status_code == 403
+        assert client.get(TAB_ENDPOINTS["dashboard"], headers=headers).status_code == 403
 
 
 # ─── the cost of asking twice ────────────────────────────────────────────────

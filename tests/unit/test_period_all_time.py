@@ -8,13 +8,15 @@ route that reads `period` answers it without learning anything new.
 What it changes is what can be set beside it. Its previous period lies wholly
 before the first order, so it is zeros, and a year back still covers two
 thirds of the history — a baseline made of the same orders. So the routes
-that compare ask `has_comparison` and leave that half out: the trend reads
-no comparison window, the marketing report reads neither of its two and its
-CSV carries no columns for them.
+that compare ask `has_comparison` and leave that half out: the marketing
+report reads neither of its two windows and its CSV carries no columns for
+them, and the chart, which the Rust service answers, reads none beside it.
 
-And the trend answers it by month when asked (`granularity=monthly`, which
+And the chart answers it by month when asked (`granularity=monthly`, which
 the page sends for `all_time`): by day it is a thousand bars whose `dd.mm`
-labels repeat every year.
+labels repeat every year. Its rules by month are
+`rust/crates/ks-api/tests/trend_rules.rs`'s, and what it says of the whole
+history is held over Postgres (tests/integration/test_period_all_time_pg.py).
 """
 from __future__ import annotations
 
@@ -26,7 +28,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.filters import HISTORY_START, MAX_RANGE_DAYS, by_month, has_comparison, parse_period
-from core.repositories.revenue import RevenueMixin
 from core.validators import validate_period
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,67 +68,6 @@ class TestThePeriod:
         assert (r.end - r.start).days + 1 <= MAX_RANGE_DAYS
 
 
-# ─── The trend by month ───────────────────────────────────────────────────────
-
-class _Gold(RevenueMixin):
-    """The trend over Gold rows written out, and a record of every window
-    it was asked for."""
-
-    def __init__(self, rows):
-        self.rows = rows
-        self.asked: list[tuple[date, date]] = []
-
-    async def _pg_gold_series(self, start_date, end_date, sales_type, source_id):
-        self.asked.append((start_date, end_date))
-        return [r for r in self.rows if start_date <= r[0] <= end_date]
-
-
-ROWS = [
-    (date(2023, 12, 2), 100.0, 1),
-    (date(2023, 12, 31), 50.5, 2),
-    (date(2024, 1, 1), 10.0, 1),
-    (date(2024, 2, 29), 7.25, 3),
-]
-
-
-class TestTheTrendByMonth:
-
-    @pytest.mark.asyncio
-    async def test_one_point_a_month_with_its_days_summed(self):
-        """Every month of the range is a point, an empty one included, and a
-        month's revenue and orders are its days'. Mutation: label `%m.%y`, or
-        sum into the wrong bucket."""
-        gold = _Gold(ROWS)
-        result = await gold.get_revenue_trend(
-            date(2023, 12, 2), date(2024, 3, 10), granularity="monthly")
-        assert result["labels"] == ["12.2023", "01.2024", "02.2024", "03.2024"]
-        assert result["revenue"] == [150.5, 10.0, 7.25, 0.0]
-        assert result["orders"] == [3, 1, 3, 0]
-        assert result["granularity"] == "monthly"
-
-    @pytest.mark.asyncio
-    async def test_a_month_carries_no_comparison(self):
-        """A month has no counterpart in a window of the same number of
-        days: the comparison window is never read, whatever was asked."""
-        gold = _Gold(ROWS)
-        result = await gold.get_revenue_trend(
-            date(2023, 12, 2), date(2024, 3, 10), granularity="monthly",
-            include_comparison=True, compare_type="year_ago")
-        assert "comparison" not in result
-        assert gold.asked == [(date(2023, 12, 2), date(2024, 3, 10))]
-
-    @pytest.mark.asyncio
-    async def test_by_day_is_as_it_was(self):
-        """The default answer keeps its shape: day labels, no `granularity`
-        key (the recorded goldens hold the whole body), a comparison."""
-        gold = _Gold(ROWS)
-        result = await gold.get_revenue_trend(date(2024, 2, 28), date(2024, 3, 1))
-        assert result["labels"] == ["28.02", "29.02", "01.03"]
-        assert result["revenue"] == [0, 7.25, 0]
-        assert "granularity" not in result
-        assert result["comparison"]["period"]["type"] == "previous_period"
-
-
 class TestByMonth:
 
     def test_every_month_touched_with_its_days_inside(self):
@@ -144,25 +84,6 @@ class TestByMonth:
 
 
 # ─── Through the routes ───────────────────────────────────────────────────────
-
-def _trend_spy(monkeypatch):
-    from web.services import dashboard_service
-
-    spy = AsyncMock(return_value={"labels": [], "revenue": [], "orders": []})
-    monkeypatch.setattr(dashboard_service, "get_revenue_trend", spy)
-    return spy
-
-
-class TestTheTrendRoute:
-    """What the trend answers for `all_time` is held over Postgres, in
-    tests/integration/test_period_all_time_pg.py."""
-
-    def test_an_unknown_granularity_is_named(self, admin_client, monkeypatch):
-        _trend_spy(monkeypatch)
-        r = admin_client.get("/api/revenue/trend?period=month&granularity=weekly")
-        assert r.status_code == 400
-        assert r.json()["detail"].startswith("granularity")
-
 
 class TestTheInsightsRoute:
 

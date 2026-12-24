@@ -9,6 +9,10 @@
 //! The session is resolved once, by the first gate that asks, as
 //! `get_current_user` caches it on the request; and the first dependency
 //! that is not a gate ends the gates — what follows is the endpoint's.
+//!
+//! A role matrix that did not answer its statement is the code's own, as
+//! `get_permissions_for_role_async` falls back to it; one this service could
+//! not ask for is a 503, never a guess at what the person may see.
 
 use std::collections::BTreeSet;
 
@@ -18,7 +22,7 @@ use super::permissions::{self, Matrix};
 use super::session::{Caller, Resolver, Unresolved};
 use super::signer::SessionKey;
 use super::store::AccessStore;
-use crate::handover::Reason;
+use crate::outage::Reason;
 use crate::pyrt::py_lower_strip;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -27,11 +31,8 @@ pub enum Refusal {
     Unauthenticated,
     /// 403 with Python's detail.
     Forbidden(String),
-    /// The app's 500.
-    Raised,
-    /// The session or its permissions could not be read here: a 501, and
-    /// the Python app answers (`crate::handover`).
-    HandOver(Reason),
+    /// Who is asking, or what they may see, could not be told.
+    Unresolved(Unresolved),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -86,16 +87,20 @@ impl<S: AccessStore> Access<S> {
         }
     }
 
-    /// `effective_permissions(user)`. Python falls back to the code's matrix
-    /// when it cannot read the stored one; here an unread matrix hands the
-    /// request to Python, which answers from its own read or that fallback.
-    async fn matrix(&self, role: &str, tabs: Option<&[String]>) -> Result<Matrix, Reason> {
-        let rows = self.store.role_permissions(role).await.map_err(|error| {
-            tracing::warn!(role, reason = error.reason.as_str(), error = %error.message,
-                "permissions unreadable; handing the request to Python");
-            error.reason
-        })?;
-        let base = permissions::stored(&self.contract, role, &rows);
+    /// `effective_permissions(user)`.
+    async fn matrix(&self, role: &str, tabs: Option<&[String]>) -> Result<Matrix, Refusal> {
+        let base = match self.store.role_permissions(role).await {
+            Ok(rows) => permissions::stored(&self.contract, role, &rows),
+            Err(error) => {
+                let reason = error.reason;
+                tracing::error!(role, reason = reason.as_str(), error = %error.message,
+                    "the role matrix is unread");
+                if reason != Reason::Session {
+                    return Err(Refusal::Unresolved(Unresolved::Unavailable(reason)));
+                }
+                permissions::coded(&self.contract, role)
+            }
+        };
         Ok(permissions::apply_feature_override(
             &self.contract,
             base,
@@ -121,10 +126,7 @@ impl<S: AccessStore> Access<S> {
             if caller.is_none() {
                 match self.resolver().resolve(ask.cookie, ask.now).await {
                     Ok(resolved) => caller = Some(resolved),
-                    Err(Unresolved::Raised) => return Verdict::Refused(Refusal::Raised),
-                    Err(Unresolved::HandOver(reason)) => {
-                        return Verdict::Refused(Refusal::HandOver(reason));
-                    }
+                    Err(why) => return Verdict::Refused(Refusal::Unresolved(why)),
                 }
             }
             let Some(who) = caller.as_ref() else {
@@ -155,7 +157,7 @@ impl<S: AccessStore> Access<S> {
                     if matrix.is_none() {
                         match self.matrix(role, tabs.as_deref()).await {
                             Ok(found) => matrix = Some(found),
-                            Err(reason) => return Verdict::Refused(Refusal::HandOver(reason)),
+                            Err(refusal) => return Verdict::Refused(refusal),
                         }
                     }
                     let allowed = matrix
@@ -173,7 +175,7 @@ impl<S: AccessStore> Access<S> {
                     if matrix.is_none() {
                         match self.matrix(role, tabs.as_deref()).await {
                             Ok(found) => matrix = Some(found),
-                            Err(reason) => return Verdict::Refused(Refusal::HandOver(reason)),
+                            Err(refusal) => return Verdict::Refused(refusal),
                         }
                     }
                     let any = features.iter().any(|f| {
@@ -192,19 +194,166 @@ impl<S: AccessStore> Access<S> {
     }
 }
 
-/// The contract's own test: what it promises the pilot can keep.
 #[cfg(test)]
 mod tests {
-    use super::super::contract::{Contract, RouteSpec};
+    use std::future::{Future, ready};
 
+    use super::super::contract::{ApiRoute, Contract, RouteSpec};
+    use super::super::permissions::StoredPermission;
+    use super::super::session::Unresolved;
+    use super::super::signer::{self, SessionKey};
+    use super::super::store::{AccessStore, UserRow};
+    use super::{Access, Ask, Refusal, Verdict};
+    use crate::outage::{ReadError, Reason};
+
+    fn trend(contract: &Contract) -> &ApiRoute {
+        contract
+            .routes
+            .iter()
+            .find_map(|r| match r {
+                RouteSpec::Api(a) if a.path == "/api/revenue/trend" => Some(a),
+                _ => None,
+            })
+            .expect("the contract lists the trend")
+    }
+
+    /// The contract's own test: what it promises this service can keep.
     #[test]
     fn the_embedded_contract_loads_and_every_pattern_compiles() {
         let contract = Contract::load().expect("the embedded contract");
         contract.compile().expect("every pattern");
-        let trend = contract.routes.iter().find_map(|r| match r {
-            RouteSpec::Api(a) if a.path == "/api/revenue/trend" => Some(a),
-            _ => None,
-        });
-        assert!(trend.is_some_and(|t| !t.rate_limits.is_empty()));
+        assert!(!trend(&contract).rate_limits.is_empty());
+    }
+
+    /// The three stores in memory, each answering or failing as told.
+    struct Told {
+        users: Result<Option<UserRow>, Reason>,
+        bot: Result<Option<Option<String>>, Reason>,
+        matrix: Result<Vec<StoredPermission>, Reason>,
+    }
+
+    fn told<T>(answer: Result<T, Reason>) -> Result<T, ReadError> {
+        answer.map_err(|reason| ReadError::new(reason, "as told"))
+    }
+
+    impl AccessStore for Told {
+        fn dashboard_user(
+            &self,
+            _user_id: i64,
+        ) -> impl Future<Output = Result<Option<UserRow>, ReadError>> + Send {
+            ready(told(self.users.clone()))
+        }
+
+        fn bot_status(
+            &self,
+            _user_id: i64,
+        ) -> impl Future<Output = Result<Option<Option<String>>, ReadError>> + Send {
+            ready(told(self.bot.clone()))
+        }
+
+        fn role_permissions(
+            &self,
+            _role: &str,
+        ) -> impl Future<Output = Result<Vec<StoredPermission>, ReadError>> + Send {
+            ready(told(self.matrix.clone()))
+        }
+    }
+
+    const NOW: i64 = 1_800_000_000;
+    const ADMIN: i64 = 7;
+
+    fn approved(tabs: Option<&str>) -> Option<UserRow> {
+        Some(UserRow {
+            role: "viewer".into(),
+            status: "approved".into(),
+            allowed_features: tabs.map(str::to_owned),
+        })
+    }
+
+    /// The trend's gates for the holder of `user_id`'s cookie, or for nobody.
+    async fn gated(store: Told, user_id: Option<i64>) -> Verdict {
+        let contract = Contract::load().unwrap();
+        let key = SessionKey::derive(b"a test's key", contract.session.salt.as_bytes());
+        let cookie =
+            user_id.map(|id| signer::dumps(&format!(r#"{{"user_id":{id}}}"#), &key, NOW - 60));
+        let access = Access {
+            contract,
+            key,
+            admins: [ADMIN].into(),
+            store,
+        };
+        let ask = Ask {
+            path: "/api/revenue/trend",
+            query: "period=week",
+            cookie: cookie.as_deref(),
+            now: NOW,
+        };
+        access.gates(trend(&access.contract), &ask).await
+    }
+
+    fn unresolved(why: Unresolved) -> Verdict {
+        Verdict::Refused(Refusal::Unresolved(why))
+    }
+
+    #[tokio::test]
+    async fn a_list_that_failed_its_statement_ends_as_it_does_in_the_app() {
+        for reason in Reason::ALL {
+            let store = |users, bot| Told {
+                users,
+                bot,
+                matrix: Ok(Vec::new()),
+            };
+            let users = gated(store(Err(reason), Ok(None)), Some(5)).await;
+            let bot = gated(store(Ok(None), Err(reason)), Some(5)).await;
+            if reason == Reason::Session {
+                assert_eq!(users, unresolved(Unresolved::UserListFailed));
+                assert_eq!(bot, unresolved(Unresolved::BotListFailed));
+            } else {
+                // This service's own trouble: never a 401.
+                assert_eq!(users, unresolved(Unresolved::Unavailable(reason)));
+                assert_eq!(bot, unresolved(Unresolved::Unavailable(reason)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unread_matrix_is_the_codes_only_when_its_statement_failed() {
+        for reason in Reason::ALL {
+            let store = |tabs| Told {
+                users: Ok(approved(tabs)),
+                bot: Ok(None),
+                matrix: Err(reason),
+            };
+            let as_the_level = gated(store(None), Some(5)).await;
+            let without_the_tab = gated(store(Some("traffic")), Some(5)).await;
+            if reason == Reason::Session {
+                assert_eq!(as_the_level, Verdict::Reached);
+                // The person's own tabs were read, and still narrow it.
+                assert_eq!(
+                    without_the_tab,
+                    Verdict::Refused(Refusal::Forbidden("No view access to dashboard".into()))
+                );
+            } else {
+                let refused = unresolved(Unresolved::Unavailable(reason));
+                assert_eq!(as_the_level, refused);
+                assert_eq!(without_the_tab, refused);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn who_needs_no_list_is_not_stopped_by_an_unread_one() {
+        for reason in Reason::ALL {
+            let store = || Told {
+                users: Err(reason),
+                bot: Err(reason),
+                matrix: Err(reason),
+            };
+            assert_eq!(gated(store(), Some(ADMIN)).await, Verdict::Reached);
+            assert_eq!(
+                gated(store(), None).await,
+                Verdict::Refused(Refusal::Unauthenticated)
+            );
+        }
     }
 }

@@ -32,6 +32,16 @@ K2_RETIRED = frozenset({
     "rust_k2_unwatched", "rust_k2_refused", "rust_k2_live_fallback",
 })
 
+# The Rust pilot's watch on the integrity layer, WARN lines of the 09:00
+# digest while nginx handed what the pilot did not answer to web. The canary
+# pages for the service since that ended (`trend_service_down`). And the
+# evening's comparison of its answers with web's, on the layer
+# `rust_trend_shadow`, which went with web's copy of the route.
+RUST_WATCH_RETIRED = frozenset({
+    "rust_pilot_unreachable", "rust_pilot_not_ready", "rust_pilot_unwatched",
+    "rust_pilot_handover_share",
+    "rust_trend_differs", "rust_trend_handed_over", "rust_trend_unwatched",
+})
 
 # К1's last step: the 07:30 job's own ship of ClickHouse's copy, the worker's
 # shadow beside it, and the live copy judged in WARNs of its own beside the
@@ -48,4 +58,5 @@ K1_RETIRED = frozenset({
 })
 
 
-ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values(), K1_RETIRED, K2_RETIRED)
+ALL_RETIRED = frozenset().union(*ROLLBACK_RETIRED.values(), K1_RETIRED, K2_RETIRED,
+                               RUST_WATCH_RETIRED)

@@ -1581,6 +1581,11 @@ class GoalsMixin:
     ) -> Tuple[List[Dict], Optional[datetime]]:
         """The stored predictions for a range, and when they were made.
 
+        Every forecast a page shows is this one, as of the last training, and
+        no request runs the model (the owner's decision, 2026-11-04). The
+        chart's is read by the Rust service with the same statement
+        (`rust/crates/ks-api/src/gold.rs`).
+
         The second half is the latest `created_at` among the rows: over a
         range from today on they are one training's, so it is when that
         training ran — readable by any process, where the stamp a training
@@ -1611,11 +1616,10 @@ class GoalsMixin:
         """Daily revenue for a list of specific dates, from Silver.
 
         Returns dict mapping date -> revenue total. Nothing calls it since
-        2026-11-12: it extended the trend's comparison under the forecast
-        days, and that comes with the rest of the trend from Gold now
-        (`dashboard_service.fit_trend`). It stays while
-        `tests/integration/golden/goals.json` records it, a file not to be
-        edited by hand.
+        2026-11-12: it extended the chart's comparison under the forecast
+        days, and that comes with the rest of the chart from Gold since. It
+        stays while `tests/integration/golden/goals.json` records it, a file
+        not to be edited by hand.
         """
         if not dates:
             return {}

@@ -1,17 +1,15 @@
 """Reading gold.daily_revenue from Postgres — step 1 of «Одна бронза».
 
-The reader covers exactly the two Gold primitives the dashboard has: period
-totals for /api/summary and the daily series for /api/revenue/trend.
-Everything above them — comparison periods, granularity, forecast merge,
-label building — stays in the one existing implementation, because a second
-copy of that logic is how the two Silver definitions diverged in a day.
+The one Gold primitive the dashboard's cards have: a period's totals, for
+/api/summary. The chart's daily series is read from the same rows by the
+service that answers it (`rust/crates/ks-api/src/gold.rs`).
 
 NO FALLBACK SINCE STEP 14 (S14-06)
 
 The dashboard's Gold reads Postgres. `KS_READ_GOLD`, which chose the engine
-(`postgres` in production since 2026-08-28), chooses nothing now: the callers
-(`_pg_gold_summary`, `_pg_gold_series`) ask Postgres and nothing else, and a
-failure — a lost DSN line included — is refused as a 503 naming `dashboard`
+(`postgres` in production since 2026-08-28), chooses nothing now: the caller
+(`_pg_gold_summary`) asks Postgres and nothing else, and a failure — a lost
+DSN line included — is refused as a 503 naming `dashboard`
 (`read_fallback.refuse`), which is what `KS_READ_FALLBACK=off` made of it
 since 2026-10-09.
 
@@ -26,8 +24,8 @@ the all-channels roll-up. So:
                                 which DuckDB had to fetch from Silver because
                                 its Gold never grew return columns per channel
 
-The callers' routing still mirrors DuckDB's own: sources DuckDB's Gold could
-not answer (3, 5) never reach these readers. Postgres *could* answer them
+The caller's routing still mirrors DuckDB's own: sources DuckDB's Gold could
+not answer (3, 5) never reach this reader. Postgres *could* answer them
 from its fine rows — deliberately not done: parity first (`/api/summary`
 answers those two with zeros, the owner's decision 5 for step 14), better
 answers as their own change with their own verification. The offline store
@@ -46,7 +44,7 @@ logger = logging.getLogger(__name__)
 def _predicate(
     sales_type: str, source_id: Optional[int], params: List[object],
 ) -> str:
-    """WHERE tail shared by both readers. `params` already holds the dates."""
+    """The WHERE tail after the dates, which `params` already holds."""
     clauses = []
     if source_id is None:
         clauses.append("source_id IS NULL")
@@ -89,39 +87,3 @@ async def fetch_summary(
             *params,
         )
     return (int(row[0]), float(row[1]), int(row[2]), float(row[3]))
-
-
-async def fetch_series(
-    start_date: date,
-    end_date: date,
-    sales_type: str = "retail",
-    source_id: Optional[int] = None,
-) -> List[Tuple[date, float, int]]:
-    """(day, revenue, order_count) rows, the shape the trend chart consumes.
-
-    `sales_type='all'` groups across types the way DuckDB's query does; days
-    with no row stay absent, and the caller fills the calendar — identical to
-    the DuckDB contract, which is the point.
-    """
-    from core.pg import get_pool
-
-    params: List[object] = [start_date, end_date]
-    where = _predicate(sales_type, source_id, params)
-    if sales_type == "all":
-        sql = f"""
-            SELECT date, SUM(revenue), SUM(orders_count)
-            FROM gold.daily_revenue
-            WHERE date BETWEEN $1 AND $2 AND {where}
-            GROUP BY date ORDER BY date
-        """
-    else:
-        sql = f"""
-            SELECT date, revenue, orders_count
-            FROM gold.daily_revenue
-            WHERE date BETWEEN $1 AND $2 AND {where}
-            ORDER BY date
-        """
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(sql, *params)
-    return [(r[0], float(r[1]), int(r[2])) for r in rows]

@@ -1,9 +1,9 @@
-//! The Postgres half: `core/pg_gold_read.fetch_series`, statement for
-//! statement, `GoalsMixin.get_stored_forecast`'s, and under a header filter
-//! the store's Silver queries and the filter bar's category tree. The SQL is
-//! the Python's own text, so both services ask the planner the same question
-//! and the benchmark measures the services.
+//! The Postgres half of the chart: Gold's daily series, the stored forecast
+//! (`GoalsMixin.get_stored_forecast`'s statement), and under a header filter
+//! Silver's series and the filter bar's category tree (`_CATEGORY_TREE_SQL`,
+//! `core/repositories/revenue.py`).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -11,12 +11,16 @@ use rust_decimal::Decimal;
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 
+use crate::outage::{ReadError, Reason};
 use crate::pgread;
-use crate::trend::{BrandFilter, DayRow, Gold, PredictionRow, ReadError, SilverFilter};
+use crate::schema::Schema;
+use crate::trend::{BrandFilter, DayRow, Gold, PredictionRow, SilverFilter};
 
-// The four texts `fetch_series` renders. Static, which sqlx 0.9 asks of any
-// statement it is not told is safe — and which is also what makes each one
-// prepared once per connection, as asyncpg's statement cache does in Python.
+// Gold's daily series, a text for each shape of the question. The roll-up row
+// (`source_id IS NULL`) answers "all sources", a fine row one source; reading
+// both would count every order twice. Static, which sqlx 0.9 asks of any
+// statement it is not told is safe, and which is also what makes each one
+// prepared once per connection.
 const ONE_TYPE_ALL_SOURCES: &str = "SELECT date, revenue, orders_count \
      FROM gold.daily_revenue \
      WHERE date BETWEEN $1 AND $2 AND source_id IS NULL AND sales_type = $3 \
@@ -56,19 +60,18 @@ const CATEGORY_TREE: &str = "WITH RECURSIVE category_tree AS ( \
      SELECT id FROM category_tree \
      ORDER BY id";
 
-/// A parameter after the two dates, in the order Python appends it.
+/// A parameter after the two dates, in the order the statement names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Bind {
     Text(String),
     Int(i32),
 }
 
-/// The statement the store's Silver branch renders for `filter`, numbered
-/// as `core.sql_dialect.numbered` numbers it — `$1` and `$2` the dates —
-/// with the parameters after the dates. `_build_silver_products_revenue_query`
-/// under a line-level filter, `_build_silver_orders_revenue_query`
-/// otherwise; `{order_lines}` and `{silver_orders}` as `_pg_silver` renders
-/// them.
+/// The statement that reads Silver for `filter`, `$1` and `$2` the dates, with
+/// the parameters after them. The order lines and the value of the goods under
+/// a line-level filter, whole orders and their `grand_total` otherwise: the
+/// money those orders brought in, which is Gold's own measure (`crate::trend`
+/// says why there are two).
 pub fn silver_statement(filter: &SilverFilter) -> (String, Vec<Bind>) {
     let mut binds = Vec::new();
     let mut bind = |value: Bind| {
@@ -157,19 +160,30 @@ pub struct PgGold {
     pool: PgPool,
     /// asyncpg's `command_timeout` (`KS_PG_TIMEOUT`, 30 s).
     timeout: Duration,
-    /// `REQUIRED_REVISION`. `fetch_series` does not ask it; the pilot does,
-    /// so that in a migration window every route it answers hands over.
-    revision: String,
+    /// Asked before every read: a build ahead of its schema refuses, because
+    /// nobody else answers the request.
+    schema: Arc<Schema>,
 }
 
 impl PgGold {
-    pub fn new(pool: PgPool, timeout: Duration, revision: String) -> Self {
+    pub fn new(pool: PgPool, timeout: Duration, schema: Arc<Schema>) -> Self {
         Self {
             pool,
             timeout,
-            revision,
+            schema,
         }
     }
+}
+
+/// The rows as `decode` reads them; one it cannot read is a failed read.
+fn decoded<T>(
+    rows: &[PgRow],
+    decode: impl Fn(&PgRow) -> Result<T, sqlx::Error>,
+) -> Result<Vec<T>, ReadError> {
+    rows.iter()
+        .map(decode)
+        .collect::<Result<_, _>>()
+        .map_err(|e| ReadError::of(&e, Reason::Read))
 }
 
 /// `float(Decimal)`. CPython computes it as `float(str(d))` — the double
@@ -237,12 +251,10 @@ impl Gold for PgGold {
                 .bind(end)
                 .bind(source),
         };
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
-        rows.iter()
-            .map(|row| decode(row, summed))
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
+        decoded(&rows, |row| decode(row, summed))
     }
 
     async fn stored_forecast(
@@ -255,12 +267,10 @@ impl Gold for PgGold {
             .bind(sales_type)
             .bind(start)
             .bind(end);
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
-        rows.iter()
-            .map(decode_prediction)
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
+        decoded(&rows, decode_prediction)
     }
 
     async fn silver_series(
@@ -279,23 +289,19 @@ impl Gold for PgGold {
                 Bind::Int(int) => query.bind(int),
             };
         }
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
         // `SUM(numeric)` is numeric and `COUNT` bigint, at either grain.
-        rows.iter()
-            .map(|row| decode(row, true))
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        decoded(&rows, |row| decode(row, true))
     }
 
     async fn category_tree(&self, category_id: i32) -> Result<Vec<i32>, ReadError> {
         let query = sqlx::query(CATEGORY_TREE).bind(category_id);
-        let mut conn = pgread::connection(&self.pool, &self.revision, self.timeout).await?;
-        let rows = pgread::fetch(query.fetch_all(&mut *conn), self.timeout).await?;
-        rows.iter()
-            .map(|row| row.try_get::<i32, _>(0))
-            .collect::<Result<_, _>>()
-            .map_err(|e| ReadError::Failed(e.to_string()))
+        let mut conn = pgread::connection(&self.pool, &self.schema, self.timeout).await?;
+        let rows = query.fetch_all(&mut *conn);
+        let rows = pgread::within(self.timeout, Reason::Read, rows).await?;
+        decoded(&rows, |row| row.try_get::<i32, _>(0))
     }
 }
 
@@ -305,8 +311,21 @@ mod tests {
 
     use crate::trend::LineFilter;
 
+    /// Gold holds both grains in one table, and a read of both looks right by
+    /// accident: the index hands a day's roll-up over last, and the last row
+    /// of a day is the one kept.
     #[test]
-    fn the_lines_query_binds_in_pythons_order() {
+    fn all_sources_is_the_roll_up_and_one_source_its_own_row() {
+        for all in [ONE_TYPE_ALL_SOURCES, ALL_TYPES_ALL_SOURCES] {
+            assert!(all.contains(" AND source_id IS NULL "), "{all}");
+        }
+        for one in [ONE_TYPE_ONE_SOURCE, ALL_TYPES_ONE_SOURCE] {
+            assert!(one.contains(" AND source_id = $3 "), "{one}");
+        }
+    }
+
+    #[test]
+    fn the_lines_query_binds_in_the_order_it_names() {
         let (sql, binds) = silver_statement(&SilverFilter {
             sales_type: "retail".into(),
             source_id: Some(4),

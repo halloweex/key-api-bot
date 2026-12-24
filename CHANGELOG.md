@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.426
+
+- fix(rust): a grant the service's role lost is its own reason, and a 503
+- feat(rust): the revenue chart's service answers for its own failures, and its death pages
+
+
 ## 3.0.425
 
 - fix(k3): what the review of the live derivation found

@@ -16,10 +16,11 @@ from core.validators import validate_date_string
 _KYIV_TZ = ZoneInfo("Europe/Kyiv")
 
 # The longest range explicit dates may ask for, both ends counted: ten years
-# and a week. Four endpoints build one list entry per day of the range in
-# Python — /api/revenue/trend (twice, with its comparison), /api/expenses/summary,
-# /api/expenses/profit and /api/customers/insights — so an unbounded range was
-# a request for millions of entries, built synchronously on web's event loop.
+# and a week. Four endpoints build one list entry per day of the range —
+# /api/revenue/trend (twice, with its comparison; the Rust service's now, under
+# the same cap), /api/expenses/summary, /api/expenses/profit and
+# /api/customers/insights — so an unbounded range was a request for millions
+# of entries, built synchronously on web's event loop.
 # Measured on a throwaway store (Python 3.14, 2026-10-21): 0002-01-01 to
 # 9999-12-30 cost the trend 6.8 s, 95 MB of JSON and +376 MB of memory, and
 # each of the other three 5.5-6.2 s; ten years cost each of them 0.02 s and

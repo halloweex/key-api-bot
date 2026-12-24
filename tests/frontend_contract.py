@@ -1,12 +1,11 @@
 """What the dashboard sends to `GET /api/revenue/trend`, read from its source.
 
 The Rust trend is held to Python byte for byte on the matrix of
-`tests/integration/test_rust_pilot_trend.py`, and nothing the page itself
-sends may be handed to Python (plan, revision 3) — a line-level filter
-excepted, which the pilot leaves to Python on purpose. So what the page sends
-has to follow the frontend, never be typed in beside it: when the page starts
-sending a parameter, the harness must start sending it too, or the port is
-proven on requests nobody makes.
+`tests/integration/test_rust_pilot_trend.py`, and answers whatever the page
+sends itself: nobody stands behind it. So what the page sends has to follow
+the frontend, never be typed in beside it: when the page starts sending a
+parameter, the harness must start sending it too, or the port is proven on
+requests nobody makes.
 
 Each reader takes one TypeScript file and the simplest constructs in it, and
 raises `FrontendShapeError` when the construct it expects is not there. A

@@ -1,20 +1,23 @@
-"""The switch that sends a route to the Rust pilot, as facts about five files.
+"""The switch that sends a route to the Rust service, as facts about five files.
 
 What these hold is the promise that makes merging the switch safe: until
 nginx/rust/routes.conf names a location, nothing anybody is answered changes.
 The service starts in a profile the Python deploy never names, nginx reaches it
 by a name resolved per request, so nginx starts with or without it, and the
 include that routes to it names the trend alone, switched on the owner's yes
-(the Rust plan, revision 3, step 5). When a route is listed, the pilot
-reads as `ks_rust_api`, answers from an image built without the test clock,
-and is handed back to web on exactly two codes.
+(the Rust plan, revision 3, step 5) and the one route web has no copy of. When
+a route is listed, the service reads as `ks_rust_api`, answers from an image
+built without the test clock, and answers alone: what it says reaches the page
+as it said it, and when it says nothing nginx gives the app's own 503.
 
 The behaviour itself was rehearsed with real containers — nginx 1.31, the
-pilot built from Dockerfile.rust, uvicorn serving `web.main.app`, one Postgres
-— and is described in the pull request; these pin the wiring it relied on.
+service built from Dockerfile.rust, uvicorn serving `web.main.app`, one
+Postgres; and an upstream that refuses, closes, sleeps or is not there — and
+is described in the pull requests; these pin the wiring it relied on.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 from typing import List
@@ -34,11 +37,7 @@ SERVER = (RUST_DIR / "server.conf").read_text()
 PROXY = (RUST_DIR / "proxy.conf").read_text()
 DOCKERFILE = (REPO / "Dockerfile.rust").read_text()
 RUST_SRC = REPO / "rust" / "crates" / "ks-api" / "src"
-# The trend's filters switch, as proxy.conf sends it to the pilot.
-FILTERS_HEADER = "proxy_set_header X-Pilot-Filters $rust_trend_filters;"
 TREND_LINE = "location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }"
-SWITCHED_TREND_LINE = ("location = /api/revenue/trend { set $rust_trend_filters serve; "
-                       "include /etc/nginx/rust/proxy.conf; }")
 
 
 def _directives(text: str) -> str:
@@ -78,61 +77,36 @@ class TestOnlyTheTrendIsSwitched:
     def test_routes_conf_names_the_trend_alone(self):
         """The one promise the rest depends on: as merged, this file routes
         the trend's exact location and nothing else, so every other request
-        still goes to web through nginx.conf. A second route is a second yes.
-        Its filters are switched on (the owner's yes of 2026-12-06)."""
-        assert _directives(ROUTES) == SWITCHED_TREND_LINE, _directives(ROUTES)
+        still goes to web through nginx.conf. A second route is a second
+        yes."""
+        assert _directives(ROUTES) == TREND_LINE, _directives(ROUTES)
 
-    def test_the_line_it_documents_is_the_one_proxy_conf_serves(self):
-        """The commented example is what an operator copies when switching."""
-        assert "location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }" in ROUTES
+    def test_every_route_web_has_no_copy_of_is_switched(self):
+        """`tests/rust_owned_routes.py` declares them. A line lost here is a
+        404 for everybody who asks: web cannot answer in the service's
+        place."""
+        from tests.rust_owned_routes import ROUTES as DECLARED
+
+        switched = re.findall(r"^location = (\S+) \{", _directives(ROUTES), re.MULTILINE)
+        assert DECLARED and set(switched) >= {route.path for route in DECLARED}
+
+    def test_and_goes_to_the_service_on_a_laptop_too(self):
+        """Vite gives a request to the first entry that matches it, so theirs
+        stand ahead of `/api`, which is the app's."""
+        from tests.rust_owned_routes import ROUTES as DECLARED
+
+        vite = (REPO / "web" / "frontend" / "vite.config.ts").read_text()
+        entries = re.findall(r"^\s+'(/\S*)': \{\s+target: '(\S+)'", vite, re.MULTILINE)
+        service = [(route.path, "http://localhost:8090") for route in DECLARED]
+        assert entries[:len(service) + 1] == [*service, ("/api", "http://localhost:8080")]
 
     def test_the_always_included_part_routes_nothing(self):
         """server.conf is included whatever routes.conf says, so a location
         with a path in it would be a route switched by default. It declares
-        the named fallback and nothing else."""
+        the named answer for a service that gave none, and nothing else."""
         assert re.findall(r"^\s*location\s+(\S+)", _directives(SERVER), re.MULTILINE) == [
-            "@rust_fallback_to_web"
+            "@rust_unavailable"
         ]
-
-
-class TestTheTrendFiltersSwitch:
-    """The trend's header filters (a category, a brand, a promocode, source 3)
-    are the pilot's only when nginx says so: proxy.conf sends
-    `X-Pilot-Filters` from a variable server.conf leaves empty, and an empty
-    value sends no header — so a client's own never reaches the pilot. The
-    owner's yes is routes.conf's trend line setting it. Rehearsed with nginx
-    1.31 and the real files: as merged, the pilot saw no header whatever the
-    client sent; switched, exactly one `serve`."""
-
-    def test_proxy_conf_sends_it_from_the_variable_alone(self):
-        assert _headers(PROXY).count(FILTERS_HEADER) == 1
-        assert not [h for h in _headers(PROXY)
-                    if "x-pilot-filters" in h.lower() and h != FILTERS_HEADER]
-
-    def test_server_conf_leaves_it_empty(self):
-        assert 'set $rust_trend_filters "";' in _directives(SERVER)
-
-    def test_routes_conf_switches_them_on_the_trend_alone(self):
-        """The owner's yes of 2026-12-06, after three clean evenings of their
-        shadow: the trend's line sets the variable, and no other line does."""
-        directives = _directives(ROUTES).splitlines()
-        assert SWITCHED_TREND_LINE in directives
-        assert sum("rust_trend_filters" in line for line in directives) == 1
-
-    def test_routes_conf_documents_the_way_back(self):
-        assert TREND_LINE in ROUTES
-        assert TREND_LINE not in _directives(ROUTES).splitlines()
-        assert SWITCHED_TREND_LINE.replace("set $rust_trend_filters serve; ", "") == TREND_LINE
-
-    def test_the_pilot_reads_the_header_nginx_sends_and_the_value_it_sets(self):
-        http = (RUST_SRC / "http.rs").read_text()
-        assert 'const FILTERS_HEADER: &str = "x-pilot-filters";' in http
-        assert 'value.as_bytes() == b"serve"' in http
-
-    def test_the_shadow_sends_the_same(self):
-        from core import rust_trend_shadow as shadow
-
-        assert (shadow.FILTERS_HEADER.lower(), shadow.FILTERS_SERVE) == ("x-pilot-filters", "serve")
 
 
 class TestNginxStartsWithOrWithoutThePilot:
@@ -166,40 +140,68 @@ class TestNginxStartsWithOrWithoutThePilot:
         assert "rust-api" not in (NGINX_SERVICE.get("depends_on") or {})
 
 
-class TestTheFallback:
-    def test_only_501_and_502_are_handed_back(self):
-        """501 is the pilot's own "the Python app serves it"; 502 is nginx's
-        when the pilot did not answer. Every other answer is the pilot's to
-        give — handing back its 500s would hide the disagreements the live
-        comparison looks for."""
-        directives = _directives(PROXY)
-        assert "proxy_intercept_errors on;" in directives
-        assert re.findall(r"^error_page .+;$", directives, re.MULTILINE) == [
-            "error_page 501 502 = @rust_fallback_to_web;"
+def _unavailable() -> str:
+    return _block(SERVER, "location @rust_unavailable")
+
+
+class TestTheServiceAnswersAlone:
+    def test_web_is_never_asked_instead(self):
+        """Nothing in the switched part names web, which has no copy to answer
+        with. Read off the directives: the comments say who web is."""
+        for name, text in (("server.conf", SERVER), ("proxy.conf", PROXY),
+                           ("routes.conf", ROUTES)):
+            assert "web" not in _directives(text), name
+
+    def test_what_the_service_says_passes_through(self):
+        """With `proxy_intercept_errors` off, nginx's default, `error_page`
+        is for the errors nginx makes itself: no container, a refused or a cut
+        connection, no answer in time. Turned on it would put the page's one
+        sentence over the service's own 500s and 503s."""
+        for text in (NGINX_CONF, SERVER, PROXY, ROUTES):
+            assert "proxy_intercept_errors" not in _directives(text)
+        assert re.findall(r"^error_page .+;$", _directives(PROXY), re.MULTILINE) == [
+            "error_page 502 503 504 = @rust_unavailable;"
         ]
 
+    def test_when_it_says_nothing_the_page_gets_the_apps_own_503(self):
+        """To the byte what web answers for data it cannot read, so the page
+        reads it as it reads every other tab's: the server is warming up, and
+        it asks again by itself. Under the server's own `error_page` it would
+        be an HTML page."""
+        from core.read_fallback import ReadUnavailable
+        from web.main import app
+
+        handler = app.exception_handlers[ReadUnavailable]
+        answer = asyncio.run(handler(None, ReadUnavailable("dashboard")))
+        block = _unavailable()
+        [(status, body)] = re.findall(r"^\s*return (\d+) '((?:[^'\\]|\\.)*)';$", block,
+                                      re.MULTILINE)
+        assert (int(status), body.replace("\\'", "'").encode()) == (
+            answer.status_code, answer.body)
+        assert "default_type application/json;" in _directives(block)
+        assert answer.headers["content-type"] == "application/json"
+
+    def test_it_keeps_the_sites_security_headers(self):
+        """An `add_header` of a block's own drops every inherited one."""
+        for text in (PROXY, _unavailable(), ROUTES):
+            assert "add_header" not in _directives(text)
+
     def test_a_switched_route_is_proxied_as_the_api_location_proxies(self):
-        """The pilot's location and the fallback both send web's headers and
-        add `location /api/`'s `expires`: a client cannot tell who answered.
-        Read off `location /api/` rather than written here: it went from
-        `expires 60s` to `expires -1` on 2026-11-20, and a switched route
-        would have kept the browser's minute of cache that change removed."""
+        """The service's location sends web's headers and adds `location
+        /api/`'s `expires`: a client cannot tell who answered. Read off
+        `location /api/` rather than written here: it went from `expires 60s`
+        to `expires -1` on 2026-11-20, and a switched route would have kept the
+        browser's minute of cache that change removed."""
         api = _block(NGINX_CONF, "location /api/")
-        fallback = _block(SERVER, "location @rust_fallback_to_web")
-        # The filters switch is the pilot's alone (TestTheTrendFiltersSwitch):
-        # web never receives it.
-        assert [h for h in _headers(PROXY) if h != FILTERS_HEADER] == _headers(api) \
-            == _headers(fallback)
+        assert _headers(PROXY) == _headers(api)
         expires = re.findall(r"^expires .+;$", _directives(api), re.MULTILINE)
         assert len(expires) == 1, expires
-        for text in (fallback, PROXY):
-            assert re.findall(r"^expires .+;$", _directives(text), re.MULTILINE) == expires
-        assert "proxy_pass http://$web_upstream:8080;" in _directives(fallback)
+        assert re.findall(r"^expires .+;$", _directives(PROXY), re.MULTILINE) == expires
 
-    def test_both_halves_log_which_upstream_answered(self):
+    def test_both_ends_log_what_the_service_gave(self):
         log_format = re.search(r"log_format timed_upstream (.+?);", NGINX_CONF, re.DOTALL).group(1)
         assert "$upstream_addr" in log_format and "$upstream_status" in log_format
-        for text in (PROXY, _block(SERVER, "location @rust_fallback_to_web")):
+        for text in (PROXY, _unavailable()):
             assert "access_log /var/log/nginx/access.log timed_upstream;" in _directives(text)
 
 
@@ -255,8 +257,9 @@ class TestTheService:
 
     def test_its_healthcheck_asks_readiness(self):
         """Rule 13: a check that does the system's work. `/readyz` reads the
-        schema revision as ks_rust_api; the image has no shell, so the binary
-        itself asks it."""
+        schema's revision as ks_rust_api and answers 200 while the image can
+        serve it (`schema.rs`); the image has no shell, so the binary itself
+        asks it."""
         assert SERVICE["healthcheck"]["test"] == ["CMD", "/usr/local/bin/ks-api", "healthcheck"]
         assert 'probe(target, "/readyz")' in (RUST_SRC / "main.rs").read_text()
         assert '.route("/readyz", get(readyz))' in (RUST_SRC / "http.rs").read_text()

@@ -5,8 +5,8 @@ Uses DuckDB as the primary data source for fast, persistent queries.
 No in-memory caching needed - DuckDB queries are <10ms.
 """
 import logging
-from datetime import date, datetime, timedelta
-from typing import Dict, List, Optional, Any, Sequence, Tuple
+from datetime import date, datetime
+from typing import Dict, List, Optional, Any, Tuple
 
 from core.store import get_store
 from core.filters import parse_period as _parse_period_core
@@ -19,84 +19,6 @@ def parse_period(period: Optional[str], start_date: Optional[str], end_date: Opt
     return _parse_period_core(period, start_date, end_date).as_str_tuple()
 
 
-def stack_forecast_on_actuals(
-    start: date, revenue: List[float], predictions: List[Dict[str, Any]],
-) -> Dict[str, float]:
-    """The trend's forecast badge: what the chart's bars add up to.
-
-    `revenue` is the trend's daily series, one value a day from `start`. A
-    day stands at its actual, and a day with a forecast at the larger of its
-    actual and its forecast: the chart stacks `max(0, forecast − actual)` on
-    the day's actual (`useRevenueTrendChartData`). So today's revenue so far
-    is not counted again inside its full-day forecast, a day that already
-    beat its forecast adds nothing, and the week counts the days behind it.
-    Until 2026-11-05 the month's badge added today's actual to its whole
-    forecast — ₴116 546 twice on 2026-11-04 — and the week's held only the
-    days from today on.
-    """
-    actual = {(start + timedelta(days=i)).isoformat(): float(v or 0)
-              for i, v in enumerate(revenue)}
-    actual_to_date = round(sum(actual.values()), 2)
-    remaining = round(sum(
-        max(0.0, float(p["predicted_revenue"]) - actual.get(p["date"], 0.0))
-        for p in predictions), 2)
-    return {
-        "actual_to_date": actual_to_date,
-        "predicted_remaining": remaining,
-        "predicted_total": round(actual_to_date + remaining, 2),
-    }
-
-
-def last_day_of_period(period: Optional[str], start: date, end: date) -> date:
-    """The last day of the period a trend request names.
-
-    `month` and `week` run from their first day to today (`parse_period`),
-    and the chart draws them to the month's or the week's end: a forecast
-    fills the days ahead, and the comparison is the whole period's (owner's
-    decision, 2026-11-12). Any other period ends where it says.
-    """
-    if period == "month":
-        first_of_next = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
-        return first_of_next - timedelta(days=1)
-    if period == "week":
-        return start + timedelta(days=6)
-    return end
-
-
-def fit_trend(
-    result: Dict[str, Any], start: date, forecast_days: Sequence[date] = (),
-) -> None:
-    """Lay the trend out over the days the chart draws, in place.
-
-    The series' own days come first, then `forecast_days`: a forecast's days
-    past them, at zero revenue and orders, which the chart draws as forecast
-    bars. Beside every one of those days the comparison holds the day at the
-    same position of its window, day `d` beside position `d − start`. The
-    store's comparison runs over the whole period (`period_end`), longer
-    than the series, so this also cuts it back to the days drawn. A position
-    past the window draws 0: 31 October beside a 30-day September has no
-    day there.
-
-    Until 2026-11-12 a forecast day was set beside the day as many days back
-    as there were forecast days, read from Silver while the rest came from
-    Gold: on 12 November the line under 19–30 November drew 1–12 November.
-    """
-    labels = result.get("labels")
-    if labels is None:
-        return
-    positions = list(range(len(labels))) + [(d - start).days for d in forecast_days]
-    for d in forecast_days:
-        labels.append(d.strftime("%d.%m"))
-        result["revenue"].append(0)
-        result["orders"].append(0)
-    comparison = result.get("comparison")
-    if comparison:
-        window = list(comparison["revenue"])
-        # In place: the same list is the "Previous Period" dataset's data.
-        comparison["revenue"][:] = [
-            window[k] if k < len(window) else 0 for k in positions]
-
-
 def _parse_dates(start_date: str, end_date: str) -> Tuple[date, date]:
     """Parse date strings to date objects."""
     start = datetime.strptime(start_date, "%Y-%m-%d").date()
@@ -105,40 +27,6 @@ def _parse_dates(start_date: str, end_date: str) -> Tuple[date, date]:
 
 
 # ─── Dashboard Query Functions ────────────────────────────────────────────────
-
-
-async def get_revenue_trend(
-    start_date: str,
-    end_date: str,
-    granularity: str = "daily",
-    include_comparison: bool = True,
-    category_id: Optional[int] = None,
-    brand: Optional[str] = None,
-    source_id: Optional[int] = None,
-    sales_type: str = "retail",
-    compare_type: str = "previous_period",
-    promocode: Optional[str] = None,
-    period_end: Optional[date] = None,
-    through: Optional[date] = None,
-) -> Dict[str, Any]:
-    """Get revenue data over time for line chart. `period_end` and
-    `through` are the store's: the whole period the comparison is of, and
-    the last day the growth badge counts."""
-    start, end = _parse_dates(start_date, end_date)
-    store = await get_store()
-    return await store.get_revenue_trend(
-        start, end,
-        source_id=source_id,
-        category_id=category_id,
-        brand=brand,
-        include_comparison=include_comparison,
-        sales_type=sales_type,
-        compare_type=compare_type,
-        promocode=promocode,
-        granularity=granularity,
-        period_end=period_end,
-        through=through,
-    )
 
 
 async def get_revenue_customer_split(
@@ -152,7 +40,7 @@ async def get_revenue_customer_split(
     sales_type: str = "retail",
     promocode: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """The trend's sold days split into returning and new customers' money,
+    """The chart's sold days split into returning and new customers' money,
     from the period's first day to `through`, the last that has happened.
     `include_previous` asks for the same dates a year earlier as well."""
     store = await get_store()
@@ -176,9 +64,7 @@ async def get_forecast_data(sales_type: str = "retail") -> Optional[Dict[str, An
     (`read_fallback.refuse`) is not one of those (DN-20b): it passes
     through, so `/api/revenue/forecast` answers 503
     naming `goals` instead of "Forecast not available yet", which read an
-    outage as a model nobody had trained. The trend does not call this: its
-    overlay is `get_range_forecast` over the period (2026-11-12), which reads
-    no actuals, and its handler drops the overlay, not the chart.
+    outage as a model nobody had trained.
     """
     from core.read_fallback import ReadUnavailable
 

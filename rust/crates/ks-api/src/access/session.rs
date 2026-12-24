@@ -11,9 +11,14 @@
 //!
 //! A row that is not `approved` is no session; one that is carries its own
 //! role and tab set, never the cookie's. No row falls back to the bot's list,
-//! as a `viewer` with no tab set. A read of either list that fails hands the
-//! request to Python (`crate::handover`), which answers as it would — its 401
-//! for the user list, its 500 for the bot's — or reads what this could not.
+//! as a `viewer` with no tab set.
+//!
+//! A list that did not answer its statement ends where it ends in the app: a
+//! user list Python cannot read is no session (`except Exception: return
+//! None`), its 401, and a bot's list it cannot read is raised past every
+//! handler, its 500. A read that never got as far as its statement, or that a
+//! limit of this service's own stopped, says nothing about the lists, and is
+//! the 503 the page asks again after (`crate::outage`).
 
 use std::collections::BTreeSet;
 
@@ -22,7 +27,7 @@ use super::permissions::parse_features;
 use super::pyjson::PyValue;
 use super::signer::{self, LoadError, SessionKey};
 use super::store::AccessStore;
-use crate::handover::Reason;
+use crate::outage::{ReadError, Reason};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Caller {
@@ -45,13 +50,28 @@ pub struct Raised;
 pub enum Unresolved {
     /// Python raises: the app's 500.
     Raised,
-    /// A read it needs failed here: the request goes to Python.
-    HandOver(Reason),
+    /// `app.dashboard_users` failed its statement: the app's 401.
+    UserListFailed,
+    /// `app.authorized_users` failed its statement: the app's 500.
+    BotListFailed,
+    /// This service could not ask: a 503.
+    Unavailable(Reason),
 }
 
 impl From<Raised> for Unresolved {
     fn from(_: Raised) -> Self {
         Unresolved::Raised
+    }
+}
+
+/// A list that returned nothing: `failed`, what the app makes of one that did
+/// not answer its statement, or this service's own trouble.
+fn unread(list: &str, error: &ReadError, failed: Unresolved) -> Unresolved {
+    let reason = error.reason;
+    tracing::error!(list, reason = reason.as_str(), error = %error.message, "a list is unread");
+    match reason {
+        Reason::Session => failed,
+        other => Unresolved::Unavailable(other),
     }
 }
 
@@ -118,22 +138,14 @@ impl<S: AccessStore> Resolver<'_, S> {
             return Ok(Caller::Anonymous);
         };
         match self.store.dashboard_user(id).await {
-            Err(error) => {
-                tracing::warn!(%id, reason = error.reason.as_str(), error = %error.message,
-                    "the user list did not answer; handing the request to Python");
-                Err(Unresolved::HandOver(error.reason))
-            }
+            Err(error) => Err(unread("users", &error, Unresolved::UserListFailed)),
             Ok(Some(row)) if row.status == "approved" => Ok(Caller::User {
                 role: row.role,
                 tabs: parse_features(self.contract, row.allowed_features.as_deref()),
             }),
             Ok(Some(_)) => Ok(Caller::Anonymous),
             Ok(None) => match self.store.bot_status(id).await {
-                Err(error) => {
-                    tracing::warn!(%id, reason = error.reason.as_str(), error = %error.message,
-                        "the bot's list did not answer; handing the request to Python");
-                    Err(Unresolved::HandOver(error.reason))
-                }
+                Err(error) => Err(unread("bot", &error, Unresolved::BotListFailed)),
                 Ok(Some(Some(status))) if status == "approved" => Ok(Caller::User {
                     role: "viewer".into(),
                     tabs: None,
