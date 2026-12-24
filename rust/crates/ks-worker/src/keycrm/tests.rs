@@ -241,12 +241,17 @@ fn a_listing_is_short_by_the_rows_keycrm_counted() {
     for (pages, missing) in [
         (&[(&[1, 2][..], json!(4)), (&[3, 4], json!(4))][..], Some(0)),
         (&[(&[1, 2], json!(4)), (&[2, 3], json!(4))], Some(1)),
-        // A row came or went while the pages were read.
-        (&[(&[1, 2], json!(4)), (&[3], json!(3))], Some(0)),
+        // A row came while the pages were read, or one left, or all did.
+        (&[(&[1, 2], json!(3)), (&[3, 4], json!(4))], Some(0)),
+        (&[(&[1, 2], json!(4)), (&[3], json!(3))], Some(1)),
+        (&[(&[1, 2], json!(4)), (&[], json!(0))], Some(2)),
         (&[(&[1, 2], json!(1))], Some(0)),
         (&[(&[], json!(5))], Some(5)),
+        // A page that does not say how many leaves the others' word.
+        (&[(&[1, 2], json!(4)), (&[3], json!(null))], Some(1)),
+        (&[(&[1, 2], json!(4)), (&[], json!("4"))], Some(2)),
         // Not to be known.
-        (&[(&[1, 2], json!(4)), (&[3], json!(null))], None),
+        (&[(&[1, 2], json!(null))], None),
         (&[], None),
     ] {
         let listing = listing(pages);

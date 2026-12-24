@@ -7,10 +7,10 @@
 //!
 //! A part of a listing never passes for the whole. [`Client::list`] is `Ok`
 //! only for a listing that ended with a page shorter than the others and
-//! holds every row KeyCRM counted; anything else is an [`Unfinished`] that
-//! says why. Python's client ends a listing in silence at an empty body, at a
-//! page without `data` and where fewer rows came than its `total`: this one
-//! does not.
+//! brought every row that any of its pages counted; anything else is an
+//! [`Unfinished`] that says why. Python's client ends a listing in silence at
+//! an empty body, at a page without `data` and where fewer rows came than its
+//! `total`: this one does not.
 
 pub mod bench;
 pub mod breaker;
@@ -171,9 +171,9 @@ pub enum Unfinished {
     Truncated { pages: usize, page_size: usize },
     /// A page did not come.
     Failed { page: usize, error: Error },
-    /// The listing ended with rows missing: a short page in the middle, or a
-    /// row that moved to a page already read. What came is here, for a
-    /// caller that knows better than KeyCRM's `total`.
+    /// The listing ended with rows missing: a short page in the middle, or
+    /// rows that moved, came or left while the pages were read. What came is
+    /// here, for a caller that knows better than KeyCRM's `total`.
     Short { listing: Listing, missing: usize },
 }
 
@@ -237,14 +237,20 @@ impl Listing {
         self.pages.iter().flat_map(|page| &page.elements)
     }
 
-    /// Rows KeyCRM counted and did not serve, by `core.keycrm_meter`'s rule:
-    /// the smallest `total` of the pages against the distinct ids. Nothing
-    /// is known unless every page has a `total` and every row an id.
+    /// Rows KeyCRM counted and did not serve: the largest `total` of the
+    /// pages against the distinct ids, a row without one being one of its own.
+    /// `core.keycrm_meter` goes by the smallest, and is content where an
+    /// empty page in the middle says 0, or where a row left and hid the one it
+    /// pushed onto a page already read. None only where no page has a `total`:
+    /// then nothing says whether the listing is whole.
     pub fn missing(&self) -> Option<usize> {
-        let totals: Option<Vec<i64>> = self.pages.iter().map(|page| page.total).collect();
-        let ids: Option<HashSet<i64>> = self.elements().map(|element| element.id).collect();
-        let (total, ids) = (totals?.into_iter().min()?, ids?.len());
-        Some(usize::try_from(total).unwrap_or(0).saturating_sub(ids))
+        let total = self.pages.iter().filter_map(|page| page.total).max()?;
+        let (named, nameless): (Vec<_>, Vec<_>) = self
+            .elements()
+            .map(|element| element.id)
+            .partition(Option::is_some);
+        let came = named.into_iter().collect::<HashSet<_>>().len() + nameless.len();
+        Some(usize::try_from(total).unwrap_or(0).saturating_sub(came))
     }
 
     fn ended(self) -> Result<Listing, Unfinished> {

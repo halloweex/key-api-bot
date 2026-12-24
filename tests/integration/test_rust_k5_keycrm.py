@@ -450,16 +450,24 @@ def test_an_order_that_moves_to_a_page_already_read_leaves_the_listing_short(tmp
     assert (len(end["found"]), max(seen.values())) == (105, 2) and 9101 not in seen
 
 
-def test_an_order_that_leaves_hides_the_one_it_pushes_past_us(tmp_path):
-    """Changed while it is read, it is out of a window that has ended, and
-    takes the total down with it: neither client can see what it hid. The
-    minute sync's window ends ahead of the clock, where it stays inside."""
+@pytest.mark.parametrize("another", [False, True], ids=["one leaves", "one leaves and another comes"])
+def test_an_order_that_leaves_pushes_one_past_us(another, tmp_path):
+    """Changed while it is read, it is out of a window that has ended, and one
+    order moves up onto the page already read. The total falls by one, which
+    is all right with Python's meter and not here. If another order comes
+    meanwhile the total stands still, and no count can show the gap. The
+    minute sync's window ends ahead of the clock: there it stays inside."""
+    def change(orders: List[Any]) -> None:
+        orders[60].update(updated_at="2026-03-01 00:00:00")
+        orders.extend([{"id": 1, "updated_at": "2026-01-15 00:00:00"}] * another)
     [whole] = both([UPDATED], tmp_path)
-    [end] = both([UPDATED], tmp_path, _after_the_first_page(
-        lambda orders: orders[60].update(updated_at="2026-03-01 00:00:00")))
-    assert (end["end"], end["totals"]) == ("whole", [105, 104, 104])
-    hidden = [order["id"] for order in whole["found"] if order not in end["found"]]
-    assert hidden == [whole["found"][50]["id"]]
+    python, rust = (run(client, [UPDATED], _after_the_first_page(change), {}, tmp_path)["ends"][0]
+                    for client in ("python", "rust"))
+    assert (python["end"], python["found"]) == ("whole", rust["found"])
+    assert (rust["end"], rust["totals"]) == (("whole", [105] * 3) if another else ("short", [105, 104, 104]))
+    assert rust.get("missing") == (None if another else 1)
+    missed = [order["id"] for order in whole["found"] if order not in rust["found"]]
+    assert missed == [whole["found"][50]["id"]]
 
 
 @pytest.mark.parametrize("left, got", [(0, 50), (30, 80)])
@@ -542,6 +550,21 @@ def test_where_python_ends_in_silence(what, asked, ending, tmp_path):
     # Short by Python's count, where the pages before had a total.
     assert python["end"] in ((in_python, "short") if in_python == "whole" else (in_python,))
     assert (rust["end"], rust["page"]) == (in_rust, int(ending[-1])), rust["error"]
+
+
+@pytest.mark.parametrize("asked, ending, rows", [(ask("products"), "page=2", 120), (ask("offers"), "page=3", 330)])
+@pytest.mark.parametrize("page", [
+    '{"total": 0, "data": []}', '{"data": []}', '{"data": [{"id": 0}]}', '{"total": %s, "data": [{"n": 1}]}'],
+    ids=["nothing is there", "bare and empty", "no total", "a row without an id"])
+def test_an_odd_page_in_the_middle_does_not_hide_the_rest(page, asked, ending, rows, tmp_path):
+    """Python's meter goes by the smallest `total`, and by none where one page
+    has none or one row has no id. The other pages have said how many there
+    are."""
+    page = page.replace("%s", str(rows))
+    python, rust = (run(client, [asked], lambda crm: crm.on(ending, _body(page)), {}, tmp_path)["ends"][0]
+                    for client in ("python", "rust"))
+    assert (python["end"], python["found"]) == ("whole", rust["found"])
+    assert (rust["end"], rust["missing"]) == ("short", rows - len(rust["found"])) and len(rust["found"]) < rows
 
 
 def test_an_empty_answer_says_nothing_of_keycrms_health(tmp_path):
