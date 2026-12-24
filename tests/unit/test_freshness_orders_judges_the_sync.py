@@ -111,8 +111,8 @@ class TestAStalledSyncStillPages:
 
     def test_the_stamp_decides_even_beside_a_fresh_value(self):
         """Mutation: judge whichever of the two clocks is newer. A value that
-        looks fresh — KeyCRM's clock running ahead, the `sync_to` branch —
-        does not excuse a row nobody has written for seven hours."""
+        looks fresh — KeyCRM's clock running ahead — does not excuse a row
+        nobody has written for seven hours."""
         now = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
         watermarks, stamps = _moved(
             now, orders=(now - timedelta(minutes=10), now - timedelta(hours=7)))

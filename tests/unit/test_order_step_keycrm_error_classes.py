@@ -1,8 +1,9 @@
 """KeyCRM's failures are KeyCRM's, whatever shape they arrive in (L1-02).
 
 The order step tells a KeyCRM failure (the tick ends, nothing is recorded in
-Postgres) from chain 3's own (recorded in `meta.mirror_state`, the canary
-pages `mirror_failing:bronze.orders`) by the `KeyCRMError` family. Two shapes
+Postgres, and the step's state names it without counting it) from chain 3's
+own (counted, and recorded in `meta.mirror_state`, where the canary pages
+`mirror_failing:bronze.orders`) by the `KeyCRMError` family. Two shapes
 of KeyCRM failing were outside it: an open circuit breaker (`CircuitOpenError`
 subclassed `Exception`), and a 200 whose body is not JSON — a proxy's or a
 maintenance page — which raised a bare `JSONDecodeError`. Both were filed as
@@ -79,11 +80,13 @@ class _Refusing:
 
 class TestTheOrderStep:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("client", [
-        _Refusing(CircuitOpenError("Circuit breaker is open, request to order rejected")),
-        "html",
+    @pytest.mark.parametrize("client, error", [
+        (_Refusing(CircuitOpenError("Circuit breaker is open, request to order rejected")),
+         "CircuitOpenError"),
+        ("html", "KeyCRMDataError"),
     ], ids=["circuit-open", "html-200"])
-    async def test_it_is_keycrm_s_and_stamps_nothing_in_postgres(self, monkeypatch, client):
+    async def test_it_is_keycrm_s_and_stamps_nothing_in_postgres(
+            self, monkeypatch, client, error):
         if client == "html":
             client = _html_client()
         svc, failed = _service(monkeypatch, client)
@@ -91,6 +94,6 @@ class TestTheOrderStep:
         await svc.incremental_sync()                         # does not escape
 
         step = svc.orders_step.published()
-        assert step["consecutive_failures"] == 0 and step["last_error_class"] is None
+        assert step["consecutive_failures"] == 0 and step["last_error_class"] == error
         svc._record_orders_failure.assert_not_awaited()     # no meta.mirror_state stamp
         failed.assert_awaited_once()                        # the tick says it failed

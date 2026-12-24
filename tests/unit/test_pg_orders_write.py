@@ -240,9 +240,8 @@ class TestTheFirstTickAfterTheFlip:
 
     @staticmethod
     def _window_start(watermark):
-        from core.sync_service import DEFAULT_TZ
-
-        return ((watermark - timedelta(hours=24)).astimezone(DEFAULT_TZ)
+        """The start goes out in UTC (К5, step 1, defect 3)."""
+        return ((watermark - timedelta(hours=24)).astimezone(UTC)
                 .strftime("%Y-%m-%d %H:%M:%S"))
 
     @pytest.mark.asyncio

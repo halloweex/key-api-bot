@@ -96,7 +96,7 @@ class TestChain3KeepsTheStandIn:
         from 25 h back. Kills: the stand-in dropped from the getter, or the
         declaration from chain 3 — the window then starts an hour ago less
         24 h, and three days of updated orders are never fetched."""
-        from core.sync_service import DEFAULT_TZ, SyncService
+        from core.sync_service import SyncService
 
         _live, frozen = postgres_holds
         stopped = datetime.now(UTC).replace(microsecond=0) - timedelta(days=3)
@@ -109,7 +109,7 @@ class TestChain3KeepsTheStandIn:
 
         monkeypatch.setattr(SyncService, "_fetch_orders_with_date_filter", fetch)
         await SyncService(off_store)._orders_step(MagicMock(), {"orders": 0, "expenses": 0})
-        expected = (stopped - timedelta(hours=24)).astimezone(DEFAULT_TZ)
+        expected = stopped - timedelta(hours=24)              # in UTC, as it goes out
         assert asked == [expected.strftime("%Y-%m-%d %H:%M:%S")]
 
 
