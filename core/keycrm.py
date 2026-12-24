@@ -17,6 +17,7 @@ from typing import Dict, List, Any, Optional, AsyncGenerator
 
 import httpx
 
+from core import keycrm_meter
 from core.exceptions import (
     KeyCRMAPIError, KeyCRMConnectionError, KeyCRMDataError, KeyCRMTruncated,
 )
@@ -231,6 +232,7 @@ class KeyCRMClient:
             request_headers["X-Request-ID"] = correlation_id
 
         try:
+            keycrm_meter.METER.sent()
             with Timer(f"keycrm_{endpoint}", logger):
                 response = await self._client.request(
                     method=method,
@@ -239,6 +241,7 @@ class KeyCRMClient:
                     json=json,
                     headers=request_headers if request_headers else None,
                 )
+            keycrm_meter.METER.answered(response.status_code, response.headers)
 
             # Handle HTTP errors
             if response.status_code >= 400:
@@ -449,11 +452,13 @@ class KeyCRMClient:
         """
         params = dict(params or {})
         params["limit"] = page_size
+        listing = keycrm_meter.METER.listing(endpoint)
 
         for page in range(1, max_pages + 1):
             params["page"] = page
 
             response = await self._request("GET", endpoint, params=params)
+            listing.page(response)
             batch = response.get("data", [])
 
             if not batch:
@@ -465,6 +470,7 @@ class KeyCRMClient:
                 break
         else:
             raise KeyCRMTruncated(endpoint, max_pages, page_size)
+        listing.ended()
 
     async def fetch_all(
         self,
@@ -491,18 +497,22 @@ class KeyCRMClient:
         params["limit"] = page_size
 
         all_items = []
+        listing = keycrm_meter.METER.listing(endpoint)
 
         # Fetch first page to check if there's more
         params["page"] = 1
         first_response = await self._request("GET", endpoint, params=params)
+        listing.page(first_response)
         first_batch = first_response.get("data", [])
 
         if not first_batch:
+            listing.ended()
             return []
 
         all_items.extend(first_batch)
 
         if len(first_batch) < page_size:
+            listing.ended()
             return all_items
 
         # Fetch remaining pages in parallel batches
@@ -534,6 +544,7 @@ class KeyCRMClient:
                     failed = failed or result
                     continue
 
+                listing.page(result)
                 batch = result.get("data", [])
                 if not batch:
                     done = True
@@ -559,6 +570,7 @@ class KeyCRMClient:
         if not done:
             # Every page up to the cap came back full: the listing may go on.
             raise KeyCRMTruncated(endpoint, max_pages, page_size)
+        listing.ended()
         return all_items
 
     async def fetch_all_offers(

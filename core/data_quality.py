@@ -335,7 +335,8 @@ FRESHNESS_THRESHOLDS: Dict[str, Tuple[float, "Severity"]] = {
 # length of that night's gap in order activity, with the sync landing batches
 # the whole time. These are judged by when the sync last wrote the row
 # (`chain_stamps`, `meta.chain_watermarks.updated_at`), which the order step
-# rewrites on every tick that lands a batch.
+# rewrites on every tick that lands a batch, unless KeyCRM failed half of its
+# window.
 JUDGED_BY_LAST_WRITE: FrozenSet[str] = frozenset({"orders"})
 
 

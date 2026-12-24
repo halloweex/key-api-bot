@@ -1,4 +1,4 @@
-"""A 05:15 status refresh KeyCRM did not answer is a failed run, not 0 orders.
+"""A 05:15 status refresh KeyCRM failed is a failed run, not 0 orders.
 
 `refresh_order_statuses` caught `KeyCRMConnectionError`, logged a warning and
 returned its stats, so a morning KeyCRM was unreachable read in /api/jobs as
@@ -7,8 +7,9 @@ it until `CircuitOpenError` became a `KeyCRMConnectionError` (A10, L1-02);
 from then on it was swallowed too, and the open breaker turned into a
 success. Both now raise after the warning, the way `full_sync` does: the job
 is recorded FAILED, and the manual route's inline run answers an error status
-instead of "success". `KeyCRMAPIError` and the rest of `KeyCRMError` are still
-logged and swallowed, as before.
+instead of "success". Every other `KeyCRMError` (a refused request, a body
+that is not JSON, a listing cut at its page cap) was logged and swallowed
+until К5's step 1, and raises the same way since.
 """
 from __future__ import annotations
 
@@ -22,13 +23,19 @@ from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 
-from core.exceptions import KeyCRMConnectionError
+from core.exceptions import (
+    KeyCRMAPIError, KeyCRMConnectionError, KeyCRMDataError, KeyCRMError, KeyCRMTruncated,
+)
 from core.resilience import CircuitOpenError
 
 DOWN = [
     pytest.param(lambda: CircuitOpenError(
         "Circuit breaker is open, request to order rejected"), id="breaker_open"),
     pytest.param(lambda: KeyCRMConnectionError("Request timeout"), id="connection_error"),
+    pytest.param(lambda: KeyCRMAPIError("API returned 422", status_code=422), id="refused"),
+    pytest.param(lambda: KeyCRMDataError("API returned 200 with a body that is not JSON"),
+                 id="not_json"),
+    pytest.param(lambda: KeyCRMTruncated("order", 100, 50), id="cut_at_the_cap"),
 ]
 
 
@@ -66,10 +73,12 @@ def keycrm_down(monkeypatch):
 @pytest.mark.parametrize("make", DOWN)
 @pytest.mark.asyncio
 async def test_the_refresh_raises_when_keycrm_is_down(keycrm_down, make):
-    """Mutation: swallow `KeyCRMConnectionError` again — 0 orders, no raise."""
+    """Mutation: swallow `KeyCRMConnectionError`, or the rest of the family,
+    again — 0 orders, no raise."""
     service = keycrm_down(make)
-    with pytest.raises(KeyCRMConnectionError):
+    with pytest.raises(KeyCRMError) as err:
         await service.refresh_order_statuses(days_back=30)
+    assert type(err.value) is type(make())
     assert keycrm_down.asked == ["order"]
 
 

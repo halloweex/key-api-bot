@@ -116,10 +116,11 @@ class InventoryStepState:
 # that is not KeyCRM's is recorded (`OrdersStepState`, published on /api/health
 # and judged by the canary as `orders_sync_failing`), `last_sync_orders` is
 # left where it was, and the tick goes on. KeyCRM's own errors still end the
-# tick, as they always have. No retry window: the watermark is read from
-# Postgres before anything is fetched, so with Postgres away the step costs
-# KeyCRM nothing, and the next tick's 24-hour window covers everything the
-# failure held back.
+# tick, as they always have; they leave their class in the state and are not
+# counted (`OrdersStepState.failed`). No retry window: the watermark is read
+# from Postgres before anything is fetched, so with Postgres away the step
+# costs KeyCRM nothing, and the next tick's 24-hour window covers everything
+# the failure held back.
 #
 # Until step 14's S14-09 all of this held only while chain 3 was off DuckDB
 # (`_orders_off_duckdb`, a constant since S14-00), and the DuckDB path let
@@ -284,8 +285,12 @@ class OrdersStepState:
         self.last_refused = refused
 
     def failed(self, exc: BaseException) -> None:
-        self.consecutive_failures += 1
+        """KeyCRM's own error leaves its class and is not counted: the canary
+        pages at three failures in a row, and KeyCRM away for three minutes is
+        no page. Fifteen minutes without a success is, and it names the class."""
         self.last_error_class = type(exc).__name__
+        if not isinstance(exc, KeyCRMError):
+            self.consecutive_failures += 1
 
     def published(self) -> Dict[str, Any]:
         now = datetime.now(timezone.utc)
@@ -636,7 +641,8 @@ class SyncService:
         start_date: str,
         end_date: str,
         include: str = "products.offer,manager,buyer,expenses",
-        include_updated: bool = True
+        include_updated: bool = True,
+        updated_failed_out: "list[KeyCRMError] | None" = None,
     ) -> list:
         """
         Fetch orders with date filters.
@@ -647,6 +653,10 @@ class SyncService:
 
         Args:
             include_updated: If True, also fetch by updated_between (for incremental sync)
+            updated_failed_out: Collects the KeyCRM error the updated listing
+                failed with, so that what the created one brought can still be
+                written. Such a window is not whole: the caller must not move
+                `last_sync_orders` past it. Without a list it is raised.
         """
         orders_by_id = {}
 
@@ -667,13 +677,15 @@ class SyncService:
                     client, "filter[updated_between]", start_date, end_date, include,
                     orders_by_id)
             except KeyCRMTruncated:
-                # Not "the filter is unsupported": the window holds more than a
-                # listing can carry even split to an hour, and the step must
-                # fail rather than move its watermark past what it never saw.
+                # Never collected: the window holds more than a listing can
+                # carry even split to an hour, and the step must fail rather
+                # than move its watermark past what it never saw.
                 raise
             except KeyCRMError as e:
-                # filter[updated_between] may not be supported - fall back gracefully
+                if updated_failed_out is None:
+                    raise
                 logger.warning(f"filter[updated_between] failed: {e}")
+                updated_failed_out.append(e)
 
         updated_count = len(orders_by_id) - created_count
         if updated_count > 0:
@@ -692,7 +704,9 @@ class SyncService:
         oldest orders of the window were never fetched, and the watermark
         moved past them. Still truncated at an hour, it raises: the caller's
         step fails and holds its watermark. A truncated listing adds nothing;
-        its halves add theirs, overlapping at the midpoint, merged by id."""
+        its halves add theirs, overlapping at the midpoint, merged by id. The
+        order step writes its two bounds in two zones; the halves meet at one
+        string, so in whatever zone KeyCRM reads them they cover the window."""
         params = {"include": include, key: f"{start}, {end}"}
         got: list = []
         try:
@@ -1279,11 +1293,20 @@ class SyncService:
         sync_to = datetime.now(DEFAULT_TZ) + timedelta(minutes=5)
 
         # Sync new orders with expenses using the smart date filter helper
-        # Explicitly localise to DEFAULT_TZ before formatting to survive DST transitions
+        #
+        # KeyCRM documents UTC for its date filters, and nobody has verified
+        # it live. So the start is written in UTC and the end in Kyiv time:
+        # whichever of the two KeyCRM reads both in, one bound is exact and
+        # the other 2-3 hours wider. Both in UTC would be 2-3 hours too short
+        # at the end for a KeyCRM that reads Kyiv time, and every new order
+        # that much late; both in Kyiv time, as it was, cut the 24-hour buffer
+        # to 21-22 for one that reads UTC.
+        updated_failed: list[KeyCRMError] = []
         orders = await self._fetch_orders_with_date_filter(
             client,
-            sync_from.astimezone(DEFAULT_TZ).strftime('%Y-%m-%d %H:%M:%S'),
+            sync_from.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
             sync_to.astimezone(DEFAULT_TZ).strftime('%Y-%m-%d %H:%M:%S'),
+            updated_failed_out=updated_failed,
         )
 
         # Ids actually WRITTEN, not ids fetched. The sync window is the
@@ -1311,27 +1334,35 @@ class SyncService:
             # `meta.derivation_signal` in the order's own transaction. The
             # DuckDB warehouse mark that stood here, a no-op since step 13,
             # went in step 14's S14-15.
-            # Use max(updated_at) from SOURCE data, not now()
-            max_updated = _get_max_updated_at(orders)
-            # Guard against checkpoint rollback — never go backward
-            if max_updated and (not last_orders_sync or max_updated >= last_orders_sync):
-                await self.store.set_last_sync_time("orders", max_updated)
-            else:
-                # Source returned stale timestamps; advance to sync_to instead
-                await self.store.set_last_sync_time("orders", sync_to)
-            logger.info(f"Incremental sync: {stats['orders']} orders, {stats['expenses']} expenses, checkpoint: {max_updated}")
+            # Use max(updated_at) from SOURCE data, not now(), and never go
+            # backward: an answer with nothing newer, or nothing readable,
+            # leaves the value where it is. It is written again all the same,
+            # because `freshness_orders` judges when this row was last written
+            # (`data_quality.JUDGED_BY_LAST_WRITE`).
+            checkpoint = last_orders_sync
+            if not updated_failed:
+                max_updated = _get_max_updated_at(orders)
+                if max_updated and max_updated >= last_orders_sync:
+                    checkpoint = max_updated
+                await self.store.set_last_sync_time("orders", checkpoint)
+            logger.info(f"Incremental sync: {stats['orders']} orders, {stats['expenses']} expenses, checkpoint: {checkpoint}")
 
             # Emit orders synced event
             await events.emit(SyncEvent.ORDERS_SYNCED, {
                 "count": order_count,
                 "expenses": expense_count,
-                "checkpoint": max_updated.isoformat() if max_updated else None,
+                "checkpoint": checkpoint.isoformat(),
             })
         else:
             # No new orders — do NOT advance checkpoint.
             # The 24h buffer in sync_from already prevents re-scanning old data,
             # and advancing here risks skipping orders created during the window.
             logger.debug("No new orders in sync window, checkpoint unchanged")
+        if updated_failed:
+            # What the created listing brought is written, and the orders that
+            # changed in the window were never seen: the tick ends as it does
+            # when KeyCRM fails the first listing.
+            raise updated_failed[0]
         return changed_ids
 
     def _catalogue_retry_in(self) -> Optional[int]:
@@ -1634,6 +1665,7 @@ class SyncService:
             final_end_date = datetime.now(DEFAULT_TZ) + timedelta(days=1)
             chunk_days = 30  # Sync in 1-month chunks to limit memory usage during bulk insert
             chunk_num = 0
+            updated_failed: list[KeyCRMError] = []
 
             current_start = datetime.now(DEFAULT_TZ) - timedelta(days=days_back)
 
@@ -1645,7 +1677,8 @@ class SyncService:
                 chunk_orders = await self._fetch_orders_with_date_filter(
                     client,
                     current_start.strftime('%Y-%m-%d'),
-                    current_end.strftime('%Y-%m-%d')
+                    current_end.strftime('%Y-%m-%d'),
+                    updated_failed_out=updated_failed,
                 )
                 logger.info(f"  Chunk {chunk_num}: Got {len(chunk_orders)} orders, saving to DB...")
 
@@ -1662,7 +1695,11 @@ class SyncService:
                     # KS_DUCKDB=on until step 14's S14-18 (a WAL bug of
                     # DuckDB 1.4.x on aarch64); the chunks land in Postgres.
 
-                current_start = current_end + timedelta(days=1)
+                # On the date this chunk ended, not the day after: nobody
+                # knows whether KeyCRM reads a bare end date as the whole day
+                # or as its midnight, and read as midnight that day would be
+                # in no chunk. Read whole, it is written twice.
+                current_start = current_end
 
             logger.info(f"All chunks complete. Total: {stats['orders']} orders, {stats['expenses']} expenses")
 
@@ -1682,6 +1719,16 @@ class SyncService:
             # DuckDB's own Silver → Gold rebuild stood here until step 14's
             # S14-15; it did not run since step 13 (DN-29). Postgres derives
             # off the signal the writers raise.
+
+            # Every chunk ran and wrote what it got, but one whose updated
+            # listing failed is not whole: the run is no success, and the
+            # checkpoint stays for the minute tick to start from.
+            if updated_failed:
+                logger.error(
+                    "Full sync: the updated listing failed in %d of %d chunks; "
+                    "last_sync_orders not moved: %s",
+                    len(updated_failed), chunk_num, stats)
+                raise updated_failed[0]
 
             # Update sync checkpoint with latest order timestamp
             last_order_time = await self.store.get_latest_order_time()
@@ -1740,7 +1787,8 @@ class SyncService:
                 changed_ids = await self._orders_step(client, stats)
                 self.orders_step.succeeded(refused=self._last_refused)
                 await self._clear_orders_failure()
-            except KeyCRMError:
+            except KeyCRMError as exc:
+                self.orders_step.failed(exc)
                 raise
             except k2_executor.BatchWaits as exc:
                 # Step 5b: neither a failure nor a success. The worker has
@@ -1881,8 +1929,9 @@ class SyncService:
             Dict with sync statistics
 
         Raises:
-            KeyCRMConnectionError: KeyCRM could not be reached, an open
-                circuit breaker included — so the run is recorded as failed.
+            KeyCRMError: KeyCRM could not be reached (an open circuit breaker
+                included), refused the request or answered what is not a whole
+                listing — so the run is recorded as failed.
         """
         stats = {"orders": 0, "expenses": 0, "days_back": days_back}
 
@@ -1954,6 +2003,7 @@ class SyncService:
             raise
         except KeyCRMError as e:
             logger.error(f"Status refresh error: {e}")
+            raise
 
         return stats
 

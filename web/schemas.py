@@ -128,8 +128,9 @@ class HealthResponse(BaseModel):
             "of ending the tick: chain 1's (`pg_inventory_write`) offers and "
             "stocks step — consecutive failures, the last one's step and "
             "error class, and when the next attempt is allowed —, chain 3's "
-            "(`pg_orders_write`) order step — failures in a row, ages, the "
-            "last error's class and how many orders Postgres would refuse, "
+            "(`pg_orders_write`) order step — failures in a row (KeyCRM's own "
+            "are not counted), ages, the last error's class, KeyCRM's "
+            "included, and how many orders Postgres would refuse, "
             "judged by the canary as `orders_sync_failing` —, chain 5's "
             "managers step and chain 6's hourly products step. A report "
             "ledger's entry carries `pending`, the delivered weeks whose "
@@ -211,6 +212,22 @@ class HealthResponse(BaseModel):
             "`lines_refused` (those whose positions were refused). Null when "
             "Postgres cannot be read. Judged by the canary as "
             "`goods_movements_sync_failing`."
+        ),
+    )
+    keycrm: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "The requests this web process has sent the KeyCRM API since "
+            "`since`, retries included, and nobody else's: the bot is another "
+            "process and `ks-tg-bot` another project on the same key. "
+            "`requests_60s` and `requests_1h` now, `max_60s_24h` and "
+            "`max_1h_24h` the largest within the last day, `refused_429_24h` "
+            "the answers 429. `rate_limit` and `rate_limit_remaining` are "
+            "KeyCRM's latest `X-RateLimit-*` headers, null while it has sent "
+            "none. `listings` holds each listing read to its end against the "
+            "`total` KeyCRM gave: `compared`, `differed` and "
+            "`last_difference` (`endpoint`, `missing` — below zero, more rows "
+            "than promised — and `at`). In memory; judged by nothing."
         ),
     )
     derivation: Optional[Dict[str, Any]] = Field(

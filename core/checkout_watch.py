@@ -692,7 +692,7 @@ def _order_step_ok_at() -> Optional[datetime]:
 async def read_order_facts() -> Dict[str, Optional[float]]:
     """The last site order, and when the order sync last landed: the newer
     of this process's step and `last_sync_orders`' stamp, which moves with
-    every batch the step writes."""
+    every batch the step writes, unless KeyCRM failed half of its window."""
     from core.models import SourceId
     from core.pg import get_pool, require_revision
 
