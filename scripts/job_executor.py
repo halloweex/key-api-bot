@@ -56,7 +56,7 @@ from core import job_lease  # noqa: E402 — after the path above
 
 # The jobs Python has no body of any more, with the last web image that had
 # one. No scheduler registers them; the Rust worker runs them by their row.
-WORKER_ONLY = {"ch_sync": "keycrm-web:3.0.424"}
+WORKER_ONLY = {"ch_sync": "keycrm-web:3.0.426"}
 
 
 def _parser() -> argparse.ArgumentParser:

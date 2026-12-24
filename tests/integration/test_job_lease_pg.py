@@ -581,7 +581,7 @@ class TestTheCli:
             capsys.readouterr()
             assert await cli.run(["set", "ch_sync", "python"]) == 2
             refused = capsys.readouterr().err
-            assert "keycrm-web:3.0.424" in refused and "job_executor.py" in refused
+            assert "keycrm-web:3.0.426" in refused and "job_executor.py" in refused
 
             assert await cli.run(["show"]) == 0
             [line] = [ln for ln in capsys.readouterr().out.splitlines()

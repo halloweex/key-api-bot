@@ -2823,7 +2823,7 @@ to a Rust worker on its own, and no job runs in two processes at once.
   - The row `executor:ch_sync` stays, because the worker ships only while it
     says `rust`; `… show` lists it, and `… set ch_sync python` is refused,
     since nobody would ship then. The way back is a web image from before that
-    step, 3.0.424 the last that is certain to have it, with the bot's of the
+    step, 3.0.426 the last that is certain to have it, with the bot's of the
     same version, and that image's own `job_executor.py`.
   - The shadow it was proven on is gone: a `ch_sync` left in
     `KS_WORKER_SHADOW` is logged once and does nothing. The copy is judged at
