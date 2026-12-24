@@ -1166,31 +1166,38 @@ class BackgroundScheduler:
         )
 
         # Jobs: is buying on the site broken? (every ten minutes on the
-        # clock, `core/checkout_watch.py`)
+        # clock, one of them once a day, `core/checkout_watch.py`)
         #
-        # Five checks, each its own job and its own switch: add to cart in
-        # GA4 realtime, the checkout probe (off until KS_CHECKOUT_WATCH_PROBE
-        # is on: it puts an item in a cart), the gap since the last site
-        # order, Chekly's script loaded once by the cart page, and adds to
-        # cart with nobody reaching a checkout (GA4 realtime). They tell
+        # Eight checks, each its own job and its own switch: add to cart in
+        # GA4 realtime, the checkout probe (it puts an item in a cart, so
+        # only where somebody is told), the gap since the last site
+        # order, Chekly's script loaded once by the cart page, adds to cart
+        # with nobody reaching a checkout (GA4 realtime), buyers Chekly sends
+        # to Shopify's checkout, live and over seven days (GA4), and our fix
+        # for sold-out lines on the cart page. They tell
         # KS_CHECKOUT_ALERT_RECIPIENTS and nobody else, keep one incident to
         # one message in `data/checkout-watch.json`, and never raise. The two
-        # that ask the shop run five minutes apart.
+        # that ask the shop run five minutes apart; the last one judges the
+        # page the script check read two minutes before it.
         from core import checkout_watch
 
-        for check, method, minute in (
-            (checkout_watch.CART, self._run_checkout_cart_watch, "*/10"),
-            (checkout_watch.PROBE, self._run_checkout_probe, "5-59/10"),
-            (checkout_watch.ORDERS, self._run_checkout_orders_watch, "*/10"),
-            (checkout_watch.SCRIPT, self._run_checkout_script_watch, "*/10"),
-            (checkout_watch.BEGIN, self._run_checkout_begin_watch, "*/10"),
+        for check, method, when in (
+            (checkout_watch.CART, self._run_checkout_cart_watch, {"minute": "*/10"}),
+            (checkout_watch.PROBE, self._run_checkout_probe, {"minute": "5-59/10"}),
+            (checkout_watch.ORDERS, self._run_checkout_orders_watch, {"minute": "*/10"}),
+            (checkout_watch.SCRIPT, self._run_checkout_script_watch, {"minute": "*/10"}),
+            (checkout_watch.BEGIN, self._run_checkout_begin_watch, {"minute": "*/10"}),
+            (checkout_watch.CHEKLY, self._run_checkout_chekly_watch, {"minute": "*/10"}),
+            (checkout_watch.WEEK, self._run_checkout_week_watch, {"hour": 10, "minute": 20}),
+            (checkout_watch.ZERO_LINES, self._run_checkout_zero_lines_watch,
+             {"minute": "2-59/10"}),
         ):
             self._add_job(
                 job_id=check.job_id,
                 name=f"Checkout watch: {check.title.lower()}",
                 description=f"Alert when buying on the site breaks: {check.title.lower()}",
                 func=method,
-                trigger=CronTrigger(minute=minute),
+                trigger=CronTrigger(**when),
                 max_instances=1,
                 coalesce=True,
             )
@@ -1701,6 +1708,30 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await checkout_watch.run(checkout_watch.BEGIN)
+
+    async def _run_checkout_chekly_watch(self) -> Dict[str, Any]:
+        """Buyers on Shopify's checkout instead of Chekly's, from GA4 realtime
+        (`core/checkout_watch.py`). Never raises; no heavy lock."""
+        from core import checkout_watch
+
+        with correlation_context():
+            return await checkout_watch.run(checkout_watch.CHEKLY)
+
+    async def _run_checkout_week_watch(self) -> Dict[str, Any]:
+        """The same over the last seven days, once a day
+        (`core/checkout_watch.py`). Never raises; no heavy lock."""
+        from core import checkout_watch
+
+        with correlation_context():
+            return await checkout_watch.run(checkout_watch.WEEK)
+
+    async def _run_checkout_zero_lines_watch(self) -> Dict[str, Any]:
+        """Our fix for sold-out lines, on the cart page the script check read
+        (`core/checkout_watch.py`). Never raises; no heavy lock."""
+        from core import checkout_watch
+
+        with correlation_context():
+            return await checkout_watch.run(checkout_watch.ZERO_LINES)
 
     async def _run_promo_weekly_ask(self) -> Dict[str, Any]:
         """Ask about the next two weeks' promotions, once an ISO week

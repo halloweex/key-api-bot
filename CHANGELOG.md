@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.430
+
+- docs(checkout): what the live bound gives now that GA4 sees nearly all buyers
+- feat(checkout): run the checkout probe where somebody is told
+- feat(checkout): tell when Chekly sends buyers to Shopify's checkout
+
+
 ## 3.0.429
 
 - docs(dq): the landings' nightly check

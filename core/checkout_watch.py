@@ -1,8 +1,8 @@
-"""Is buying on the site broken? Five checks, and one person told.
+"""Is buying on the site broken? Eight checks, and one person told.
 
 The owner asked on 2026-12-10 to hear at once when buying on
-koreanstory.com.ua breaks. Five jobs of `core/scheduler.py`, every ten
-minutes, each with its own switch:
+koreanstory.com.ua breaks. Eight jobs of `core/scheduler.py`, every ten
+minutes (the seventh once a day), each with its own switch:
 
 1. **Add to cart** (`checkout_cart_watch`, GA4 realtime). Product views keep
    coming and nobody adds to the cart. Counted as product views (`view_item`)
@@ -22,9 +22,11 @@ minutes, each with its own switch:
    Daytime detection takes 80-125 minutes, faster when traffic is heavier.
 2. **Checkout** (`checkout_probe`, `core/checkout_probe.py`). An item in a
    cart, the storefront's cart, Chekly's checkout page and Chekly's cart API;
-   an incident after `PROBE_FAILURES` (2) failed probes in a row. Off until
-   `KS_CHECKOUT_WATCH_PROBE=on`: it leaves one cart and one Chekly checkout a
-   day behind (that module's docstring has what was measured).
+   an incident after `PROBE_FAILURES` (2) failed probes in a row. It leaves
+   one cart and one Chekly checkout a day behind (that module's docstring has
+   what was measured), so it runs only where somebody is told, and
+   `KS_CHECKOUT_WATCH_PROBE=off` stops it there. Off by default until
+   2026-12-24.
 3. **Site orders** (`checkout_orders_watch`, Postgres). No Shopify order
    (KeyCRM source 4) for `ORDERS_GAP_MINUTES` minutes counted inside
    `ORDERS_HOURS` (09-24 Kyiv), so a night is not a gap. Judged only while
@@ -72,6 +74,44 @@ minutes, each with its own switch:
    times besides, three of them in the three days after 12.12. A single
    checkout ends an incident: on 12.12 somebody reached the checkout another
    way at 11:21, with the drawer still broken.
+6. **Sent away by Chekly** (`checkout_chekly_watch`, GA4 realtime). When
+   Chekly's server refuses a cart, its page opens Shopify's own checkout
+   instead, and that one takes PayPal only. The other buyers still order, so
+   the checks above stay quiet. Counted as people, from Ukraine and the
+   visitors GA4 could not place, on Shopify's checkout and on Chekly's over
+   `CHEKLY_MINUTES` (120), told apart by the page's title. An incident needs
+   `CHEKLY_PEOPLE` (3) on Shopify's who are at least `CHEKLY_SHARE` % (25) of
+   those on Chekly's.
+   Calibrated on 2026-06-01..12-23, as the job runs: 45 incidents. Without
+   the carts with a sold-out product, which the theme clears itself since 24
+   December (the eighth check), 10 in the 184 days to 1 December: five on the
+   days when carts of every kind were refused, four in the days before Black
+   Friday, and one more. Two people and half the buyers give 25, four people
+   give two. Simulated from 10 October on, a checkout that sends everybody
+   away in the daytime is told after a median 70-90 minutes; the probe needs
+   10-20.
+   Until 24 December GA4 saw only visitors who had accepted cookies, about
+   four buyers of five; now nearly all in Ukraine. With the missing ones added
+   at random near the others, the same bound gives 13-21 incidents instead of
+   10 and tells after an hour; four people would give 6 and take 90 minutes.
+   Kept at three: the probe tells a full outage, this check the partial ones.
+7. **The same over seven days** (`checkout_week_watch`, GA4's daily report,
+   once a day). What the sixth misses: a few buyers a day, one at a time. An
+   incident needs `WEEK_PEOPLE` (10) on Shopify's checkout who are at least
+   `WEEK_SHARE` % (4) of those on Chekly's, and lasts until either is under
+   `WEEK_CALM` (0.7) of its bound. Calibrated on the seven days before each
+   of 200 days to 23 December: from 10 October on the bound was passed on 73
+   days of 75. Without the visitors who saw Shopify's page about sold-out
+   products, three incidents in six months. Days before `WEEK_SINCE`, when
+   the theme did not clear those carts yet, are not counted.
+8. **Our fix for sold-out lines** (`checkout_zero_lines_watch`, the page the
+   fourth check has read). A product that sells out in a cart stays there as
+   a line with quantity 0, and Chekly's server answers such a cart 400. Since
+   24 December 2026 the theme's `snippets/ks-zero-lines.liquid` takes these
+   lines out. A theme update, an old editor tab or an unticked box can take
+   the snippet away without a sign, and the seventh check would need about
+   three days to notice. An incident after `SCRIPT_FAILURES` (2) pages in a
+   row without it. Not needed any more once Chekly skips such lines itself.
 
 **Who is told: `KS_CHECKOUT_ALERT_RECIPIENTS`, and nobody else.** Not through
 `core.alerting.raise_alert`: the Gate sends to every admin, the escalator
@@ -93,7 +133,7 @@ and once more when it can look again. The state survives restarts in
 `data/checkout-watch.json` (`KS_ALERT_GATE_STATE_DIR`, the Gate's directory;
 empty keeps it in memory, the test suite's setting): a deploy inside an
 incident neither repeats the alert nor loses the recovery. The file holds
-five entries, whatever happens.
+eight entries, whatever happens.
 
 Never raises: a check that raises is an unknown verdict, logged.
 """
@@ -108,7 +148,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -167,6 +207,11 @@ SYNC_FRESH_MINUTES = 20
 BEGIN_ADD_MINUTES = 30
 BEGIN_MINUTES = 90
 BEGIN_HOURS: Tuple[int, int] = (9, 24)
+CHEKLY_PEOPLE = 3
+CHEKLY_SHARE = 25
+CHEKLY_MINUTES = 120
+WEEK_PEOPLE = 10
+WEEK_SHARE = 4
 BLIND_MINUTES = 180
 
 _warned: set = set()
@@ -230,6 +275,10 @@ class Settings:
     begin_add_minutes: int
     begin_minutes: int
     begin_hours: Tuple[int, int]
+    chekly_people: int
+    chekly_share: int
+    week_people: int
+    week_share: int
     blind_minutes: int
 
 
@@ -247,6 +296,10 @@ def settings() -> Settings:
                                   5, 24 * 60),
         begin_minutes=_number("KS_CHECKOUT_BEGIN_MINUTES", BEGIN_MINUTES, 10, 24 * 60),
         begin_hours=_hours("KS_CHECKOUT_BEGIN_HOURS", BEGIN_HOURS),
+        chekly_people=_number("KS_CHECKOUT_CHEKLY_PEOPLE", CHEKLY_PEOPLE, 1, 1000),
+        chekly_share=_number("KS_CHECKOUT_CHEKLY_SHARE", CHEKLY_SHARE, 0, 100),
+        week_people=_number("KS_CHECKOUT_WEEK_PEOPLE", WEEK_PEOPLE, 1, 100_000),
+        week_share=_number("KS_CHECKOUT_WEEK_SHARE", WEEK_SHARE, 0, 100),
         blind_minutes=_number("KS_CHECKOUT_BLIND_MINUTES", BLIND_MINUTES, 30, 7 * 24 * 60),
     )
 
@@ -289,7 +342,7 @@ CART = Check(
     "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
 )
 PROBE = Check(
-    "probe", "checkout_probe", "Checkout", "KS_CHECKOUT_WATCH_PROBE", False,
+    "probe", "checkout_probe", "Checkout", "KS_CHECKOUT_WATCH_PROBE", True,
     "open a cart on the site and press «Оформити замовлення»; if Chekly's "
     "page does not load the cart, write to Chekly's support",
     "open a cart on the site and press «Оформити замовлення» yourself",
@@ -314,11 +367,36 @@ BEGIN = Check(
     "changes (koreanstory-shopify)",
     "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
 )
-CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS, SCRIPT, BEGIN)
+CHEKLY = Check(
+    "chekly", "checkout_chekly_watch", "Chekly's page", "KS_CHECKOUT_WATCH_CHEKLY", True,
+    "put a product in the cart on the site and press «Оформити замовлення»: if "
+    "Shopify's page opens, write to Chekly's support; if Chekly's opens, it "
+    "refuses only some carts, ask Claude which (notes chekly-sboi)",
+    "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
+)
+WEEK = Check(
+    "week", "checkout_week_watch", "Chekly's page, 7 days", "KS_CHECKOUT_WATCH_WEEK", True,
+    "Chekly refuses some carts while the others open: ask Claude what the "
+    "refused ones have in common (notes chekly-sboi)",
+    "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
+)
+ZERO_LINES = Check(
+    "zero_lines", "checkout_zero_lines_watch", "Sold-out lines fix",
+    "KS_CHECKOUT_WATCH_ZERO_LINES", True,
+    "in the theme settings, «Korean Story: оплата», tick «Прибирати з кошика "
+    "невидимі рядки розпроданих товарів», or look at the theme's last changes; "
+    "if it was switched off on purpose, switch this check off too",
+    "switch the Chekly script check on again: it reads the cart page for this one",
+)
+CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS, SCRIPT, BEGIN, CHEKLY, WEEK, ZERO_LINES)
 
 
 def enabled(check: Check) -> bool:
-    return _switch(check.switch_env, check.default_on)
+    """The check's switch, or its default. The probe puts an item in a cart on
+    the live shop, so by default it runs only where somebody reads the alerts:
+    a web without readers is a laptop or a test."""
+    default = check.default_on and (check is not PROBE or bool(recipients()))
+    return _switch(check.switch_env, default)
 
 
 # ─── State ──────────────────────────────────────────────────────────────────
@@ -386,7 +464,9 @@ def _span(seconds: float) -> str:
     minutes = max(0, int(seconds // 60))
     if minutes < 60:
         return f"{minutes} min"
-    return f"{minutes // 60}h {minutes % 60:02d}m"
+    if minutes < 48 * 60:
+        return f"{minutes // 60}h {minutes % 60:02d}m"
+    return f"{minutes // (24 * 60)} days"
 
 
 def _fire_text(check: Check, verdict: Verdict) -> str:
@@ -683,14 +763,19 @@ def orders_verdict(facts: Dict[str, Optional[float]], st: Dict[str, Any], *,
 
 def _others_line() -> str:
     """What the other checks say, for the person deciding where to look."""
-    parts = []
-    for check in (CART, BEGIN, PROBE, SCRIPT):
-        if not enabled(check):
-            continue
-        incident = _section(check.name).get("incident")
-        failing = isinstance(incident, dict) and incident.get("kind") == FAIL
-        parts.append(f"{check.title.lower()}: {'failing' if failing else 'ok'}")
-    return ", ".join(parts)
+    return ", ".join(f"{check.title.lower()}: {'failing' if _failing(check) else 'ok'}"
+                     for check in (CART, BEGIN, CHEKLY, PROBE, SCRIPT) if enabled(check))
+
+
+def _failing(check: Check) -> bool:
+    """Whether the check runs and has an incident open now."""
+    incident = _section(check.name).get("incident")
+    return enabled(check) and isinstance(incident, dict) and incident.get("kind") == FAIL
+
+
+def _fix_line() -> Optional[str]:
+    """The likeliest reason why Chekly refuses carts, when it is ours."""
+    return "our sold-out lines fix is off the site" if _failing(ZERO_LINES) else None
 
 
 async def judge_orders(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
@@ -787,7 +872,11 @@ async def judge_script(st: Dict[str, Any], now: float, conf: Settings) -> Verdic
                        f"the cart page did not answer in {int(STOREFRONT_TIMEOUT_S)} s")
     except httpx.HTTPError as exc:
         return Verdict(UNKNOWN, f"the cart page is unreachable ({type(exc).__name__})")
-    return script_verdict(status, page, path)
+    verdict = script_verdict(status, page, path)
+    if verdict.status != UNKNOWN and path.rstrip("/") == "/cart":
+        # Check 8 judges this page too, without asking the shop again.
+        st["page"] = {"read_at": now, "zero_lines": ZERO_LINES_MARK in page}
+    return verdict
 
 
 # ─── 5. Going to checkout, from GA4 realtime ────────────────────────────────
@@ -868,6 +957,159 @@ async def judge_begin(st: Dict[str, Any], now: float, conf: Settings) -> Verdict
                          min_minutes=conf.begin_minutes, hours=conf.begin_hours)
 
 
+# ─── 6. Sent away by Chekly, from GA4 realtime ──────────────────────────────
+
+#: The two checkouts as GA4 realtime can tell them apart, by the page's title.
+#: Shopify's own: the checkout, its page about sold-out products, and what a
+#: browser's translation makes of the title. Chekly's title is one bare word.
+SHOPIFY_TITLES = "(Checkout|Оформлення замовлення|Оформление заказа) - .+"
+CHEKLY_TITLES = "Checkout"
+#: The same two by address, for the reports over whole days.
+SHOPIFY_PLACE = ("koreanstory.com.ua", "/checkouts/")
+CHEKLY_PLACE = ("pay.koreanstory.com.ua", "/checkout")
+
+
+async def read_people() -> Tuple[int, int]:
+    """The people of the last 30 minutes on Shopify's checkout and on Chekly's,
+    from Ukraine and the visitors GA4 could not place."""
+    from core import ga4
+
+    if not ga4.configured():
+        raise ga4.GA4Unavailable("GA4 is not configured")
+    async with httpx.AsyncClient() as client:
+        token = await ga4.access_token(client)
+        return (await ga4.run_live_people(client, token, SHOPIFY_TITLES, ga4.SCOPES["ua"]),
+                await ga4.run_live_people(client, token, CHEKLY_TITLES, ga4.SCOPES["ua"]))
+
+
+def chekly_verdict(away: int, there: int, st: Dict[str, Any], *, now: float,
+                   min_people: int, min_share: int, minutes: int = CHEKLY_MINUTES,
+                   window: int = 30) -> Verdict:
+    """The people on Shopify's checkout and on Chekly's over the last
+    `minutes`, kept across runs. `away` and `there` are the two counts of the
+    last `window` minutes.
+
+    GA4 says how many people a window held, not who they were, so windows that
+    overlap would count one person twice. The sum takes this reading, then the
+    newest one that is `window` minutes older, and so on; a reading that is
+    missing counts as nobody. A person who stays into the next window still
+    counts in both, as in the replay the thresholds come from.
+
+    Works again when `min_people` were on Chekly's page and nobody on
+    Shopify's: an empty night is no recovery."""
+    now_min = int(now // 60)
+    readings = [r for r in st.get("readings") or []
+                if now_min - (minutes - window) <= r[0] < now_min]
+    readings.append([now_min, away, there])
+    st["readings"] = readings
+    away = there = 0
+    before = now_min
+    for minute, gone, stayed in reversed(readings):
+        if minute <= before:
+            away, there, before = away + gone, there + stayed, minute - window
+    evidence = {"on_shopify": away, "on_chekly": there}
+    span = _span(minutes * 60)
+    if away >= min_people and away * 100 >= min_share * there:
+        last_order = _section(ORDERS.name).get("last_order_at")
+        details = [_fix_line(),
+                   f"last site order {_hhmm(last_order)}"
+                   if isinstance(last_order, (int, float)) else None,
+                   "GA4 realtime, Ukraine"]
+        return Verdict(FAIL, f"{away} people on Shopify's checkout (PayPal only) in {span}, "
+                             f"{there} on Chekly's", tuple(d for d in details if d), evidence)
+    if away == 0 and there >= min_people:
+        return Verdict(OK, f"{there} people on it in {span}, nobody on Shopify's checkout",
+                       evidence=evidence)
+    return Verdict(PENDING, f"{away} people on Shopify's checkout in {span}, "
+                            f"{there} on Chekly's", evidence=evidence)
+
+
+async def judge_chekly(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
+    from core.ga4 import GA4Unavailable
+
+    try:
+        away, there = await read_people()
+    except GA4Unavailable as exc:
+        return Verdict(UNKNOWN, f"GA4 realtime: {exc}")
+    return chekly_verdict(away, there, st, now=now, min_people=conf.chekly_people,
+                          min_share=conf.chekly_share)
+
+
+# ─── 7. The same over seven days, from GA4's daily report ───────────────────
+
+#: The first whole day with our fix for sold-out lines on the site. The days
+#: before it held a leak that is known and closed.
+WEEK_SINCE = date(2026, 12, 25)
+#: Under this part of either bound the week is calm again. In between, an open
+#: incident stays open: a week near the bound must not be told every morning.
+WEEK_CALM = 0.7
+
+
+async def read_week(first: date, last: date) -> Tuple[int, int]:
+    """The people of `first..last` on Shopify's checkout and on Chekly's, each
+    once, from Ukraine and the visitors GA4 could not place."""
+    from core import ga4
+
+    if not ga4.configured():
+        raise ga4.GA4Unavailable("GA4 is not configured")
+    async with httpx.AsyncClient() as client:
+        token = await ga4.access_token(client)
+        return (await ga4.run_people(client, token, *SHOPIFY_PLACE, first, last,
+                                     ga4.SCOPES["ua"]),
+                await ga4.run_people(client, token, *CHEKLY_PLACE, first, last,
+                                     ga4.SCOPES["ua"]))
+
+
+def week_verdict(away: int, there: int, *, first: date, last: date,
+                 min_people: int, min_share: int) -> Verdict:
+    share = 100 * away / max(away, there, 1)
+    summary = f"{away} people on Shopify's checkout, {there} on Chekly's ({share:.1f}%)"
+    evidence = {"on_shopify": away, "on_chekly": there}
+    if away >= min_people and share >= min_share:
+        details = [f"{first:%d.%m}-{last:%d.%m}", _fix_line(), "GA4, Ukraine"]
+        return Verdict(FAIL, summary, tuple(d for d in details if d), evidence)
+    calm = away < WEEK_CALM * min_people or share < WEEK_CALM * min_share
+    return Verdict(OK if calm else PENDING, summary, evidence=evidence)
+
+
+async def judge_week(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
+    from core.ga4 import GA4Unavailable
+
+    last = datetime.fromtimestamp(now, KYIV).date() - timedelta(days=1)
+    first = max(last - timedelta(days=6), WEEK_SINCE)
+    if first > last:
+        return Verdict(PENDING, f"counts from {WEEK_SINCE:%d.%m.%Y}")
+    try:
+        away, there = await read_week(first, last)
+    except GA4Unavailable as exc:
+        return Verdict(UNKNOWN, f"GA4: {exc}")
+    return week_verdict(away, there, first=first, last=last,
+                        min_people=conf.week_people, min_share=conf.week_share)
+
+
+# ─── 8. Our fix for sold-out lines on the cart page ─────────────────────────
+
+#: The event the theme's `snippets/ks-zero-lines.liquid` reports a clean-up
+#: with: in the page while the snippet is.
+ZERO_LINES_MARK = "ks_zero_line_fix"
+#: Check 4 reads the page every ten minutes and this one looks two minutes
+#: later. An older reading was judged already: two failures must be two pages.
+PAGE_FRESH_MINUTES = 5
+
+
+async def judge_zero_lines(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
+    """The page check 4 read a moment ago. Without one there is no verdict yet:
+    that check says itself when it cannot read the page."""
+    if not enabled(SCRIPT):
+        return Verdict(UNKNOWN, "the Chekly script check is switched off")
+    page = _section(SCRIPT.name).get("page")
+    if not isinstance(page, dict) or now - page["read_at"] > PAGE_FRESH_MINUTES * 60:
+        return Verdict(PENDING, "waits for the Chekly script check to read the cart page")
+    if page["zero_lines"]:
+        return Verdict(OK, "on the cart page")
+    return Verdict(FAIL, "not on the cart page, so Chekly refuses carts with a sold-out product")
+
+
 # ─── The jobs ───────────────────────────────────────────────────────────────
 
 Judge = Callable[[Dict[str, Any], float, Settings], Awaitable[Verdict]]
@@ -878,6 +1120,9 @@ JUDGES: Dict[str, Judge] = {
     ORDERS.name: judge_orders,
     SCRIPT.name: judge_script,
     BEGIN.name: judge_begin,
+    CHEKLY.name: judge_chekly,
+    WEEK.name: judge_week,
+    ZERO_LINES.name: judge_zero_lines,
 }
 
 
@@ -897,7 +1142,8 @@ async def run(check: Check, *, now: Optional[float] = None) -> Dict[str, Any]:
         return await settle(
             check, verdict, now=now,
             confirm_after={PROBE.name: conf.probe_failures,
-                           SCRIPT.name: conf.script_failures}.get(check.name, 1),
+                           SCRIPT.name: conf.script_failures,
+                           ZERO_LINES.name: conf.script_failures}.get(check.name, 1),
             blind_minutes=conf.blind_minutes)
     except Exception as exc:  # noqa: BLE001 — never the scheduler's failure
         logger.exception("checkout watch %s could not settle", check.name)
