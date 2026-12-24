@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.429
+
+- docs(dq): the landings' nightly check
+- feat(dq): run the landings' check at 03:40, on a layer of its own
+- feat(dq): compare the Rust worker's landings with KeyCRM's raw answers
+
+
 ## 3.0.428
 
 - docs(ch): the way back is 3.0.426, the image before this step
