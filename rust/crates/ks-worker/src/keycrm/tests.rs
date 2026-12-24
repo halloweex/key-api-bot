@@ -260,6 +260,22 @@ fn a_listing_is_short_by_the_rows_keycrm_counted() {
 }
 
 #[test]
+fn a_customer_is_not_in_what_an_unfinished_listing_says() {
+    let page = raw("{\"total\":3,\"data\":[{\"id\":7,\"full_name\":\"Invented Name\"}]}");
+    let pages = vec![Page::read(&page).unwrap()];
+    let short = Listing { pages }.ended().unwrap_err();
+    assert_eq!(
+        short.to_string(),
+        "short: KeyCRM counted 2 more than it served"
+    );
+    let printed = format!("{short:?}");
+    assert!(
+        printed.contains("Element(Some(7))") && !printed.contains("Invented"),
+        "{printed}"
+    );
+}
+
+#[test]
 fn the_key_is_printed_nowhere() {
     let key = ApiKey::new("not-a-key").unwrap();
     let client = Client {

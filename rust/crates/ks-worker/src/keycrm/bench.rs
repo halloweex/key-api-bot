@@ -129,20 +129,25 @@ async fn answer<W: World>(client: &Client<W>, question: &Question, asked: &Value
     let values: Vec<(&str, &str)> = values
         .filter_map(|(name, value)| Some((name.as_str(), value.as_str()?)))
         .collect();
-    match client.list(question, &values).await {
-        Ok(listing) => pages("whole", &listing),
-        Err(Unfinished::Short { listing, missing }) => {
-            let mut end = pages("short", &listing);
+    let unfinished = match client.list(question, &values).await {
+        Ok(listing) => return pages("whole", &listing),
+        Err(unfinished) => unfinished,
+    };
+    let mut end = match &unfinished {
+        Unfinished::Short { listing, missing } => {
+            let mut end = pages("short", listing);
             end["missing"] = json!(missing);
             end
         }
-        Err(Unfinished::Truncated { .. }) => json!({ "end": "truncated" }),
-        Err(Unfinished::Failed { page, error }) => {
-            let mut end = failure(&error);
+        Unfinished::Truncated { .. } => json!({ "end": "truncated" }),
+        Unfinished::Failed { page, error } => {
+            let mut end = failure(error);
             end["page"] = json!(page);
             end
         }
-    }
+    };
+    end["error"] = json!(unfinished.to_string());
+    end
 }
 
 fn texts(elements: &[Element]) -> Vec<&str> {

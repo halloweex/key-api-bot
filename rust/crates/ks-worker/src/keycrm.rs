@@ -136,11 +136,19 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// One order, product or buyer: the text KeyCRM served, untouched.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Element {
     /// Its `id`, where it is a whole number.
     pub id: Option<i64>,
     pub text: Box<RawValue>,
+}
+
+/// Which one, and none of its text: that names a customer, and what holds
+/// elements ends up in a log.
+impl fmt::Debug for Element {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Element({:?})", self.id)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +176,22 @@ pub enum Unfinished {
     /// caller that knows better than KeyCRM's `total`.
     Short { listing: Listing, missing: usize },
 }
+
+impl fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unfinished::Truncated { pages, page_size } => {
+                write!(f, "cut: all {pages} pages of {page_size} came full")
+            }
+            Unfinished::Failed { page, error } => write!(f, "page {page} did not come: {error}"),
+            Unfinished::Short { missing, .. } => {
+                write!(f, "short: KeyCRM counted {missing} more than it served")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Unfinished {}
 
 /// What came of asking for records by their ids.
 #[derive(Clone, Debug, Default)]
