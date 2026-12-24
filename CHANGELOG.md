@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.433
+
+- fix(keycrm): the breaker lets KeyCRM back in after trials without a verdict
+
+
 ## 3.0.432
 
 - fix(dashboard): the goal bar's first of the month; one name for goods with no category
