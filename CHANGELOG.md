@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.427
+
+- test(rust): all sources is Gold's roll-up row
+- docs: 149 tests, counted again with main merged in
+- test: a docstring without a production figure
+- test(rust): the page's parameter names, and the laptop's proxy
+- docs: the revenue chart is the Rust service's alone
+- ci(rust): the service alone, held to the recording
+- chore(nginx): the trend's filters switch goes
+- refactor(trend): the app's copy of the revenue trend goes
+- test: what asked Python's trend asks something else
+- test(rust): the trend is held to what the app answered, and to what it says beside it
+- test(rust): record what Python answers for the revenue trend, and hold Rust to it
+
+
 ## 3.0.426
 
 - fix(rust): a grant the service's role lost is its own reason, and a 503
