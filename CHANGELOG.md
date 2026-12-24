@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.431
+
+- docs(sync): the order mark's stamp stands still on half a window
+- feat(health): count the requests web sends KeyCRM
+- fix(sync): put the KeyCRM load right before К5 ports it
+
+
 ## 3.0.430
 
 - docs(checkout): what the live bound gives now that GA4 sees nearly all buyers
