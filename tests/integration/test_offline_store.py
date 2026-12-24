@@ -201,11 +201,14 @@ class TestTheDashboard:
         assert doughnut["labels"]
 
     @pytest.mark.asyncio
-    async def test_the_trend_for_the_store_reads_its_gold_rows(self, store_rows):
+    async def test_the_charts_split_for_the_store_is_its_orders(self, store_rows):
+        """The chart itself reads the store's Gold rows in the Rust service,
+        held by tests/integration/test_rust_pilot_trend.py; its toggle adds up
+        to the same 1 550."""
         store, _pool = store_rows
-        out = await store.get_revenue_trend(
-            DAY, DAY, source_id=STORE, sales_type="all", include_comparison=False)
-        assert out["revenue"] == [1550.0] and out["orders"] == [3]
+        out = await store.get_revenue_customer_split(
+            DAY, DAY, source_id=STORE, sales_type="all", include_previous=False)
+        assert out["returning_total"] + out["new_total"] == 1550.0
 
     @pytest.mark.asyncio
     async def test_reports_top_products_and_the_drill_down_list_the_store(self, store_rows):

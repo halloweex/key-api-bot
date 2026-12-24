@@ -1,7 +1,7 @@
 //! Closed-loop load for the pilot's benchmark: `--concurrency` workers, each
 //! sending the next path from one shared list and reading the whole response
-//! before its next request. Python and Rust get the same list in the same
-//! order from the same starting point, so they answer the same questions.
+//! before its next request. Every run sends the same list in the same order
+//! from the same starting point, so two runs asked the same questions.
 //!
 //! ```text
 //! ks-loadgen --target http://host:8090 --paths paths.txt \
@@ -11,7 +11,7 @@
 //!
 //! `--header` is sent with every request; `--rotate-real-ip` gives each
 //! request an `X-Real-IP` of its own, so a per-client rate limit is checked
-//! on both services and trips on neither.
+//! on each and never trips.
 //!
 //! Prints one JSON object: throughput, latency percentiles (nearest rank,
 //! microsecond resolution), status counts and transport errors.

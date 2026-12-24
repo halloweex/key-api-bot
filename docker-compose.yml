@@ -392,10 +392,6 @@ services:
       # runs unchanged. The password is the platform's `ks_app` CH user.
       - KS_CH_URL=${KS_CH_URL:-}
       - KS_CH_PASSWORD=${KS_CH_PASSWORD:-}
-      # The evening's comparison of the Rust revenue trend with the Python one
-      # (core/rust_trend_shadow.py) asks the service here, on the `default`
-      # network both are on.
-      - KS_RUST_API_URL=http://ks-rust-api:8090
       # Step 1 of «Одна бронза»: which engine serves the Gold-only reads of
       # /api/summary and /api/revenue/trend. `duckdb` (default) or `postgres`;
       # a typo raises on the first read rather than serving the old store.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The Rust pilot's benchmark: the same 220 requests (paths.txt), the same
-# Postgres and the same single CPU, against uvicorn serving production's app
-# (py_app.py) and against ks-api. A laptop tool: it runs nothing on a deployed
-# host, publishes no port, and its network is --internal (no route out).
+# The Rust pilot's benchmark: 220 requests (paths.txt) against ks-api on a
+# single CPU, a Postgres of its own behind it. A laptop tool: it runs nothing
+# on a deployed host, publishes no port, and its network is --internal (no
+# route out).
 #
 #     rust/bench/bench.sh
 #
@@ -11,14 +11,14 @@
 # cpuset avoids the quota's throttling jitter), BENCH_DB_CPUS ("2-3"),
 # BENCH_CLIENT_CPUS ("4-7"), BENCH_OUT (a new temp directory).
 #
-# Per server it records VmRSS before the first request and after the pool is
-# open (at rest), and VmHWM after the runs (under load); per concurrency and
-# caller, the load generator's JSON line: throughput and p50/p90/p95/p99/max.
+# It records VmRSS before the first request and after the pool is open (at
+# rest), and VmHWM after the runs (under load); per concurrency and caller, the
+# load generator's JSON line: throughput and p50/p90/p95/p99/max.
 #
-# Both servers check the session and the rate limit, as production does. The
-# load runs twice: as a hardcoded admin, whose session is a signature and no
-# read, and as an approved viewer, whose session reads Postgres. Every request
-# has its own X-Real-IP, so the 30-a-minute limit is checked and never trips.
+# The session and the rate limit are checked, as in production. The load runs
+# twice: as a hardcoded admin, whose session is a signature and no read, and as
+# an approved viewer, whose session reads Postgres. Every request has its own
+# X-Real-IP, so the 30-a-minute limit is checked and never trips.
 #
 # Everything it creates it removes on exit — containers with their volumes,
 # the network, the images and its own buildx builder, which is how the build
@@ -45,7 +45,7 @@ IMAGES=(ks-bench-rust ks-bench-loadgen ks-bench-migrate ks-bench-python)
 CTX="$(mktemp -d)"
 
 cleanup() {
-    docker rm -f -v ks-bench-rust ks-bench-python "$PG" >/dev/null 2>&1 || true
+    docker rm -f -v ks-bench-rust "$PG" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     docker image rm "${IMAGES[@]}" >/dev/null 2>&1 || true
     docker buildx rm "$BUILDER" >/dev/null 2>&1 || true
@@ -66,8 +66,9 @@ docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
 build ks-bench-rust -f "$REPO/Dockerfile.rust" "$REPO/rust"
 build ks-bench-loadgen -f "$REPO/Dockerfile.rust" --target loadgen "$REPO/rust"
 build ks-bench-migrate -f "$REPO/Dockerfile.migrate" "$REPO"
-# Production's interpreter and runtime lock, without the frontend stage of
-# Dockerfile.web: the base is read out of Dockerfile.web, digest and all.
+# What the app's own code does here, the seed and the cookies, runs on
+# production's interpreter and runtime lock: the base is read out of
+# Dockerfile.web, digest and all.
 base="$(grep -m1 -o 'python:3\.14-slim@sha256:[0-9a-f]*' "$REPO/Dockerfile.web")"
 cp "$REPO/requirements.lock" "$CTX/"
 cat > "$CTX/Dockerfile" <<EOF
@@ -78,8 +79,7 @@ COPY requirements.lock /tmp/requirements.lock
 RUN pip install --no-cache-dir -r /tmp/requirements.lock
 EOF
 build ks-bench-python "$CTX"
-docker image inspect ks-bench-rust ks-bench-python --format '{{.RepoTags}} {{.Size}}' \
-    | tee "$OUT/images.txt"
+docker image inspect ks-bench-rust --format '{{.RepoTags}} {{.Size}}' | tee "$OUT/images.txt"
 
 echo "== postgres, migrated and seeded"
 docker network create --internal "$NET" >/dev/null
@@ -161,16 +161,5 @@ echo "== rust"
 measure ks-bench-rust 8090 -e KS_PG_DSN="$DSN" -e DASHBOARD_SECRET_KEY="$SECRET" \
     -e KS_HARDCODED_ADMIN_IDS="$ADMIN_IDS" -e KS_USER_STORE=postgres -e KS_BOT_STORE=postgres \
     ks-bench-rust
-
-echo "== python"
-# The app makes web/static-v2 at import; it is gitignored, so it is made here
-# and the tree is mounted read-only.
-mkdir -p "$REPO/web/static-v2"
-measure ks-bench-python 8080 \
-    -e KS_PG_DSN="$DSN" -e KS_READ_GOLD=postgres -e KS_DUCKDB=off -e TZ=Europe/Kyiv \
-    -e DASHBOARD_SECRET_KEY="$SECRET" -e KS_ALERTS_DISABLED=1 \
-    -e KS_USER_STORE=postgres -e KS_BOT_STORE=postgres \
-    -e PYTHONDONTWRITEBYTECODE=1 -v "$REPO:/app:ro" -w /app ks-bench-python \
-    uvicorn rust.bench.py_app:app --host 0.0.0.0 --port 8080 --lifespan off
 
 echo "== done: $OUT"

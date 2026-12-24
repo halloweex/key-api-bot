@@ -1,13 +1,15 @@
-"""`/api/revenue/customer-split` against the trend beside it, over Postgres.
+"""`/api/revenue/customer-split` against the cards over the chart, on Postgres.
 
 The chart's toggle «Постоянные и новые» splits each sold bar into returning
 and new customers' money, so the split is only right if its two parts add up
-to the trend's bar: on every date, under every filter the header can set,
-`returning + new` must be the trend's revenue (the measure the trend picks
-included — goods value under a brand or a category). Both routes are called
-as a signed-in visitor over Bronze seeded and Silver and Gold derived the way
-production derives them (`tests/integration/pg_tab_seed.py`), so the trend's
-Gold read and the split's Silver read meet on one store.
+to the bar. The chart is the Rust service's, and
+`tests/integration/test_rust_pilot_trend.py` holds the two to each other. Here
+the bar is what the cards (`/api/summary`) say for that one day, or month: on
+every date, under every filter the header can set, `returning + new` must be
+their revenue (goods value under a brand or a category). Both routes are
+called as a signed-in visitor over Bronze seeded and Silver and Gold derived
+the way production derives them (`tests/integration/pg_tab_seed.py`), so the
+cards' Gold read and the split's Silver read meet on one store.
 
 Returning is Silver's rule (`silver_recompute_ctes`): a buyer whose earliest
 non-return order, on any source and of any sales type, is before the day. So
@@ -18,14 +20,17 @@ return that is not a first purchase.
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from typing import Dict, Tuple
 from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
 
 from core.duckdb_constants import B2B_MANAGER_ID
+from core.filters import parse_period
 from tests.helpers.app_client import signed_in
 from tests.helpers.dashboard_fixture import CATEGORIES, PRODUCTS
+from tests.helpers.rust_service import a_new_client
 from tests.integration.pg_tab_seed import DSN, derive, needs_postgres, seed, tab_in_postgres
 
 pytestmark = needs_postgres
@@ -109,32 +114,59 @@ async def shop(monkeypatch):
         yield pool
 
 
-async def _both(params: dict) -> tuple:
+async def _ask(visitor, path: str, params: dict) -> dict:
+    """As a client nobody was before: the cards take thirty requests a minute
+    from one, and October has thirty-one days."""
+    answer = await visitor.get(path, params=params, headers=a_new_client())
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+async def _split(params: dict) -> dict:
     async with signed_in() as visitor:
-        trend = await visitor.get("/api/revenue/trend", params=params)
-        split = await visitor.get("/api/revenue/customer-split", params=params)
-    assert trend.status_code == 200, trend.text
-    assert split.status_code == 200, split.text
-    return trend.json(), split.json()
+        return await _ask(visitor, "/api/revenue/customer-split", params)
 
 
-def _assert_adds_up(trend: dict, split: dict, start: date) -> None:
-    """Every split point is one of the trend's, its two parts add up to the
-    trend's revenue there, and every day the trend sold on has a point."""
-    monthly = split["granularity"] == "monthly"
-    assert monthly == (trend.get("granularity") == "monthly")
+def _bars(params: dict) -> Dict[str, Tuple[date, date]]:
+    """The chart's bars for a request, by the key the split gives a point: a
+    day, or a calendar month as far as the period reaches into it."""
+    asked = parse_period(params.get("period"), params.get("start_date"), params.get("end_date"))
+    monthly, bars = params.get("granularity") == "monthly", {}
+    for offset in range((asked.end - asked.start).days + 1):
+        day = asked.start + timedelta(days=offset)
+        key = day.strftime("%m.%Y") if monthly else day.isoformat()
+        bars[key] = (bars.get(key, (day,))[0], day)
+    return bars
+
+
+async def _beside_the_cards(params: dict) -> Tuple[dict, Dict[str, float]]:
+    """The split, and what the cards say was sold under each of its bars."""
+    filters = {k: v for k, v in params.items()
+               if k not in ("period", "start_date", "end_date", "granularity")}
+    async with signed_in() as visitor:
+        split = await _ask(visitor, "/api/revenue/customer-split", params)
+        sold = {key: (await _ask(visitor, "/api/summary", {
+                    "start_date": first.isoformat(), "end_date": last.isoformat(),
+                    **filters}))["totalRevenue"]
+                for key, (first, last) in _bars(params).items()}
+    return split, sold
+
+
+def _assert_adds_up(params: dict, split: dict, sold: Dict[str, float]) -> None:
+    """Every split point is a bar's, its two parts add up to what the cards
+    say was sold there, and every bar with a sale has a point."""
     points = {p["date"]: p for p in split["points"]}
     assert len(points) == len(split["points"]), "a key answered twice"
-    for i, (label, revenue) in enumerate(zip(trend["labels"], trend["revenue"])):
-        key = label if monthly else (start + timedelta(days=i)).isoformat()
+    for key, revenue in sold.items():
         point = points.pop(key, None)
         if point is None:
-            assert revenue == 0, f"{key}: the trend sold ₴{revenue} and the split has no point"
+            assert revenue == 0, f"{key}: the cards say ₴{revenue} and the split has no point"
         else:
             assert round(point["returning"] + point["new"], 2) == revenue, (key, point, revenue)
-    assert not points, f"points the trend does not draw: {sorted(points)}"
-    assert split["measure"] == trend["measure"]
-    assert round(split["returning_total"] + split["new_total"], 2) == round(sum(trend["revenue"]), 2)
+    assert not points, f"points outside the period: {sorted(points)}"
+    assert split["measure"] == (
+        "goods_value" if {"brand", "category_id"} & set(params) else "revenue")
+    assert round(split["returning_total"] + split["new_total"], 2) == round(sum(sold.values()), 2)
 
 
 OCTOBER_PARAMS = {"start_date": OCTOBER[0], "end_date": OCTOBER[1]}
@@ -159,21 +191,23 @@ FILTERS = [
 ]
 
 
-class TestItAddsUpToTheTrend:
+class TestItAddsUpToTheCards:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("filters", FILTERS, ids=lambda f: "&".join(
         f"{k}={v}" for k, v in f.items()) or "none")
     async def test_on_every_date_under_every_filter(self, shop, filters):
-        trend, split = await _both({**OCTOBER_PARAMS, **filters})
-        _assert_adds_up(trend, split, date(2026, 10, 1))
+        params = {**OCTOBER_PARAMS, **filters}
+        split, sold = await _beside_the_cards(params)
+        _assert_adds_up(params, split, sold)
         assert split["points"], "the fixture sells under every filter here"
 
     @pytest.mark.asyncio
     async def test_a_source_that_is_never_revenue_has_no_point(self, shop):
         """Opencart's orders (215, and buyer 3's first) are in Silver and in
-        no total: the trend reads them on the order grain and draws zeros."""
-        trend, split = await _both({**OCTOBER_PARAMS, "source_id": "3"})
-        _assert_adds_up(trend, split, date(2026, 10, 1))
+        no total."""
+        params = {**OCTOBER_PARAMS, "source_id": "3"}
+        split, sold = await _beside_the_cards(params)
+        _assert_adds_up(params, split, sold)
         assert split["points"] == []
         assert split["returning_share"] is None
 
@@ -186,8 +220,8 @@ class TestItAddsUpToTheTrend:
         {"period": "all_time", "granularity": "monthly", "sales_type": "all"},
     ], ids=["range", "range-brand", "all_time", "all_time-all"])
     async def test_by_month(self, shop, params):
-        trend, split = await _both(params)
-        _assert_adds_up(trend, split, date(2025, 9, 1))
+        split, sold = await _beside_the_cards(params)
+        _assert_adds_up(params, split, sold)
         assert split["granularity"] == "monthly"
 
 
@@ -199,7 +233,7 @@ class TestWhoIsReturning:
         returning, though their first orders were on Opencart, an internal
         shipment worth nothing and a b2b order; buyer 6's return is not a
         purchase, so the order beside it is his first."""
-        _trend, split = await _both(OCTOBER_PARAMS)
+        split = await _split(OCTOBER_PARAMS)
         assert split["points"] == [
             {"date": "2026-10-03", "returning": 1200.0, "new": 1000.0},
             {"date": "2026-10-10", "returning": 1000.0, "new": 350.0},
@@ -216,7 +250,7 @@ class TestWhoIsReturning:
 
     @pytest.mark.asyncio
     async def test_a_brand_splits_its_lines_by_their_orders(self, shop):
-        _trend, split = await _both({**OCTOBER_PARAMS, "brand": "BrandA"})
+        split = await _split({**OCTOBER_PARAMS, "brand": "BrandA"})
         assert split["points"] == [
             {"date": "2026-10-03", "returning": 1000.0, "new": 800.0},
             {"date": "2026-10-10", "returning": 400.0, "new": 0.0},
@@ -227,14 +261,14 @@ class TestWhoIsReturning:
 
     @pytest.mark.asyncio
     async def test_a_sales_type_with_no_year_ago_has_no_share_then(self, shop):
-        _trend, split = await _both({**OCTOBER_PARAMS, "sales_type": "b2b"})
+        split = await _split({**OCTOBER_PARAMS, "sales_type": "b2b"})
         assert split["points"] == [
             {"date": "2026-10-20", "returning": 300.0, "new": 250.0}]
         assert split["previous_returning_share"] is None
 
     @pytest.mark.asyncio
     async def test_the_whole_history_has_no_year_ago(self, shop):
-        _trend, split = await _both({"period": "all_time", "granularity": "monthly"})
+        split = await _split({"period": "all_time", "granularity": "monthly"})
         assert split["previous_returning_share"] is None
         assert split["previous_period"] is None
         assert {p["date"]: (p["returning"], p["new"]) for p in split["points"]} == {

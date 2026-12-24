@@ -172,8 +172,8 @@ class _Module:
         A function already on the walk's own call path (`stack`) is not
         walked again. A recursive function adds nothing its first call did
         not, and one whose argument grows on each call never repeats a mark:
-        `first_difference(…, f"{path}.{key}")` in core/rust_trend_shadow.py
-        walked forever."""
+        a comparison that called itself with `f"{path}.{key}"` walked
+        forever."""
         seen = set() if seen is None else seen
         here = (self.name, fn.name)
         if here in stack:

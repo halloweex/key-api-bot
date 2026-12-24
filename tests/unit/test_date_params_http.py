@@ -3,7 +3,10 @@ or a range over the cap, 400 — in the shape its other validators answer.
 
 The routes are read off the app: every GET under /api/ that takes
 `start_date` and `end_date`, 36 on 2026-10-21, so one added later is covered
-without being listed. Each must answer
+without being listed. The revenue chart takes them too and is not among them:
+the Rust service answers it, and reads them by the same rules
+(`rust/crates/ks-api/src/period.rs`; every date the window admits, under every
+comparison, in its tests/trend_rules.rs). Each must answer
 
 - a malformed `start_date` or `end_date` with 400 `{"detail": "<field>: ..."}`.
   It answered 500 `{"error": "Internal Server Error", ...}`: 32 of the 36
@@ -23,9 +26,9 @@ app-wide ValidationError handler would have answered 400 as well, but with
 
 Valid input answers as it did: a form `strptime` forgives gives the body its
 ISO spelling gives, a range of exactly the cap is answered, and so are the
-window's own edges, under every comparison. So is 29 February, which the
-marketing report and its CSV answered 500 until its year ago became the
-trend's. `parse_period` itself is tests/unit/test_filters_parse_period.py.
+window's own edges. So is 29 February, which the marketing report and its CSV
+answered 500 until its year ago became the chart's. `parse_period` itself is
+tests/unit/test_filters_parse_period.py.
 """
 import os
 from datetime import date, timedelta
@@ -51,7 +54,7 @@ POSTGRES_ONLY = ("pg_traffic_read", "pg_margin_read", "pg_products_intel_read",
 POSTGRES_ONLY_ROUTES = ("/api/traffic/", "/api/margin/", "/api/products/intel/",
                         "/api/reports/", "/api/promocodes/analytics",
                         # The dashboard's, S14-06.
-                        "/api/summary", "/api/revenue/trend",
+                        "/api/summary",
                         "/api/revenue/customer-split", "/api/sales/by-source",
                         "/api/products/top", "/api/returns",
                         "/api/products/performance", "/api/brands/analytics",
@@ -62,7 +65,7 @@ DSN = os.getenv("KS_PG_DSN")
 
 
 class _OneConnectionPool:
-    """What `core.pg_gold_read`'s two readers ask `get_pool` for, one
+    """What `core.pg_gold_read.fetch_summary` asks `get_pool` for, one
     connection per `acquire()` on the caller's loop."""
 
     def acquire(self):
@@ -86,9 +89,9 @@ def _postgres_only_routers_on_their_own_connections(monkeypatch):
     per statement on the request's own loop: the client runs every request
     on a loop of its own, and a pool would outlive the loop it was made on.
     What is read is whatever the database holds — the question is the
-    status, not the numbers. The dashboard's Gold readers take the pool
-    from `core.pg.get_pool` themselves, so they are handed one that opens a
-    connection per `acquire()`."""
+    status, not the numbers. The cards' Gold reader takes the pool from
+    `core.pg.get_pool` itself, so it is handed one that opens a connection
+    per `acquire()`."""
     if not DSN:
         return
     from unittest.mock import AsyncMock, patch
@@ -122,9 +125,8 @@ def _postgres_only_routers_on_their_own_connections(monkeypatch):
                 return await reader(*args, **kwargs)
         return read
 
-    for name in ("fetch_summary", "fetch_series"):
-        monkeypatch.setattr(pg_gold_read, name,
-                            on_one_connection(getattr(pg_gold_read, name)))
+    monkeypatch.setattr(pg_gold_read, "fetch_summary",
+                        on_one_connection(pg_gold_read.fetch_summary))
 
 
 def _needs_postgres(path: str) -> None:
@@ -217,7 +219,7 @@ def test_the_walk_finds_the_routes():
     """A walk that found nothing would pass every test below."""
     paths = {e.path for e in DATED}
     assert len(paths) >= 36
-    assert {"/api/revenue/trend", "/api/expenses/summary", "/api/expenses/profit",
+    assert {"/api/revenue/customer-split", "/api/expenses/summary", "/api/expenses/profit",
             "/api/customers/insights", "/api/reports/summary",
             "/api/traffic/transactions", "/api/margin/overview"} <= paths
 
@@ -238,26 +240,17 @@ def test_a_range_over_the_cap_is_a_400(admin_client, endpoint):
 
 
 @pytest.mark.parametrize("raw", ["2026-02-30", "2026-13-01", "26-01-01", "2026-01-01T00:00"])
-def test_the_pilots_four_on_the_trend(admin_client, raw):
+def test_the_four_malformed_forms(admin_client, raw):
     """The four the Rust pilot reported, each a 500 on 3.14 before."""
-    r = admin_client.get("/api/revenue/trend",
+    r = admin_client.get("/api/revenue/customer-split",
                          params={"start_date": raw, "end_date": "2026-03-31"})
-    _refused_naming(r, "start_date")
-
-
-def test_the_pilots_range_on_the_trend(admin_client):
-    """0002-01-01 to 9999-12-30 with a year-ago comparison: 6.8 s of web's
-    event loop and 95 MB of JSON, measured, before the cap. Its start is
-    outside the window, which refuses it before its days are counted."""
-    r = admin_client.get("/api/revenue/trend", params={
-        "start_date": "0002-01-01", "end_date": "9999-12-30", "compare_type": "year_ago"})
     _refused_naming(r, "start_date")
 
 
 # A day either side of the window, which every route answered with zeros, and
 # the calendar's last day as the end alone, named before the range is
 # counted. Then the three that answered 500 on eight routes between them: the
-# calendar's last day under a per-day loop, year 1 under a comparison, and a
+# calendar's last day under a per-day loop, year 1 beside a year earlier, and a
 # backwards range whose previous period lands past 9999-12-31. Each starts
 # outside the window as well, and the start is the date named.
 OUTSIDE = [
@@ -268,7 +261,6 @@ OUTSIDE = [
     ("start_date", "0001-01-01", "0001-01-31"),
     ("start_date", "9999-12-31", "0001-01-01"),
 ]
-COMPARISONS = ["previous_period", "year_ago", "month_ago"]
 
 
 @pytest.mark.parametrize("field, start, end", OUTSIDE)
@@ -277,18 +269,8 @@ def test_a_date_outside_the_window_is_a_400_naming_it(admin_client, endpoint, fi
     _refused_naming(_get(admin_client, endpoint, start_date=start, end_date=end), field)
 
 
-@pytest.mark.parametrize("compare_type", COMPARISONS)
-@pytest.mark.parametrize("field, start, end", OUTSIDE[3:])
-def test_the_trend_refuses_them_under_every_comparison(admin_client, compare_type, field, start, end):
-    """All three answered 500 under every comparison, year 1 stepping off
-    the calendar its own way under each: a year, a month or a period back."""
-    r = admin_client.get("/api/revenue/trend", params={
-        "start_date": start, "end_date": end, "compare_type": compare_type})
-    _refused_naming(r, field)
-
-
 # The window's own edges, and a backwards range across all of it: every
-# comparison and per-day loop they start stays on the calendar. Then 29
+# earlier period and per-day loop they start stays on the calendar. Then 29
 # February at either end of a range and alone, which the marketing report and
 # its CSV answered 500: their year ago was `date.replace(year=...)`.
 INSIDE = [
@@ -314,20 +296,11 @@ def test_dates_inside_the_window_are_answered(admin_client, endpoint, start, end
     assert r.status_code == 200, r.text
 
 
-@pytest.mark.parametrize("compare_type", COMPARISONS)
-@pytest.mark.parametrize("start, end", INSIDE)
-def test_the_trend_answers_them_under_every_comparison(admin_client, compare_type, start, end):
-    _needs_postgres("/api/revenue/trend")
-    r = admin_client.get("/api/revenue/trend", params={
-        "start_date": start, "end_date": end, "compare_type": compare_type})
-    assert r.status_code == 200, r.text
-
-
 FEBRUARY_2024 = {"start_date": "2024-02-01", "end_date": "2024-02-29"}
 
 
 def test_the_marketing_report_takes_29_february_a_year_back_to_the_28th(admin_client):
-    """The same dates a year back, as the trend's year ago has always taken
+    """The same dates a year back, as the chart's year ago has always taken
     them; the previous period is the 29 days before, as it was."""
     _needs_postgres("/api/reports/marketing-summary")
     r = admin_client.get("/api/reports/marketing-summary", params=FEBRUARY_2024)
@@ -346,13 +319,13 @@ def test_the_marketing_csv_labels_29_february_a_year_back_as_the_28th(admin_clie
 
 @pytest.fixture
 def gold_cell():
-    """One retail roll-up cell in Postgres's Gold, where the trend reads it
+    """One retail roll-up cell in Postgres's Gold, where the cards read it
     since step 14's S14-06, taken out again afterwards."""
     import asyncio
 
     import asyncpg
 
-    _needs_postgres("/api/revenue/trend")
+    _needs_postgres("/api/summary")
     day = date(2026, 1, 7)
 
     async def run(*statements):
@@ -375,23 +348,25 @@ def gold_cell():
 
 class TestValidInputAnswersAsBefore:
     def test_a_forgiven_form_answers_as_its_iso_spelling(self, admin_client, gold_cell):
-        forgiven = admin_client.get("/api/revenue/trend", params={
+        forgiven = admin_client.get("/api/summary", params={
             "start_date": "2026-1-5", "end_date": "2026-01- 9"})
-        iso = admin_client.get("/api/revenue/trend", params={
+        iso = admin_client.get("/api/summary", params={
             "start_date": "2026-01-05", "end_date": "2026-01-09"})
         assert forgiven.status_code == iso.status_code == 200
         assert forgiven.json() == iso.json()
-        assert forgiven.json()["labels"] == ["05.01", "06.01", "07.01", "08.01", "09.01"]
-        assert forgiven.json()["revenue"][2] == 1234.5
+        assert (forgiven.json()["startDate"], forgiven.json()["endDate"]) == (
+            "2026-01-05", "2026-01-09")
+        assert forgiven.json()["totalRevenue"] == 1234.5
 
     def test_a_range_of_exactly_the_cap_is_answered(self, admin_client):
-        _needs_postgres("/api/revenue/trend")
+        """One entry a day, which is what the cap is there to bound."""
+        _needs_postgres("/api/customers/insights")
         start = date(2016, 1, 1)
         end = start + timedelta(days=MAX_RANGE_DAYS - 1)
-        r = admin_client.get("/api/revenue/trend", params={
+        r = admin_client.get("/api/customers/insights", params={
             "start_date": start.isoformat(), "end_date": end.isoformat()})
         assert r.status_code == 200
-        assert len(r.json()["labels"]) == MAX_RANGE_DAYS
+        assert len(r.json()["aovTrend"]["labels"]) == MAX_RANGE_DAYS
 
     @pytest.mark.parametrize("path", ["/api/traffic/transactions",
                                       "/api/traffic/utm-campaigns"])

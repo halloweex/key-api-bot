@@ -5,10 +5,10 @@ nginx/rust/routes.conf names a location, nothing anybody is answered changes.
 The service starts in a profile the Python deploy never names, nginx reaches it
 by a name resolved per request, so nginx starts with or without it, and the
 include that routes to it names the trend alone, switched on the owner's yes
-(the Rust plan, revision 3, step 5). When a route is listed, the service
-reads as `ks_rust_api`, answers from an image built without the test clock,
-and answers alone: what it says reaches the page as it said it, and when it
-says nothing nginx gives the app's own 503, never web's answer.
+(the Rust plan, revision 3, step 5) and the one route web has no copy of. When
+a route is listed, the service reads as `ks_rust_api`, answers from an image
+built without the test clock, and answers alone: what it says reaches the page
+as it said it, and when it says nothing nginx gives the app's own 503.
 
 The behaviour itself was rehearsed with real containers — nginx 1.31, the
 service built from Dockerfile.rust, uvicorn serving `web.main.app`, one
@@ -37,11 +37,7 @@ SERVER = (RUST_DIR / "server.conf").read_text()
 PROXY = (RUST_DIR / "proxy.conf").read_text()
 DOCKERFILE = (REPO / "Dockerfile.rust").read_text()
 RUST_SRC = REPO / "rust" / "crates" / "ks-api" / "src"
-# The trend's filters switch, as proxy.conf sends it to the pilot.
-FILTERS_HEADER = "proxy_set_header X-Pilot-Filters $rust_trend_filters;"
 TREND_LINE = "location = /api/revenue/trend { include /etc/nginx/rust/proxy.conf; }"
-SWITCHED_TREND_LINE = ("location = /api/revenue/trend { set $rust_trend_filters serve; "
-                       "include /etc/nginx/rust/proxy.conf; }")
 
 
 def _directives(text: str) -> str:
@@ -81,14 +77,28 @@ class TestOnlyTheTrendIsSwitched:
     def test_routes_conf_names_the_trend_alone(self):
         """The one promise the rest depends on: as merged, this file routes
         the trend's exact location and nothing else, so every other request
-        still goes to web through nginx.conf. A second route is a second yes.
-        Its filters are switched on (the owner's yes of 2026-12-06)."""
-        assert _directives(ROUTES) == SWITCHED_TREND_LINE, _directives(ROUTES)
+        still goes to web through nginx.conf. A second route is a second
+        yes."""
+        assert _directives(ROUTES) == TREND_LINE, _directives(ROUTES)
 
-    def test_the_line_it_documents_is_the_one_proxy_conf_serves(self):
-        """The commented example is what an operator copies when switching."""
-        assert TREND_LINE in ROUTES
-        assert SWITCHED_TREND_LINE.replace("set $rust_trend_filters serve; ", "") == TREND_LINE
+    def test_every_route_web_has_no_copy_of_is_switched(self):
+        """`tests/rust_owned_routes.py` declares them. A line lost here is a
+        404 for everybody who asks: web cannot answer in the service's
+        place."""
+        from tests.rust_owned_routes import ROUTES as DECLARED
+
+        switched = re.findall(r"^location = (\S+) \{", _directives(ROUTES), re.MULTILINE)
+        assert DECLARED and set(switched) >= {route.path for route in DECLARED}
+
+    def test_and_goes_to_the_service_on_a_laptop_too(self):
+        """Vite gives a request to the first entry that matches it, so theirs
+        stand ahead of `/api`, which is the app's."""
+        from tests.rust_owned_routes import ROUTES as DECLARED
+
+        vite = (REPO / "web" / "frontend" / "vite.config.ts").read_text()
+        entries = re.findall(r"^\s+'(/\S*)': \{\s+target: '(\S+)'", vite, re.MULTILINE)
+        service = [(route.path, "http://localhost:8090") for route in DECLARED]
+        assert entries[:len(service) + 1] == [*service, ("/api", "http://localhost:8080")]
 
     def test_the_always_included_part_routes_nothing(self):
         """server.conf is included whatever routes.conf says, so a location
@@ -97,41 +107,6 @@ class TestOnlyTheTrendIsSwitched:
         assert re.findall(r"^\s*location\s+(\S+)", _directives(SERVER), re.MULTILINE) == [
             "@rust_unavailable"
         ]
-
-
-class TestTheTrendFiltersSwitch:
-    """The trend's header filters (a category, a brand, a promocode, source 3)
-    are the service's whatever nginx says. It used to need the word:
-    proxy.conf sends `X-Pilot-Filters` from a variable server.conf leaves
-    empty and routes.conf sets on the trend, the owner's yes of 2026-12-06.
-    It goes on doing so, because a deploy reloads nginx minutes before it
-    replaces the service, and the image from before this one answers a
-    filtered request with a 501 without it. Rehearsed with nginx 1.31 and the
-    real files: whatever a client sends, the service sees one `serve`."""
-
-    def test_proxy_conf_sends_it_from_the_variable_alone(self):
-        assert _headers(PROXY).count(FILTERS_HEADER) == 1
-        assert not [h for h in _headers(PROXY)
-                    if "x-pilot-filters" in h.lower() and h != FILTERS_HEADER]
-
-    def test_server_conf_leaves_it_empty(self):
-        assert 'set $rust_trend_filters "";' in _directives(SERVER)
-
-    def test_routes_conf_switches_them_on_the_trend_alone(self):
-        """The owner's yes of 2026-12-06, after three clean evenings of their
-        shadow: the trend's line sets the variable, and no other line does."""
-        directives = _directives(ROUTES).splitlines()
-        assert SWITCHED_TREND_LINE in directives
-        assert sum("rust_trend_filters" in line for line in directives) == 1
-
-    def test_the_service_reads_no_such_header(self):
-        for path in sorted(RUST_SRC.rglob("*.rs")):
-            assert "pilot-filters" not in path.read_text().lower(), path
-
-    def test_the_shadow_sends_the_same(self):
-        from core import rust_trend_shadow as shadow
-
-        assert (shadow.FILTERS_HEADER.lower(), shadow.FILTERS_SERVE) == ("x-pilot-filters", "serve")
 
 
 class TestNginxStartsWithOrWithoutThePilot:
@@ -171,8 +146,8 @@ def _unavailable() -> str:
 
 class TestTheServiceAnswersAlone:
     def test_web_is_never_asked_instead(self):
-        """Nothing in the switched part names web. Read off the directives:
-        the comments say who web is."""
+        """Nothing in the switched part names web, which has no copy to answer
+        with. Read off the directives: the comments say who web is."""
         for name, text in (("server.conf", SERVER), ("proxy.conf", PROXY),
                            ("routes.conf", ROUTES)):
             assert "web" not in _directives(text), name
@@ -218,8 +193,7 @@ class TestTheServiceAnswersAlone:
         to `expires -1` on 2026-11-20, and a switched route would have kept the
         browser's minute of cache that change removed."""
         api = _block(NGINX_CONF, "location /api/")
-        # The filters switch goes to the service alone (TestTheTrendFiltersSwitch).
-        assert [h for h in _headers(PROXY) if h != FILTERS_HEADER] == _headers(api)
+        assert _headers(PROXY) == _headers(api)
         expires = re.findall(r"^expires .+;$", _directives(api), re.MULTILINE)
         assert len(expires) == 1, expires
         assert re.findall(r"^expires .+;$", _directives(PROXY), re.MULTILINE) == expires

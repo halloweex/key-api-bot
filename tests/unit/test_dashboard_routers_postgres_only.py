@@ -1,9 +1,9 @@
 """Step 14's S14-06: the dashboard asks Postgres and nothing else.
 
 `_dashboard_run` (the doughnut, the returns list, the subcategories, the
-three that left `gold_daily_products`, the customer block), the two Gold
-primitives (`_pg_gold_summary`, `_pg_gold_series`), the Silver escapes of
-`/api/summary` and `/api/revenue/trend` (`_pg_silver`) and the managers
+three that left `gold_daily_products`, the customer block), the Gold
+primitive of the cards (`_pg_gold_summary`), the Silver escapes of
+`/api/summary` (`_pg_silver`) and the managers
 screen's year (`get_manager_sales_365d`) each used to choose an engine by a
 `KS_READ_*` switch (`KS_READ_DASHBOARD`, `KS_READ_GOLD`, `KS_READ_SILVER`),
 ask `read_fallback.no_address` about it, try Postgres, and on a failure call
@@ -27,8 +27,9 @@ without a database:
   the log, the cause names the DSN now;
 - junk in any of the three variables starts web and imports every module
   (rule 3 of the plan);
-- the shape of what the card row and the chart receive: the summary's seven
-  keys, and the trend's labels, series, datasets, comparison and measure.
+- the shape of what the card row receives: the summary's seven keys. The
+  chart's is the Rust service's to answer, and recorded whole
+  (`tests/integration/test_rust_pilot_trend.py`).
 
 The numbers are `tests/integration/test_dashboard_two_engines.py`'s, against a
 real Postgres and literals DuckDB answered before its side went; every route
@@ -165,35 +166,15 @@ DASHBOARD_READS = (
     ("get_summary_stats", {"category_id": 1, "sales_type": "all"}),
     ("get_summary_stats", {"brand": "BrandA", "sales_type": "b2b"}),
     ("get_summary_stats", {"promocode": "SAVE10", "source_id": 5, "sales_type": "all"}),
-    ("get_revenue_trend", {}),
-    ("get_revenue_trend", {"sales_type": "all"}),
-    ("get_revenue_trend", {"sales_type": "b2b"}),
-    ("get_revenue_trend", {"sales_type": "internal"}),
-    ("get_revenue_trend", {"source_id": 1}),
-    ("get_revenue_trend", {"source_id": 4, "sales_type": "all"}),
-    ("get_revenue_trend", {"source_id": 3}),
-    ("get_revenue_trend", {"source_id": 5}),
-    ("get_revenue_trend", {"source_id": 5, "sales_type": "all"}),
-    ("get_revenue_trend", {"compare_type": "month_ago"}),
-    ("get_revenue_trend", {"compare_type": "year_ago"}),
-    ("get_revenue_trend", {"include_comparison": False}),
-    ("get_revenue_trend", {"granularity": "monthly"}),
-    ("get_revenue_trend", {"category_id": 1}),
-    ("get_revenue_trend", {"brand": "BrandA"}),
-    ("get_revenue_trend", {"brand": "Unknown"}),
-    ("get_revenue_trend", {"promocode": "NOPE"}),
-    ("get_revenue_trend", {"promocode": "SAVE10"}),
-    ("get_revenue_trend", {"brand": "BrandA", "promocode": "SAVE10"}),
-    ("get_revenue_trend", {"brand": "BrandA", "source_id": 1}),
-    ("get_revenue_trend", {"category_id": 1, "sales_type": "all"}),
-    ("get_revenue_trend", {"brand": "BrandA", "compare_type": "year_ago"}),
-    ("get_revenue_trend", {"brand": "BrandA", "include_comparison": False}),
-    ("get_revenue_trend", {"promocode": "SAVE10", "compare_type": "month_ago"}),
-    # The trend's bars split into returning and new customers.
+    # The chart's bars split into returning and new customers, and its money
+    # by each filter alone and together.
     ("get_revenue_customer_split", {}),
     ("get_revenue_customer_split", {"sales_type": "all"}),
     ("get_revenue_customer_split", {"source_id": 3}),
+    ("get_revenue_customer_split", {"source_id": 5, "sales_type": "all"}),
     ("get_revenue_customer_split", {"brand": "BrandA"}),
+    ("get_revenue_customer_split", {"brand": "Unknown"}),
+    ("get_revenue_customer_split", {"brand": "BrandA", "promocode": "SAVE10"}),
     ("get_revenue_customer_split", {"category_id": 1}),
     ("get_revenue_customer_split", {"promocode": "SAVE10"}),
     ("get_revenue_customer_split", {"granularity": "monthly"}),
@@ -300,14 +281,11 @@ class TestEveryReadRefusesWhilePostgresIsDown:
 
 SUMMARY_KEYS = {"totalOrders", "totalRevenue", "avgCheck", "totalReturns",
                 "returnsRevenue", "startDate", "endDate"}
-DATASET_KEYS = {"label", "data", "borderColor", "backgroundColor", "fill",
-                "tension", "borderWidth"}
-
 
 class TestTheShape:
-    """What the card row and the chart receive, held apart from the numbers:
-    one key gone or renamed and the frontend draws a blank, with no number
-    in any literal changing to say so."""
+    """What the card row receives, held apart from the numbers: one key gone
+    or renamed and the frontend draws a blank, with no number in any literal
+    changing to say so."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kwargs", [{}, {"source_id": 1}, {"source_id": 3},
@@ -324,42 +302,3 @@ class TestTheShape:
         assert set(out) == SUMMARY_KEYS
         assert (out["startDate"], out["endDate"]) == ("2026-08-01", "2026-08-03")
         assert all(isinstance(out[k], int) for k in ("totalOrders", "totalReturns"))
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("kwargs,measure", [
-        ({}, "revenue"), ({"source_id": 5}, "revenue"), ({"promocode": "X"}, "revenue"),
-        ({"brand": "BrandA"}, "goods_value"), ({"category_id": 1}, "goods_value"),
-    ], ids=["gold", "order_grain_source", "order_grain_promocode", "brand", "category"])
-    async def test_the_trend_with_its_comparison(self, store, monkeypatch, kwargs, measure):
-        rows = [(D1, 100.0, 1), (D2, 50.0, 2)]
-        monkeypatch.setattr("core.pg_gold_read.fetch_series", AsyncMock(return_value=rows))
-        monkeypatch.setattr("core.pg_silver_read.fetch", AsyncMock(return_value=rows))
-        monkeypatch.setattr("core.pg_lookups_read.fetch", AsyncMock(return_value=[(1,)]))
-
-        out = await store.get_revenue_trend(D1, D2, **kwargs)
-
-        assert set(out) == {"labels", "revenue", "orders", "datasets", "measure",
-                            "comparison"}
-        assert out["measure"] == measure
-        assert out["labels"] == ["01.08", "02.08", "03.08"]
-        assert out["revenue"] == [100.0, 0, 50.0] and out["orders"] == [1, 0, 2]
-        this, previous = out["datasets"]
-        assert set(this) == DATASET_KEYS and this["label"] == "This Period"
-        assert set(previous) == DATASET_KEYS | {"borderDash"}
-        assert previous["label"] == "Previous Period"
-        comparison = out["comparison"]
-        assert set(comparison) == {"labels", "revenue", "orders", "period", "totals"}
-        assert comparison["period"] == {"start": "2026-07-29", "end": "2026-07-31",
-                                        "type": "previous_period"}
-        assert set(comparison["totals"]) == {"current", "previous", "growth_percent"}
-
-    @pytest.mark.asyncio
-    async def test_the_trend_without_its_comparison_asks_one_period(
-        self, store, monkeypatch,
-    ):
-        series = AsyncMock(return_value=[])
-        monkeypatch.setattr("core.pg_gold_read.fetch_series", series)
-        out = await store.get_revenue_trend(D1, D2, include_comparison=False)
-        assert set(out) == {"labels", "revenue", "orders", "datasets", "measure"}
-        assert len(out["datasets"]) == 1
-        assert series.await_count == 1

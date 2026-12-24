@@ -866,28 +866,6 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
-        # Job: the Rust trend in shadow (the Rust plan, revision 3, step 4).
-        # The page's trend requests are asked of web itself and of
-        # ks-rust-api, on production's data, and the answers are compared
-        # byte for byte. It runs once a Kyiv day, in the evening: attempts at
-        # 20:40, 21:40 and 22:40, and the first that asks everything, or finds
-        # something, journals layer `rust_trend_shadow`. Stands down without
-        # KS_RUST_API_URL. WARN only, read in the 09:00 digest
-        # (core/rust_trend_shadow.py).
-        from core.rust_trend_shadow import (
-            ATTEMPT_HOURS as TREND_SHADOW_HOURS,
-            ATTEMPT_MINUTE as TREND_SHADOW_MINUTE,
-        )
-        self._add_job(
-            job_id="rust_trend_shadow_check",
-            name="Rust shadow: the trend compared",
-            description="Ask web and ks-rust-api the page's trend requests and compare the answers",
-            func=self._run_rust_trend_shadow_check,
-            trigger=CronTrigger(hour=TREND_SHADOW_HOURS, minute=TREND_SHADOW_MINUTE),
-            max_instances=1,
-            coalesce=True,
-        )
-
         # Job: the bound of the journal the Rust worker's batches go through
         # (`core/k2_journal.py` says what stays): nightly, at a minute no
         # other job has. A night missed to a deploy is the next one's; two
@@ -1573,18 +1551,6 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await run_nightly()
-
-    async def _run_rust_trend_shadow_check(self) -> Dict[str, Any]:
-        """The page's trend requests asked of web and of the Rust pilot, compared.
-
-        Never raises, `_run_rust_shadow_check`'s contract: the shadow is
-        optional, and its faults are the run's result, not the scheduler's
-        failure history.
-        """
-        from core.rust_trend_shadow import run_daily
-
-        with correlation_context():
-            return await run_daily()
 
     async def _run_k2_journal_trim(self) -> Dict[str, Any]:
         """The К2 journal's bound (`core.k2_journal.trim`). No heavy lock: it
@@ -3891,10 +3857,6 @@ class BackgroundScheduler:
             from core import ch_rust_shadow
             if await ch_rust_shadow.journals_nightly():
                 layers.append(ch_rust_shadow.LAYER)
-            # The Rust trend's daily comparison, while there is a pilot to ask.
-            from core import rust_trend_shadow
-            if rust_trend_shadow.configured():
-                layers.append(rust_trend_shadow.LAYER)
             # К3's nightly verdict, while the shadow runs.
             from core import rust_k3_shadow
             if await rust_k3_shadow.journals_nightly():

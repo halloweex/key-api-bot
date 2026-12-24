@@ -538,16 +538,10 @@ for _key in _captures.conditions():
 # The Rust pilot's watch on the integrity layer, four WARN lines of the 09:00
 # digest (`rust_pilot_unreachable`, `_not_ready`, `_unwatched`,
 # `_handover_share`), went when nginx stopped handing its requests to web: the
-# canary pages for the service now (`trend_service_down` above). The names are
-# not reused (rule 15).
-
-# The Rust trend in shadow (core/rust_trend_shadow.py): three conditions on
-# its own layer, WARN, a line in the 09:00 digest and never a page. Read off
-# the module that files them.
-from core import rust_trend_shadow as _trend_shadow  # noqa: E402
-
-for _key in _trend_shadow.CONDITIONS:
-    REGISTRY[_key] = _c(_trend_shadow.CLEARS[_key])
+# canary pages for the service now (`trend_service_down` above). The evening's
+# comparison of its answers with web's, `rust_trend_differs`, `_handed_over`
+# and `_unwatched`, went with web's copy of the route. The names are not reused
+# (rule 15).
 
 # The batches handed to the Rust worker: raised by the hand-over
 # (core/k2_executor.py), and filed by the integrity job, WARN, for the 09:00

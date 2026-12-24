@@ -303,16 +303,22 @@ class TestCompare:
 
 def test_every_route_is_a_get_the_app_serves_with_parameters_it_declares():
     """A 404 or a 422 fingerprints an error page: every route in the table is
-    a GET route of the real app, and every query parameter one it reads —
+    a GET route of the real app, or one the Rust service answers in its place
+    (`tests/rust_owned_routes.py`), and every query parameter one it reads —
     directly or through a dependency. Mutation: misspell a path or a
     parameter."""
+    from types import SimpleNamespace
+
     from tests.routes_helper import iter_endpoints, query_param_names
+    from tests.rust_owned_routes import ROUTES
     from web.main import app
 
     # Through the helper, never `app.routes`: on fastapi 0.141 that list holds
     # the included routers, not their routes, and `get_flat_dependant` is not
     # exported (this test failed in CI and the gate on exactly that).
-    served = {e.path: query_param_names(e) for e in iter_endpoints(app) if "GET" in e.methods}
+    served = {e.path: query_param_names(e)
+              for owner in (app, SimpleNamespace(routes=ROUTES)) for e in iter_endpoints(owner)
+              if "GET" in e.methods}
     for row in fp.routes(date(2026, 8, 1), date(2026, 8, 31)):
         path, _, query = row["url"].partition("?")
         assert path in served, row

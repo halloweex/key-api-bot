@@ -1,21 +1,61 @@
-//! `GET /api/revenue/trend`: the route (`web/routes/api/analytics.py`), the
-//! service and `RevenueMixin.get_revenue_trend`, folded into one function,
-//! with the stored forecast laid over it.
+//! `GET /api/revenue/trend`: the dashboard's chart. A bar a day, or a month,
+//! the comparison drawn under the bars, and the stored forecast over the days
+//! ahead.
 //!
 //! WHAT IT READS
 //!
-//! Gold, where the store reads Gold: no category, no brand, no promocode, and
-//! a source Gold is asked about (none, 1, 2, 4 or the offline store, 7) — and
-//! only there the forecast overlay, read from `app.revenue_predictions` as
-//! the route reads it. Under a header filter, Silver, where the store reads
-//! Silver: the order lines for a category or a brand (the value of the goods,
-//! `measure: goods_value`), whole orders for a promocode or source 3.
+//! Gold for what Gold answers: no category, no brand, no promocode, and a
+//! source it is asked about (`GOLD_SOURCES`), or none. Under a header filter,
+//! Silver: the order lines for a category or a brand, whole orders for a
+//! promocode or another source. The chart's period and the one beside it come
+//! from one of the two, or the growth badge would be a ratio between two
+//! questions. The forecast is read from `app.revenue_predictions`, and only
+//! with no filter at all.
 //!
 //! A read that fails is the 503 naming its surface (`crate::outage`): the
-//! trend's own reads `dashboard`, the category's tree `lookups`, as the store
-//! names them. The one read whose failure costs less than the chart is the
-//! stored forecast's: the route drops the overlay on any error, and so does
-//! this.
+//! chart's own reads `dashboard`, the category's tree `lookups`, as the app
+//! names the filter bar's. The one read whose failure costs less than the
+//! chart is the forecast's: the chart is drawn without it.
+//!
+//! TWO MEASURES, AND THE ANSWER SAYS WHICH
+//!
+//! A category or a brand selects part of an order, and `grand_total` cannot be
+//! split by it: the answer is the value of the goods sold, `SUM(line_amount)`,
+//! under `measure: goods_value`. It is counted honestly (the owner's ruling
+//! of 2026-08-23): all goods of the brand across every order of the period,
+//! whatever the customer paid with. These figures go to suppliers. A
+//! promocode, a source or a sales type selects whole orders: the answer is the
+//! money they brought in, `SUM(grand_total)`, under `measure: revenue`.
+//!
+//! The two do not add up to each other and are not meant to. Nearly all of
+//! the distance is gift certificates, whose goods were paid for when the
+//! certificate was sold (`pg_headline_vs_line_items`,
+//! `core/pg_warehouse_dq.py`). Until that ruling a promocode changed the
+//! measure too, and nothing in the answer said so.
+//!
+//! THE COMPARISON IS THE WHOLE PERIOD'S (the owner's decision of 2026-11-12)
+//!
+//! This month and this week end today and are drawn to their last day. The
+//! window under them is the one beside the whole period, laid out by position,
+//! day `i` under day `i`, and the growth badge adds up the days through today
+//! on both sides: this week's Monday to Thursday stands beside last week's.
+//! The whole history carries no comparison, having nothing before it, and
+//! neither does a monthly answer: a month has no counterpart in a window of as
+//! many days.
+//!
+//! THE FORECAST IS THE STORED ONE (the owner's decision of 2026-11-04)
+//!
+//! No request runs the model. The days ahead show what the last training
+//! stored, Monday's or Thursday's: retail alone, today to sixty days on, with
+//! the day and the metrics of the training that made them. Running it on the
+//! request rebuilt the features of every day of the range on the one thread
+//! training waits for too. The badge over the chart is what the bars add up
+//! to, so today's sales so far are not counted again inside its forecast.
+//!
+//! The rules above are said in small examples by `tests/trend_rules.rs`. The
+//! Python app answered this route until its copy was deleted;
+//! `tests/integration/test_rust_pilot_trend.py` holds this one to what it
+//! answered, recorded, and to the app's other answers over the same orders.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -29,13 +69,15 @@ use crate::period::{self, Raised, Refused};
 use crate::pyrt::{PyNum, py_sum, round_float, round_num};
 use crate::validate;
 
-/// `RevenueMixin._GOLD_SOURCE_IDS`: the sources DuckDB's Gold had a column
-/// for, and the offline store (7), read from Gold's fine rows from its first
-/// day (the owner's decision of 2026-11-15) — the sources the Postgres reader
-/// is allowed to answer.
+/// The sources read from Gold: `RevenueMixin._GOLD_SOURCE_IDS`, the list the
+/// cards go by. DuckDB's Gold had a column for three of them, and the offline
+/// store (7) is on it from its first day (the owner's decision of 2026-11-15).
+/// Opencart (3), the other source the route takes, is read from Silver's whole
+/// orders, which measure the same.
 const GOLD_SOURCES: [i32; 4] = [1, 2, 4, 7];
 
-/// One row of `fetch_series`: `(date, float(revenue), int(orders_count))`.
+/// One day of the series, as Gold or Silver holds it; a day with no row is
+/// absent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DayRow {
     pub date: NaiveDate,
@@ -43,8 +85,8 @@ pub struct DayRow {
     pub orders: i64,
 }
 
-/// `core.prediction_service.FORECAST_HORIZON_DAYS`: how far ahead a stored
-/// forecast is shown.
+/// `core.prediction_service.FORECAST_HORIZON_DAYS`: how far ahead a training
+/// stores its forecast, and where the page's date picker stops.
 const FORECAST_HORIZON_DAYS: i64 = 60;
 
 /// One row of `get_stored_forecast`'s statement, as Postgres holds it:
@@ -59,9 +101,8 @@ pub struct PredictionRow {
     pub created_at: Option<DateTime<Utc>>,
 }
 
-/// What the store's Silver branch filters on, as it binds it: whole orders
-/// (`_build_silver_orders_revenue_query`) unless `lines` asks for the order
-/// lines (`_build_silver_products_revenue_query`).
+/// What a read of Silver filters on: whole orders, unless `lines` asks for the
+/// order lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SilverFilter {
     /// As validated; `all` adds no predicate.
@@ -126,14 +167,14 @@ pub trait Gold: Sync {
     ) -> impl Future<Output = Result<Vec<i32>, ReadError>> + Send;
 }
 
-/// Every way the Python app answers this route other than 200.
+/// Every way this route answers other than 200, each in the app's words.
 #[derive(Debug)]
 pub enum Failure {
     /// FastAPI's 422: a typed parameter did not parse.
     Unprocessable(Vec<FieldError>),
-    /// The route's `HTTPException(400, str(ValidationError))`.
+    /// The app's `HTTPException(400, str(ValidationError))`.
     BadRequest(String),
-    /// Python raised outside its handlers: the app's catch-all 500.
+    /// A date stepped off the calendar: the app's catch-all 500.
     Raised(&'static str),
     /// A read failed: the 503 naming the surface behind it.
     Unavailable(&'static str, ReadError),
@@ -147,8 +188,7 @@ impl From<Raised> for Failure {
     }
 }
 
-/// `parse_period` sits inside the route's `try` since #308: its
-/// `ValidationError` is the route's 400 like any validator's.
+/// A period refused is a 400 like any validator's.
 impl From<Refused> for Failure {
     fn from(refused: Refused) -> Self {
         match refused {
@@ -198,8 +238,7 @@ struct Comparison<'a> {
     totals: Totals,
 }
 
-/// The response, in the order Python's dict was built — the bytes match
-/// orjson's, not just the parsed value.
+/// The response, its keys in the order the app gave them.
 #[derive(Serialize)]
 struct Body<'a> {
     labels: &'a [String],
@@ -231,8 +270,8 @@ struct Metrics {
     wape: PyNum,
 }
 
-/// `get_range_forecast`'s dict once `stack_forecast_on_actuals` updated it:
-/// its own keys where they were, `actual_to_date` added last.
+/// The stored forecast of the days drawn, and the badge over the chart:
+/// `actual_to_date`, what is left to come, and their sum.
 #[derive(Serialize)]
 struct Forecast {
     predicted_remaining: PyNum,
@@ -277,19 +316,18 @@ fn iso(date: NaiveDate) -> String {
     date.format("%Y-%m-%d").to_string()
 }
 
-/// `last_day_of_period`'s month: `(start.replace(day=28) + timedelta(4))
-/// .replace(day=1) - timedelta(1)`.
+/// The month's last day: four days past any 28th is the next month, and the
+/// day before that month's first is this one's last.
 fn last_day_of_month(day: NaiveDate) -> Result<NaiveDate, Raised> {
     let late = period::add_days(day.with_day(28).expect("every month has a 28th"), 4)?;
     period::add_days(late.with_day(1).expect("every month has a first day"), -1)
 }
 
-/// `dashboard_service.fit_trend`: lay the trend out over the days the chart
-/// draws. The forecast's days past the series come after it, at zero
-/// revenue and orders; beside every day the comparison holds the day at the
-/// same position of its window — day `d` beside position `d − start` — so
-/// the window, which runs over the whole period, is cut back to the days
-/// drawn, and a position past it draws 0.
+/// Lay the series out over the days the chart draws. The forecast's days past
+/// it come after it, at zero revenue and orders; beside every day the
+/// comparison holds the day at the same position of its window — day `d`
+/// beside position `d − start` — so the window, which runs over the whole
+/// period, is cut back to the days drawn, and a position past it draws 0.
 fn fit_trend(
     labels: &mut Vec<String>,
     revenue: &mut Vec<PyNum>,
@@ -327,11 +365,10 @@ fn fit_trend(
     }
 }
 
-/// `get_range_forecast(start, period_end)` with the badge
-/// `stack_forecast_on_actuals` lays over the series, and the forecast's
-/// days; None where the route answers without an overlay — among them any
-/// failure to read it, which the route's `except` turns into a chart without
-/// one.
+/// The stored forecast of the period's days from today on, with the badge over
+/// the chart, and those days. None where the chart is drawn without one: no day
+/// of the period in the window, nothing stored for it — any sales type but
+/// retail, the only one trained — or a failure to read it.
 async fn stored_forecast<G: Gold>(
     gold: &G,
     start: NaiveDate,
@@ -340,7 +377,7 @@ async fn stored_forecast<G: Gold>(
     sales_type: &str,
     series: &[PyNum],
 ) -> Option<(Forecast, Vec<NaiveDate>)> {
-    // Today included: its full-day forecast stacks on its actual so far.
+    // Today included: the bar shows what its forecast adds to its sales so far.
     let first = start.max(today);
     let horizon = period::add_days(today, FORECAST_HORIZON_DAYS).ok()?;
     let last = period_end.min(horizon);
@@ -354,8 +391,7 @@ async fn stored_forecast<G: Gold>(
             return None;
         }
     };
-    // `float(None)` raises on a day stored without a forecast, and the
-    // overlay goes with it.
+    // One day stored without a forecast, and there is none to show.
     let Some(values) = rows
         .iter()
         .map(|row| row.revenue)
@@ -371,8 +407,9 @@ async fn stored_forecast<G: Gold>(
         _ => PyNum::Int(0),
     };
 
-    // `stack_forecast_on_actuals`: a day stands at its actual, a forecast
-    // day at the larger of its actual and its forecast.
+    // The badge is what the bars add up to: a day stands at its actual, a day
+    // with a forecast at the larger of the two, as the page stacks them
+    // (`useRevenueTrendChartData`).
     let mut actual: HashMap<NaiveDate, f64> = HashMap::new();
     let mut actuals = Vec::with_capacity(series.len());
     for (i, value) in series.iter().enumerate() {
@@ -457,26 +494,23 @@ pub async fn revenue_trend<G: Gold>(
         today,
     )?;
 
-    // The store's two decisions: a category or a brand reads the order
-    // lines, and Gold answers only what has no line-level filter, no
-    // promocode and a source it is asked about.
+    // A category or a brand reads the order lines, and Gold answers only what
+    // has no line-level filter, no promocode and a source it is asked about.
     let use_lines = category.is_some() || brand.is_some();
     let gold_can_answer =
         promocode.is_none() && source_id.is_none_or(|s| GOLD_SOURCES.contains(&s));
-    // The route attempts its forecast with no filter of any kind.
+    // The forecast is of all of a sales type: no filter of any kind.
     let unfiltered = !use_lines && promocode.is_none() && source_id.is_none();
 
     // A monthly answer and the whole history carry no comparison
-    // (`has_comparison`, on the period as sent). The window is computed
-    // first all the same, before any read, as `get_revenue_trend` does since
-    // step 14: a window that overflows answers 500 before a read that fails
-    // could answer 503.
+    // (`has_comparison`, on the period as sent). The window is computed first
+    // all the same, before any read: one that overflows answers 500 before a
+    // read that fails could answer 503.
     let monthly = q.granularity == "monthly";
     let include_comparison = q.period.as_deref() != Some("all_time") && !monthly;
     // This month and this week end today, and the chart draws them to their
     // last day: the comparison is the whole period's, day by day, and the
-    // growth badge counts the days through today on both sides
-    // (`last_day_of_period`, the owner's decision of 2026-11-12).
+    // growth badge counts the days through today on both sides.
     let period_end = match q.period.as_deref() {
         Some("month") => last_day_of_month(start)?,
         Some("week") => period::add_days(start, 6)?,
@@ -584,8 +618,7 @@ pub async fn revenue_trend<G: Gold>(
         day = period::add_days(day, 1)?;
     }
 
-    // The totals add up the positions through today on both sides
-    // (`through`, which the route always passes).
+    // The totals add up the positions through today on both sides.
     let counted = usize::try_from(through.signed_duration_since(start).num_days() + 1)
         .unwrap_or(0)
         .min(revenue.len());
@@ -598,9 +631,8 @@ pub async fn revenue_trend<G: Gold>(
         PyNum::Int(0)
     };
 
-    // The route's forecast overlay, attempted under exactly its condition:
-    // the stored forecast of the period's days from today on, stacked on the
-    // series before the days ahead are appended to it.
+    // The forecast, where the period has a day ahead: read and stacked on the
+    // series before those days are appended to it.
     let current_period = matches!(q.period.as_deref(), Some("month" | "week"));
     let mut forecast = None;
     let mut forecast_days = Vec::new();
@@ -652,9 +684,6 @@ pub async fn revenue_trend<G: Gold>(
         .into_iter()
         .flatten()
         .collect(),
-        // Which of the store's two measures the numbers are: the value of
-        // the goods under a line-level filter, the money that came in
-        // otherwise.
         measure: if use_lines { "goods_value" } else { "revenue" },
         granularity: monthly.then_some("monthly"),
         comparison: include_comparison.then_some(Comparison {
@@ -936,7 +965,7 @@ mod tests {
             assert!(ask(&store, query).await.is_ok(), "{query}");
             assert!(store.asked.lock().unwrap().is_empty(), "{query}");
         }
-        // …and the forecast flag where Python would not attempt one.
+        // …and the forecast flag where the period has no day ahead.
         assert!(
             ask(&gold(), "period=last_month&include_forecast=true")
                 .await
@@ -956,7 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_level_filter_reads_the_lines_with_what_python_binds() {
+    fn a_line_level_filter_reads_the_lines_with_every_other_filter() {
         let (b, filters) = asked(
             "start_date=2026-10-01&end_date=2026-10-20&category_id=4&brand=%20BrandA%20\
              &promocode=%20Sale%20&source_id=1&sales_type=B2B",

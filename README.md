@@ -110,6 +110,11 @@ pip install -r requirements.txt
 # Run web dashboard
 uvicorn web.main:app --host 0.0.0.0 --port 8080 --reload
 
+# Run the revenue chart's service, which alone answers /api/revenue/trend
+# (in another terminal; what it wants exported: rust/README.md, "The chart on
+# a laptop")
+cd rust && cargo run -p ks-api
+
 # Run bot (in another terminal)
 python -m bot.main
 ```
@@ -117,8 +122,8 @@ python -m bot.main
 ### Docker Deployment
 
 ```bash
-# Build and run all services
-docker-compose up -d
+# Build and run all services, the revenue chart's Rust one among them
+docker-compose --profile rust up -d
 
 # View logs
 docker-compose logs -f web
@@ -135,7 +140,7 @@ docker-compose restart
 | Endpoint | Description |
 |----------|-------------|
 | `GET /api/summary` | Summary statistics (orders, revenue, avg check) |
-| `GET /api/revenue/trend` | Revenue time series for line chart |
+| `GET /api/revenue/trend` | Revenue time series for the chart, answered by the Rust service (`rust/README.md`) |
 | `GET /api/sales/by-source` | Sales breakdown by source |
 | `GET /api/products/top` | Top products by quantity |
 | `GET /api/products/performance` | Top by revenue + category breakdown |

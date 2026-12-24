@@ -5,20 +5,25 @@ is the pilot at `KS_RUST_PILOT_URL`. Every request below goes to both.
 
 WHAT IS COMPARED
 
-`GET /api/revenue/trend` and the SPA catch-all's JSON 404 for an `/api`
-path are the endpoints the pilot answers, and they are compared whole: status,
-content type and body — byte for byte unless the answer is a 200, which is
-compared as parsed JSON, `0` and `0.0` apart.
+The pilot answers two endpoints. The SPA catch-all's JSON 404 for an `/api`
+path the app has too, and it is compared whole: status, content type and body.
+`GET /api/revenue/trend` is the pilot's alone. Python is asked it through its
+declaration (`tests/rust_owned_routes.py`), which stands in front of the app's
+own routes for this module: the route's gates, its limiter, its parameters and
+its validators, and 299 where the chart would be. A 299 must be the chart of
+those days from Rust; what is on it is `test_rust_pilot_trend.py`'s to hold.
 
 Every other route the pilot answers 501 once its gates let a request
 through, so for those the gates' decision is what is compared. Python's
 endpoint for such a route is replaced — in this process, for this module —
 by one that keeps the route's gates (the dependencies FastAPI runs before the
-first that is not a gate) and answers 299 when they pass. A refusal must be
-the same on both sides to the byte: the frontend redirects to sign-in on the
-401 and draws its guard from the 403. A 299 must be Rust's 501 naming the
-route. Neither service has a way to be asked what a gate would decide: the
-stub is the test's, and the pilot's image carries no such door.
+first that is not a gate) and answers 299 when they pass. A 299 must be Rust's
+501 naming the route.
+
+A refusal must be the same on both sides to the byte, whatever the route: the
+frontend redirects to sign-in on the 401 and draws its guard from the 403.
+Neither service has a way to be asked what a gate would decide: the stub is
+the test's, and the pilot's image carries no such door.
 
 A store that does not answer is compared too, because nobody stands behind the
 service: whoever Python refuses, Rust refuses in the same words. One state is
@@ -93,6 +98,7 @@ PORTED = {("GET", TREND), ("GET", "/{path:path}")}
 PASSED = 299
 # Explicit dates: both services read the real clock, and a range does not move.
 TREND_QUERY = "start_date=2026-01-05&end_date=2026-01-11"
+TREND_DAYS = [f"{day:02}.01" for day in range(5, 12)]
 SALES_TYPES = ("", "sales_type=internal", "sales_type=%20InTeRnAl%20")
 BASE_ID = 9_100_000_000
 
@@ -293,9 +299,14 @@ def _first_difference(a, b, path="$") -> Optional[str]:
 
 
 def _differs(py, rs, ported: bool) -> Optional[str]:
+    if py.status_code == PASSED and ported:
+        # The declaration let it through, and the chart is Rust's to draw.
+        kind = [rs.headers.get(name) for name in ("content-type", "vary")]
+        if rs.status_code == 200 and kind == ["application/json", "Accept-Encoding"] \
+                and rs.json()["labels"] == TREND_DAYS:
+            return None
+        return f"Python let it through; Rust answered {rs.status_code} {kind}: {rs.text[:160]}"
     if py.status_code == PASSED:
-        if ported:
-            return "the stub answered a route the pilot ports"
         try:
             branch = rs.json().get("branch")
         except ValueError:
@@ -427,7 +438,7 @@ async def _unseed(pool, matrix: List[tuple]) -> None:
 
 
 def _stub_unported(app) -> List[tuple]:
-    """Every route the pilot does not port keeps its gates and answers 299."""
+    """Every route the pilot does not answer keeps its gates and says 299."""
     from fastapi import routing as fastapi_routing
     from fastapi.responses import Response
 
@@ -465,8 +476,10 @@ def _stub_unported(app) -> List[tuple]:
 
 @pytest.fixture(scope="module")
 def world():
-    """The people in both lists, the matrix emptied, unported routes stubbed:
-    once for the module, and all of it put back afterwards."""
+    """The people in both lists, the matrix emptied, unported routes stubbed
+    and the pilot's own in front of them: once for the module, and all of it
+    put back afterwards."""
+    from tests.rust_owned_routes import mounted
     from web.main import app
 
     async def _with_pool(work, *args):
@@ -480,7 +493,8 @@ def world():
     saved = _stub_unported(app)
     _REPORT["routes_stubbed"] = len(saved)
     try:
-        yield {"run": secrets.token_hex(4)}
+        with mounted(app):
+            yield {"run": secrets.token_hex(4)}
     finally:
         for ctx, dependant, body_field, embed in saved:
             ctx.dependant, ctx.body_field, ctx._embed_body_fields = dependant, body_field, embed
@@ -503,7 +517,6 @@ async def services(world, monkeypatch):
     from web.ratelimit import limiter
 
     monkeypatch.setenv("KS_PG_DSN", DSN)
-    monkeypatch.setenv("KS_READ_GOLD", "postgres")
     monkeypatch.setenv("KS_USER_STORE", "postgres")
     monkeypatch.setenv("KS_BOT_STORE", "postgres")
     monkeypatch.setattr(limiter, "enabled", True)
@@ -771,10 +784,10 @@ async def test_a_schema_the_build_does_not_serve(services, schema):
     """Behind the build, or at a revision it cannot place. Rust reads nothing
     then, and whoever it would have read for gets the 503 of a read that
     failed, to the byte, which the page asks again after. Python says 401 to
-    every session it has to look up, and shows a hardcoded admin the chart:
-    its Gold reader is the one that asks no revision (`core/pg_gold_read.py`).
-    Whoever needs no read — no cookie, a bad one, a hardcoded admin at
-    another route's gate — is answered as ever by both."""
+    every session it has to look up, and lets a hardcoded admin, whom it looks
+    up nowhere, through to the chart. Whoever needs no read — no cookie, a bad
+    one, a hardcoded admin at another route's gate — is answered as ever by
+    both."""
     from core.pg import REQUIRED_REVISION
     from core.read_fallback import ReadUnavailable
     from web.main import app
@@ -794,7 +807,7 @@ async def test_a_schema_the_build_does_not_serve(services, schema):
                                      _subject_cookie(name) if cookie is None else cookie)
                 if name in SUBJECTS or (name == "hardcoded admin" and template == TREND):
                     refused += 1
-                    assert py.status_code == (401 if name in SUBJECTS else 200), (name, url)
+                    assert py.status_code == (401 if name in SUBJECTS else PASSED), (name, url)
                     assert (rs.status_code, rs.content) == (503, said.body), (name, url, rs.text)
                     assert rs.headers["content-type"] == "application/json"
                     assert rs.headers["vary"] == "Accept-Encoding"
@@ -810,8 +823,7 @@ async def test_a_schema_the_build_does_not_serve(services, schema):
 async def test_a_schema_ahead_of_the_build_is_served(services):
     """The minutes between a deploy's migration and this service's new image.
     Python's own old image would refuse every read then, so Rust is held to
-    what it answers at its own revision, which every other phase holds to
-    Python's."""
+    what it answers at its own revision, which the other tests hold."""
     from core.pg import REQUIRED_REVISION
 
     _, rust, pool = services
@@ -942,17 +954,17 @@ async def test_the_trends_rate_limit(services, world):
         return seen
 
     first_hit = time.time()
-    assert await burst("thirty-two", 32, f"rl-{run}-a") == [200] * 30 + [429] * 2
-    assert set(await burst("a key of nothing but NBSP", 35, b"\xa0")) == {200}
+    assert await burst("thirty-two", 32, f"rl-{run}-a") == [PASSED] * 30 + [429] * 2
+    assert set(await burst("a key of nothing but NBSP", 35, b"\xa0")) == {PASSED}
     await burst("padded key", 15, b"\xa0rl-" + run.encode() + b"-b\xa0")
-    assert await burst("its bare twin", 16, f"rl-{run}-b") == [200] * 15 + [429]
+    assert await burst("its bare twin", 16, f"rl-{run}-b") == [PASSED] * 15 + [429]
     assert set(await burst("no session", 40, f"rl-{run}-c", headers=[])) == {401}
-    assert await burst("then signed", 31, f"rl-{run}-c") == [200] * 30 + [429]
+    assert await burst("then signed", 31, f"rl-{run}-c") == [PASSED] * 30 + [429]
     assert set(await burst("a 422", 40, f"rl-{run}-d", target=f"{url}&source_id=abc")) == {422}
-    assert await burst("then valid", 31, f"rl-{run}-d") == [200] * 30 + [429]
+    assert await burst("then valid", 31, f"rl-{run}-d") == [PASSED] * 30 + [429]
     assert set(await burst("a 400", 30, f"rl-{run}-e", target=f"{url}&period=xyz")) == {400}
     assert await burst("then valid", 1, f"rl-{run}-e") == [429]
     # The window opened at the first hit and lasts a minute on both sides.
     await asyncio.sleep(max(0.0, first_hit + 61 - time.time()))
-    assert await burst("after the window", 1, f"rl-{run}-a") == [200]
+    assert await burst("after the window", 1, f"rl-{run}-a") == [PASSED]
     batch.close()

@@ -1,7 +1,7 @@
 [package]
 name = "ks-api"
 version = "0.1.0"
-description = "GET /api/revenue/trend over Postgres, answer for answer with the Python app"
+description = "GET /api/revenue/trend over Postgres, with the Python app's sessions and gates"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
