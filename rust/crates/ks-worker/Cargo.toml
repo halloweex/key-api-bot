@@ -12,13 +12,26 @@ workspace = true
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = { version = "0.10", default-features = false }
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+# TLS for the one host the worker asks outside this machine's network, with
+# ring's cryptography and the image's CA roots.
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 ks-core = { path = "../ks-core" }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # A float's text read to the nearest double, as Python's `json.loads` reads it:
 # without `float_roundtrip` serde_json lands on a neighbouring double for about
 # 15 % of the texts `repr()` writes (tests/serde_json_floats.rs).
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "rust_decimal"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "signal"] }
+tower-service = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "test-util"] }
