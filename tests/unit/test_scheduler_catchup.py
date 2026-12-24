@@ -82,19 +82,20 @@ class TestCatchUp:
         }
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("hours, queued", [
-        (27, {"rust_shadow_check_catchup"}), (None, {"rust_shadow_check_catchup"}), (20, set())])
-    async def test_a_night_nobody_judged_is_queued(self, monkeypatch, hours, queued):
-        """ClickHouse's copy is judged between 01:05 and 04:55, and a web that
-        was down for those hours judges it when it is back."""
+    @pytest.mark.parametrize("layer, job", [("rust_shadow", "rust_shadow_check"),
+                                            ("landing_values", "landing_values_check")])
+    @pytest.mark.parametrize("hours, queued", [(27, True), (None, True), (20, False)])
+    async def test_a_night_nobody_judged_is_queued(self, monkeypatch, layer, job, hours, queued):
+        """ClickHouse's copy is judged between 01:05 and 04:55, the landings'
+        values at 03:40, and a web that was down then judges them when it is
+        back."""
         ages = _ages(3600, 3600)
-        ages["rust_shadow"] = {"last_success_at": None,
-                               "age_seconds": hours and hours * 3600}
-        scheduler = _scheduler_with(monkeypatch, ages, known=("rust_shadow_check",))
+        ages[layer] = {"last_success_at": None, "age_seconds": hours and hours * 3600}
+        scheduler = _scheduler_with(monkeypatch, ages, known=(job,))
 
         await scheduler._schedule_catchup_runs()
 
-        assert set(scheduler._scheduler.added) == queued
+        assert set(scheduler._scheduler.added) == ({f"{job}_catchup"} if queued else set())
 
     @pytest.mark.asyncio
     async def test_the_run_is_delayed_out_of_the_startup_rush(self, monkeypatch):

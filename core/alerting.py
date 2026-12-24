@@ -549,6 +549,15 @@ from core import k2_watch as _k2_watch  # noqa: E402
 for _key in _k2_watch.CONDITIONS:
     REGISTRY[_key] = _c(_k2_watch.CLEARS[_key])
 
+# What the worker wrote against KeyCRM's answers, on its own layer: a condition
+# a landing, WARN, for the 09:00 digest, and the night's count, INFO
+# (core/landing_values.py).
+from core import landing_values as _landing_values  # noqa: E402
+
+for _key in _landing_values.CONDITIONS:
+    REGISTRY[_key] = _c(_landing_values.CLEARS[_key])
+REGISTRY[_landing_values.COMPARED] = _EVENT
+
 # К3's shadow judged at night, and the worker's own verdicts once it runs the
 # job (core/rust_k3_shadow.py): four conditions on their own layer, WARN, a
 # line in the 09:00 digest and never a page. Read off the module that files

@@ -190,7 +190,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/admin/users/{id}/features` | Which tabs one account may open (PATCH, admin) |
 | `/api/managers` | Managers with sales_type and 365d revenue (admin only) |
 | `/api/managers/{id}/retail-status` | Classify a manager; raises the Postgres derivation signal (POST, admin) |
-| `/api/health/data-quality` | Latest run of every watched layer (`data_quality.WATCHED_LAYERS`: integrity, mirror_landing, reconciliation_pg, reconciliation_ch, rust_shadow) with its top 20 issues, or diffs for the two reconciliation arms (за сессией) (admin) |
+| `/api/health/data-quality` | Latest run of every watched layer (`data_quality.WATCHED_LAYERS`: integrity, mirror_landing, reconciliation_pg, reconciliation_ch, rust_shadow, landing_values) with its top 20 issues, or diffs for the two reconciliation arms (за сессией) (admin) |
 | `/api/health/detailed` | Component status — Meilisearch, WebSocket rooms, the sync, the forecast model — and process metrics (admin, O8 (a), 2026-11-11) |
 | `/api/metrics` | Uptime, request counts and timings per route template (admin, O8 (a), 2026-11-11) |
 | `/api/warehouse/status` | The Postgres derivation: owed or not, when built, the last journalled run (`cutover` and `duckdb_frozen` went with step 13's switch in step 14's S14-15) |
@@ -2698,6 +2698,7 @@ What each figure is, and why it is not the obvious one:
 | `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
 | `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
 | `rust_shadow_check` | 01:05–04:55 every 10 min, until one attempt settles the night | The one verdict on ClickHouse's Silver and Gold (OD-08 (a)): the copy the Rust worker ships against Postgres, tolerance zero. A difference pages at once (`ch_silver_roundtrip`, `ch_engines_gold_*`), and so does a night whose last attempt still could not compare the two Golds (`gold_values_unwatched`). Layer `rust_shadow`, watched by the canary at 30 h (`core/ch_rust_shadow.py`, шаги 5–6) |
+| `landing_values_check` | daily 03:40 | What the Rust worker wrote to seven landings (buyers, products, offers, stocks, categories, managers, expense types) against KeyCRM's raw answers in `meta.k2_payloads`, before the trim below deletes them (`core/landing_values.py`). Layer `landing_values`: a WARN a landing, `landing_differs_<table>`, for the 09:00 digest, and the night's count as INFO; never a page, and not yet in the canary |
 | `k2_journal_trim` | daily 04:10 | The bound of `meta.k2_journal`, through which every batch goes to the Rust worker: batches answered over a day ago go, and payloads no batch names; one the worker still owes, a late answer not yet collected and the newest 50 refusals of each landing stay (`core/k2_journal.py`). Two nights missed are a WARN, `k2_journal_untrimmed`, in the digest |
 | `rust_k3_shadow_check` | 02:50–04:50 hourly | К3's derivation: the `*_rust` tables the Rust worker derives beside Silver, Gold, the UTM verdicts and the verdict log, against the live ones, tolerance zero, once both sides have derived from the rows as they stand; while `KS_WORKER_SHADOW` lists `derive`. While `executor:pg_warehouse_derive` says `rust` both sides are the worker's and that comparison stands down: Python's parser decides again every UTM verdict stored since the switch, and the log's labels are held to this code's rules (`rust_k3_live_differs`). Layer `rust_k3_shadow`, WARN only, read in the 09:00 digest (`core/rust_k3_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
@@ -2948,6 +2949,19 @@ to a Rust worker on its own, and no job runs in two processes at once.
     thirteen `*_rust` tables beside the landings, their nightly judge and
     `ks-worker k2-replay`. A `k2` left in `KS_WORKER_SHADOW` is nothing to
     do, for web and for the worker. К3's shadow (`derive`) is its own.
+  - **What it wrote is held to KeyCRM's answers every night**
+    (`landing_values_check`, `core/landing_values.py`): the rows of every
+    landing but the orders, which 05:30 has, value by value against the
+    answers the journal still holds. The reading is its own, short on
+    purpose: it imports no parser of the writers' and opens no contract, or a
+    value both misread alike would compare equal. A value of a kind it does
+    not know, a batch without an answer, a refused batch's rows and a buyer
+    the worker skipped are counted, never accused; a night that compared
+    nothing is a failed run. It names ids and columns, never a value. A
+    column added to one of the seven tables is compared or left out by name
+    (`Landing.left_out`), and a contract changed under this reading fails
+    `tests/unit/test_landing_values.py`. What the load never asked KeyCRM for
+    it cannot see.
   - **The row `executor:k2:<landing>` chooses nothing any more.** Web hands
     a batch over whatever it says; the worker reads it and refuses a batch
     `switch` while it says anything but `rust`, because a web from before

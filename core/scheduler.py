@@ -111,6 +111,9 @@ CATCHUP_CHECKS = {
     # anything re-aggregated Gold (OD-08 (a)). By day it settles only a copy
     # it finds comparable; the canary's 30 h speaks for the rest.
     "rust_shadow_check": ("rust_shadow", 26 * 3600, 240),
+    # KeyCRM's answers are kept a day: past that, a night missed is a day of
+    # the worker's writes nobody compares.
+    "landing_values_check": ("landing_values", 26 * 3600, 360),
 }
 
 # Layers a job above writes besides its own, whose age decides its catch-up
@@ -858,6 +861,20 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: what the worker wrote to seven landings, held to KeyCRM's raw
+        # answers (`core/landing_values.py`). Before the trim above, which
+        # deletes the answers it reads. WARN only, read in the 09:00 digest.
+        self._add_job(
+            job_id="landing_values_check",
+            name="Landings compared with KeyCRM's answers",
+            description="Compare the buyers, the catalogue, the stocks, the managers and the "
+                        "expense types the Rust worker wrote with the answers KeyCRM gave",
+            func=self._run_landing_values_check,
+            trigger=CronTrigger(hour=3, minute=40),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: К3's shadow judged at night (the Rust plan, revision 4, К3
         # step 3). The Rust worker runs pg_warehouse_derive into a `_rust`
         # table beside each table the job writes; this compares Silver, Gold,
@@ -1541,6 +1558,14 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await run_trim()
+
+    async def _run_landing_values_check(self) -> Dict[str, Any]:
+        """The landings against KeyCRM's answers (`core.landing_values`).
+        Never raises. No heavy lock: it reads, and holds nothing."""
+        from core.landing_values import run_nightly
+
+        with correlation_context():
+            return await run_nightly()
 
     async def _run_rust_k3_shadow_check(self) -> Dict[str, Any]:
         """К3's shadow derivation against the live tables, once comparable.

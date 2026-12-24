@@ -1341,6 +1341,15 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
      "/api/jobs shows how k2_journal_trim ended; run it there, POST /api/jobs/k2_journal_trim/trigger"),
     ("k2_live_unwatched",
      "The finding names the error; the next integrity run asks meta.k2_journal again"),
+    # What the worker wrote against KeyCRM's answers (`core/landing_values.py`):
+    # WARN in the digest, never a page. The next answer rewrites the row.
+    ("landing_differs_",
+     "GET /api/health/data-quality names the ids and columns; a row ks-rust-worker logged "
+     "as skipped is explained, else fix its landing"),
+    ("landing_values_unwatched",
+     "GET /api/health/data-quality says why the landing was not compared; "
+     "then POST /api/jobs/landing_values_check/trigger"),
+    ("landing_values_compared", "Nothing to do: how much last night compared"),
     # К3's shadow (`core/rust_k3_shadow.py`): WARN in the digest, never a page.
     # The live tables are Python's job's, and nothing here writes them.
     ("rust_k3_differs",
@@ -1463,6 +1472,11 @@ from core import k2_watch as _k2_watch  # noqa: E402
 
 HUMAN_CHECK_NAMES.update(_k2_watch.HUMAN_NAMES)
 
+# What the worker wrote against KeyCRM's answers, named by the module too.
+from core import landing_values as _landing_values  # noqa: E402
+
+HUMAN_CHECK_NAMES.update(_landing_values.HUMAN_NAMES)
+
 # К3's shadow, named by the module that files it.
 from core import rust_k3_shadow as _k3_shadow  # noqa: E402
 
@@ -1562,6 +1576,7 @@ def format_alert_message(
         "reconciliation_pg": "Postgres vs KeyCRM",
         "reconciliation_ch": "ClickHouse vs KeyCRM",
         "rust_shadow": "ClickHouse copy",
+        "landing_values": "Landings vs KeyCRM's answers",
     }
     title = titles.get(layer, layer)
 
@@ -1678,6 +1693,10 @@ WATCHED_LAYERS: Tuple[str, ...] = (
     # one independent check of Gold. It was part of `mirror_landing` until К1's
     # last step, and a judge that stops must not hide behind that job either.
     "rust_shadow",
+    # What the Rust worker wrote against the answers KeyCRM gave
+    # (`core/landing_values.py`). Not in `bot/canary.py`'s `DQ_MAX_AGE_S`: there
+    # "never succeeded" pages, and this layer starts without a night behind it.
+    "landing_values",
 )
 
 
@@ -1845,6 +1864,8 @@ DIGEST_MAX_AGE_HOURS = {
     # К3's nightly verdict (core/rust_k3_shadow.py), in the digest only while
     # KS_WORKER_SHADOW lists derive: a night plus grace.
     "rust_k3_shadow": 30,
+    # The landings against KeyCRM's answers (core/landing_values.py), 03:40.
+    "landing_values": 30,
 }
 
 # How long a standing finding may go unmentioned before the digest says it
@@ -1867,8 +1888,8 @@ def blindness_names() -> FrozenSet[str]:
     reacts to that this set lacks.
     """
     from core import (
-        analytics_captures, ch_history, ch_silver, k2_watch, pg_chain_invariants,
-        pg_warehouse_dq,
+        analytics_captures, ch_history, ch_silver, k2_watch, landing_values,
+        pg_chain_invariants, pg_warehouse_dq,
     )
 
     return frozenset({
@@ -1880,6 +1901,7 @@ def blindness_names() -> FrozenSet[str]:
         # Both hold the capture conditions through the finding's `unverified`.
         analytics_captures.UNWATCHED, analytics_captures.SWITCHED_OFF,
         k2_watch.UNWATCHED,
+        landing_values.UNWATCHED,
     })
 
 
