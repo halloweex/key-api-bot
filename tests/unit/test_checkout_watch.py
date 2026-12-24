@@ -244,10 +244,23 @@ class TestTheRun:
             raise AssertionError("asked")
 
         monkeypatch.setitem(cw.JUDGES, "probe", judge)
-        assert (await cw.run(cw.PROBE))["reason"] == "switched_off"  # off by default
+        assert (await cw.run(cw.PROBE))["reason"] == "switched_off"  # nobody to tell
         monkeypatch.setenv("KS_CHECKOUT_WATCH_CART", "off")
         monkeypatch.setitem(cw.JUDGES, "cart", judge)
         assert (await cw.run(cw.CART))["reason"] == "switched_off"
+
+    def test_the_probe_runs_where_somebody_is_told_unless_switched_off(self, monkeypatch):
+        """It puts an item in a cart on the live shop: a web without readers,
+        a laptop or a test, must not."""
+        assert not cw.enabled(cw.PROBE)
+        assert all(cw.enabled(check) for check in cw.CHECKS if check is not cw.PROBE)
+        monkeypatch.setenv("KS_CHECKOUT_ALERT_RECIPIENTS", "333")
+        assert all(cw.enabled(check) for check in cw.CHECKS)
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_PROBE", "off")
+        assert not cw.enabled(cw.PROBE)
+        monkeypatch.setenv("KS_CHECKOUT_ALERT_RECIPIENTS", "")
+        monkeypatch.setenv("KS_CHECKOUT_WATCH_PROBE", "on")
+        assert cw.enabled(cw.PROBE)
 
     @pytest.mark.asyncio
     async def test_a_check_that_raises_is_a_check_that_cannot_look(self, monkeypatch):

@@ -22,9 +22,11 @@ minutes (the seventh once a day), each with its own switch:
    Daytime detection takes 80-125 minutes, faster when traffic is heavier.
 2. **Checkout** (`checkout_probe`, `core/checkout_probe.py`). An item in a
    cart, the storefront's cart, Chekly's checkout page and Chekly's cart API;
-   an incident after `PROBE_FAILURES` (2) failed probes in a row. Off until
-   `KS_CHECKOUT_WATCH_PROBE=on`: it leaves one cart and one Chekly checkout a
-   day behind (that module's docstring has what was measured).
+   an incident after `PROBE_FAILURES` (2) failed probes in a row. It leaves
+   one cart and one Chekly checkout a day behind (that module's docstring has
+   what was measured), so it runs only where somebody is told, and
+   `KS_CHECKOUT_WATCH_PROBE=off` stops it there. Off by default until
+   2026-12-24.
 3. **Site orders** (`checkout_orders_watch`, Postgres). No Shopify order
    (KeyCRM source 4) for `ORDERS_GAP_MINUTES` minutes counted inside
    `ORDERS_HOURS` (09-24 Kyiv), so a night is not a gap. Judged only while
@@ -335,7 +337,7 @@ CART = Check(
     "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
 )
 PROBE = Check(
-    "probe", "checkout_probe", "Checkout", "KS_CHECKOUT_WATCH_PROBE", False,
+    "probe", "checkout_probe", "Checkout", "KS_CHECKOUT_WATCH_PROBE", True,
     "open a cart on the site and press «Оформити замовлення»; if Chekly's "
     "page does not load the cart, write to Chekly's support",
     "open a cart on the site and press «Оформити замовлення» yourself",
@@ -385,7 +387,11 @@ CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS, SCRIPT, BEGIN, CHEKLY, WEEK, Z
 
 
 def enabled(check: Check) -> bool:
-    return _switch(check.switch_env, check.default_on)
+    """The check's switch, or its default. The probe puts an item in a cart on
+    the live shop, so by default it runs only where somebody reads the alerts:
+    a web without readers is a laptop or a test."""
+    default = check.default_on and (check is not PROBE or bool(recipients()))
+    return _switch(check.switch_env, default)
 
 
 # ─── State ──────────────────────────────────────────────────────────────────

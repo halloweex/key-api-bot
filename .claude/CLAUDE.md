@@ -110,7 +110,7 @@ KS_META_APP_SECRET=<app_secret>        # optional: adds appsecret_proof
 KS_META_API_VERSION=<vNN.N>            # optional: v27.0 unless set
 # The checkout watch, see "Checkout monitoring" (nobody is told while empty)
 KS_CHECKOUT_ALERT_RECIPIENTS=<telegram_id>[,<telegram_id>]
-KS_CHECKOUT_WATCH_PROBE=on             # optional: the probe is off unless on
+KS_CHECKOUT_WATCH_PROBE=off            # optional: stops the probe, on while somebody is told
 ```
 
 **Copies of `.env` on the server go to `/root/env-backups/key-api-bot/`, never
@@ -719,7 +719,7 @@ seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
 | Job | Watches | An incident when |
 |---|---|---|
 | `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 140 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`); 350 until 2026-12-21, 230 until the GTM custom pixel was disconnected on 2026-12-23 |
-| `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, **off**) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
+| `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, on while `KS_CHECKOUT_ALERT_RECIPIENTS` names somebody; off until 2026-12-24) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
 | `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-24 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
 | `checkout_script_watch` (`KS_CHECKOUT_WATCH_SCRIPT`, on) | the shop's cart page as this server gets it: the `<script>` tags that load Chekly's script | not exactly one, 2 readings in a row (`KS_CHECKOUT_SCRIPT_FAILURES`) |
 | `checkout_begin_watch` (`KS_CHECKOUT_WATCH_BEGIN`, on) | GA4 realtime: minutes with an `add_to_cart` since the last `begin_checkout`, from Ukraine and "(not set)" | 30 such minutes and 90 minutes inside 09-24 Kyiv since the last checkout, raised only inside those hours (`KS_CHECKOUT_BEGIN_ADD_MINUTES`, `KS_CHECKOUT_BEGIN_MINUTES`, `KS_CHECKOUT_BEGIN_HOURS`) |
@@ -828,8 +828,7 @@ seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
   unticked box («Korean Story: оплата») removes it without a sign. Once Chekly
   skips such lines itself, turn off the snippet and
   `KS_CHECKOUT_WATCH_ZERO_LINES` together.
-- **To turn it on**: add `KS_CHECKOUT_ALERT_RECIPIENTS` (and
-  `KS_CHECKOUT_WATCH_PROBE=on` for the probe) to `/opt/key-api-bot/.env`
+- **To turn it on**: add `KS_CHECKOUT_ALERT_RECIPIENTS` to `/opt/key-api-bot/.env`
   after a backup of `.env`, then `docker compose up -d web`. Check
   `/api/jobs` for the eight jobs' results; `POST
   /api/jobs/checkout_probe/trigger` runs the probe at once.
@@ -2736,7 +2735,7 @@ What each figure is, and why it is not the obvious one:
 | `checkout_cart_watch`, `checkout_orders_watch`, `checkout_script_watch`, `checkout_begin_watch` | every 10 min at :00 | is buying on the site broken: product views with no add to cart (GA4 realtime), the daytime gap since the last site order, Chekly's script loaded exactly once by the cart page, adds to cart with nobody reaching a checkout (GA4 realtime); to `KS_CHECKOUT_ALERT_RECIPIENTS` alone (see "Checkout monitoring") |
 | `checkout_chekly_watch`, `checkout_zero_lines_watch` | every 10 min, at :00 and :02 | does Chekly send buyers to Shopify's checkout (GA4 realtime), and is the theme's fix for sold-out lines on the cart page; to `KS_CHECKOUT_ALERT_RECIPIENTS` alone |
 | `checkout_week_watch` | daily 10:20 | the same buyers over the last seven whole days (GA4's daily report) |
-| `checkout_probe` | every 10 min at :05 | a cart, the storefront and Chekly's checkout as a customer meets them; off until `KS_CHECKOUT_WATCH_PROBE=on` |
+| `checkout_probe` | every 10 min at :05 | a cart, the storefront and Chekly's checkout as a customer meets them |
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
 | `traffic_report` | daily 09:45 | last complete week's attribution to the admins — sends once, then quiet |

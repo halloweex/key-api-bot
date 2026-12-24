@@ -1169,8 +1169,8 @@ class BackgroundScheduler:
         # clock, one of them once a day, `core/checkout_watch.py`)
         #
         # Eight checks, each its own job and its own switch: add to cart in
-        # GA4 realtime, the checkout probe (off until KS_CHECKOUT_WATCH_PROBE
-        # is on: it puts an item in a cart), the gap since the last site
+        # GA4 realtime, the checkout probe (it puts an item in a cart, so
+        # only where somebody is told), the gap since the last site
         # order, Chekly's script loaded once by the cart page, adds to cart
         # with nobody reaching a checkout (GA4 realtime), buyers Chekly sends
         # to Shopify's checkout, live and over seven days (GA4), and our fix
