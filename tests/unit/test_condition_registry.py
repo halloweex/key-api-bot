@@ -86,6 +86,11 @@ def collect_static_check_names() -> set:
     from core import rust_k3_shadow
 
     names |= set(rust_k3_shadow.CONDITIONS)
+    # What the worker wrote against KeyCRM's answers, a condition a landing
+    # (tests/unit/test_landing_values.py holds that).
+    from core import landing_values
+
+    names |= {*landing_values.CONDITIONS, landing_values.COMPARED}
     # The night's judge of ClickHouse's copy: the WARNs it names from module
     # constants. Its CRITICALs are literals, here and in core/ch_silver.py.
     from core import ch_rust_shadow

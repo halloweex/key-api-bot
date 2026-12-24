@@ -83,6 +83,9 @@ DQ_LAYERS: Tuple[str, ...] = (
     # The night's verdict on ClickHouse's copy. A tap judges the copy at once,
     # whatever the hour: `ch_rust_shadow.run_nightly`'s `requested`.
     "rust_shadow",
+    # WARN only, so no page carries its button; every watched layer names its
+    # job below.
+    "landing_values",
 )
 
 ACTIONS: Dict[str, AlertAction] = {
@@ -105,6 +108,7 @@ DQ_JOB_FOR_LAYER: Dict[str, str] = {
     "reconciliation_ch": "dq_reconciliation",
     "mirror_landing": "dq_mirror_landing",
     "rust_shadow": "rust_shadow_check",
+    "landing_values": "landing_values_check",
 }
 
 
