@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.428
+
+- docs(ch): the way back is 3.0.426, the image before this step
+- fix(rust): a ship that took the worker down does not go round with it
+- docs(ch): when web judges the copy at its start
+- fix(ch): the archive's finding names the worker as its writer
+- test(jobs): the worker's shadow lease that is left is the derivation's
+- test(ch): the night's tests tell a lost order from an invented one, and Kyiv's clock from UTC
+- docs(ch): what the night judged before this step
+- docs(ch): the night is the one verdict on ClickHouse's copy, and the worker its one ship
+- test(rust): the K1 report keeps its memory key
+- test(rust): K1's harness holds the worker to Python's recorded runs, and its loop to the first ship
+- test(soak): D8 reads the night's verdict on ClickHouse's copy beside the morning run
+- test(jobs): ch_sync has no way back in the CLI, and the judge raises at a night's rhythm
+- test(ch): the night's judge, held at its rules and at the Gate
+- test(ch): Python's own ClickHouse ship, frozen as recorded answers
+- chore(ch): the worker's logins, the soak's D8 and the agent's runbook follow the one ship
+- feat(rust): the worker ships ClickHouse alone, the first time an hour after the last good ship
+- feat(ch): the night judges ClickHouse's copy, and Python ships none
+
+
 ## 3.0.427
 
 - test(rust): all sources is Gold's roll-up row
