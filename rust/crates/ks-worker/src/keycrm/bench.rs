@@ -10,10 +10,11 @@
 //!  "silence_s": 0.3, "attempt_s": 1, "body": 1000}
 //! ```
 //!
-//! The questions go one after another through one client, `after_s` seconds
-//! apart by a clock that nothing waits for; the last three are [`Bounds`]'.
-//! Out comes a JSON list of how each ended. Only a KeyCRM on this machine is
-//! asked: nothing here can send a request to the real one, by hand either.
+//! The questions go one after another, `after_s` seconds apart by a clock that
+//! nothing waits for, each through a client of its own: what they share is the
+//! process's breaker. The last three are [`Bounds`]'. Out comes a JSON list of
+//! how each ended. Only a KeyCRM on this machine is asked: nothing here can
+//! send a request to the real one, by hand either.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -82,13 +83,13 @@ pub async fn ask(file: &str) -> Result<Value, String> {
         start: Instant::now(),
         notes: Mutex::default(),
     });
-    let client = Client::new(bounds, Arc::clone(&clock)).map_err(|e| e.to_string())?;
     let mut ends = Vec::new();
     for asked in file["ask"].as_array().ok_or("no list of questions")? {
         let question = asked["question"].as_str();
         let question = question.and_then(|name| LOAD.questions.get(name));
         let question = question.ok_or_else(|| format!("no question of the load: {asked}"))?;
         clock.notes().passed += Duration::from_secs_f64(asked["after_s"].as_f64().unwrap_or(0.0));
+        let client = Client::new(bounds, Arc::clone(&clock)).map_err(|e| e.to_string())?;
         let mut end = answer(&client, question, asked).await;
         let mut notes = clock.notes();
         end["waits"] = json!(std::mem::take(&mut notes.waits));
