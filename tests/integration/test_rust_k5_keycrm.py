@@ -39,6 +39,7 @@ import pytest
 from core import keycrm, keycrm_meter, resilience
 from core.exceptions import (KeyCRMAPIError, KeyCRMConnectionError, KeyCRMDataError,
                              KeyCRMTruncated)
+from core.observability import correlation_context
 from core.resilience import CircuitBreaker, CircuitOpenError
 from tests.helpers.fake_keycrm import Answer, FakeKeyCRM
 from tests.rust_load_contract import PATH
@@ -260,13 +261,16 @@ def test_the_order_window_goes_by_the_day_of_entry(tmp_path):
     assert min(dated for _, dated in days) < "2026-01-10"
 
 
-def test_the_requests_differ_in_two_headers_and_share_a_connection(tmp_path):
-    python, rust = (run(client, [ask("products")], None, {}, tmp_path) for client in ("python", "rust"))
+def test_these_headers_differ_and_a_connection_is_shared(tmp_path):
+    with correlation_context():  # as the sync job has it
+        python = run("python", [ask("products")], None, {}, tmp_path)
+    rust = run("rust", [ask("products")], None, {}, tmp_path)
     assert (python["connections"], rust["connections"]) == (1, 1)
-    # hyper says no `connection`: over HTTP/1.1 keeping it is the rule.
     differ = {name for name in {**python["heard"], **rust["heard"]}
               if python["heard"].get(name) != rust["heard"].get(name)}
-    assert differ == {"user-agent", "accept-encoding", "connection", "host"}
+    # hyper says no `connection`: over HTTP/1.1 keeping it is the rule.
+    assert differ == {"user-agent", "accept-encoding", "connection", "x-request-id", "host"}
+    assert "x-request-id" not in rust["heard"]
     assert (python["heard"]["accept-encoding"], rust["heard"]["accept-encoding"]) == ("gzip, deflate", "gzip")
     assert rust["heard"]["user-agent"].startswith("ks-worker/")
 
