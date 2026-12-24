@@ -17,9 +17,12 @@ customer's order:
 4. **Chekly's cart API** — `checkout/v2/get/<shop>/<token>` answers the cart,
    with the item in it and a checkout id.
 
-A refusal of the probe itself — 429, or a Cloudflare challenge — is not a
-broken checkout: customers' browsers pass both. It raises `ProbeBlind`, which
-neither starts nor ends an incident (`core/checkout_watch.py`).
+A refusal of the probe itself — the shop's 401, 403, 429 or 430, Shopify's
+page that checks the browser, a Cloudflare challenge — is not a broken
+checkout: customers' browsers pass them. Nor is a search that finds no item.
+Both raise `ProbeBlind`, which neither starts nor ends an incident
+(`core/checkout_watch.py`). A 429 from Chekly is one: its server answers the
+same to customers.
 
 **What it never does.** It enters no name, phone or e-mail, submits nothing,
 and never calls Chekly's `begin-checkout` — the request through which the
@@ -30,7 +33,8 @@ no visit.
 
 **What it leaves behind**, measured on 2026-12-10 from this server's address:
 
-- one Shopify cart a day, holding one item, never checked out;
+- one Shopify cart a day, holding one item, never checked out (at most
+  `MAX_NEW_CARTS`, 6, whatever the shop and Chekly answer);
 - one Chekly checkout a day, without contacts: Chekly keeps one per cart token
   (the same token answered the same checkout id twice);
 - the shop's `products.json` answered this server 429 `local_rate_limited`,
@@ -69,12 +73,20 @@ SEARCH_TERMS: Tuple[str, ...] = ("cream", "serum", "toner")
 #: Products tried per word before the next one.
 TRIES_PER_TERM = 3
 
+#: New carts in any 24 hours, whatever the shop and Chekly answer.
+MAX_NEW_CARTS = 6
+#: How the shop turns a robot away: 430 is Shopify's own code for it.
+REFUSALS = (401, 403, 429, 430)
+#: The title of Shopify's page that checks the browser.
+CHALLENGE_TITLE = "Verifying your connection"
+NO_CART = "сайт не создал корзину"
+
 # The steps, as an alert names them.
-FIND = "find an item"
-ADD = "add to cart"
-CART = "storefront cart"
-PAGE = "checkout page"
-API = "Chekly cart API"
+FIND = "поиск товара"
+ADD = "добавление в корзину"
+CART = "корзина на сайте"
+PAGE = "страница Chekly"
+API = "сервер Chekly"
 
 
 class ProbeFailed(Exception):
@@ -104,11 +116,19 @@ def client() -> httpx.AsyncClient:
     )
 
 
-def _refused_as_a_bot(response: httpx.Response) -> Optional[str]:
-    if response.status_code == 429:
-        return "answered 429, rate limited"
-    if response.status_code == 403 and response.headers.get("cf-mitigated", "").lower() == "challenge":
-        return "answered a Cloudflare challenge"
+def _refused_as_a_bot(step: str, response: httpx.Response) -> Optional[str]:
+    """Why the answer says nothing of what customers get, or None."""
+    code = response.status_code
+    if code == 403 and response.headers.get("cf-mitigated", "").lower() == "challenge":
+        return "сайт просит бота пройти проверку"
+    if step in (PAGE, API):
+        # One request in ten minutes is no flood. A Chekly that answers 429 to
+        # it answers customers so too, and sends them to Shopify's checkout.
+        return None
+    if CHALLENGE_TITLE in response.text[:4000]:
+        return "сайт просит бота пройти проверку"
+    if code in REFUSALS:
+        return f"ответ с кодом {code}, сайт не пускает бота"
     return None
 
 
@@ -117,10 +137,10 @@ async def _ask(http: httpx.AsyncClient, step: str, method: str, url: str,
     try:
         response = await http.request(method, url, **kwargs)
     except httpx.TimeoutException:
-        raise ProbeFailed(step, f"no answer in {int(TIMEOUT_S)} s") from None
+        raise ProbeFailed(step, f"нет ответа за {int(TIMEOUT_S)} секунд") from None
     except httpx.HTTPError as exc:
-        raise ProbeFailed(step, f"unreachable ({type(exc).__name__})") from None
-    refused = _refused_as_a_bot(response)
+        raise ProbeFailed(step, f"нет связи ({type(exc).__name__})") from None
+    refused = _refused_as_a_bot(step, response)
     if refused:
         raise ProbeBlind(step, refused)
     return response
@@ -130,17 +150,17 @@ def _json(step: str, response: httpx.Response) -> Any:
     try:
         return response.json()
     except ValueError:
-        raise ProbeFailed(step, f"answered {response.status_code} with no JSON") from None
+        raise ProbeFailed(step, f"непонятный ответ с кодом {response.status_code}") from None
 
 
 async def _cart(http: httpx.AsyncClient) -> Dict[str, Any]:
     response = await _ask(http, CART, "GET", f"{STORE}/cart.js",
                           headers={"Accept": "application/json"})
     if response.status_code != 200:
-        raise ProbeFailed(CART, f"answered {response.status_code}")
+        raise ProbeFailed(CART, f"ответ с кодом {response.status_code}")
     body = _json(CART, response)
     if not isinstance(body, dict):
-        raise ProbeFailed(CART, "answered something other than a cart")
+        raise ProbeFailed(CART, "пришла не корзина")
     return body
 
 
@@ -159,7 +179,8 @@ async def _handles(http: httpx.AsyncClient, term: str) -> List[str]:
         "resources[options][unavailable_products]": "hide",
     })
     if response.status_code != 200:
-        raise ProbeFailed(FIND, f"search answered {response.status_code}")
+        # The search is not the checkout: without an item there is no look.
+        raise ProbeBlind(FIND, f"поиск ответил кодом {response.status_code}")
     body = _json(FIND, response)
     products = (((body or {}).get("resources") or {}).get("results") or {}).get("products") or []
     return [p["handle"] for p in products
@@ -177,8 +198,11 @@ async def _variant(http: httpx.AsyncClient, handle: str) -> Optional[Tuple[int, 
     return None
 
 
-async def new_cart(http: httpx.AsyncClient, *, now: float) -> Dict[str, Any]:
-    """A fresh cart holding one item in stock. What the state keeps of it."""
+async def new_cart(state: Dict[str, Any], http: httpx.AsyncClient, *,
+                   now: float) -> Dict[str, Any]:
+    """A fresh cart holding one item in stock. Kept in `state["cart"]` from the
+    add on: a reading that fails after it must not leave a cart behind on
+    every run."""
     http.cookies.clear()
     tried = 0
     for term in SEARCH_TERMS:
@@ -197,18 +221,22 @@ async def new_cart(http: httpx.AsyncClient, *, now: float) -> Dict[str, Any]:
                 # Sold out between the search and the add: the next product.
                 continue
             if response.status_code != 200:
-                raise ProbeFailed(ADD, f"answered {response.status_code}")
+                raise ProbeFailed(ADD, f"ответ с кодом {response.status_code}")
+            state["made"] = [*_made(state, now), now]
             cookie = http.cookies.get("cart", domain=STORE_HOST) or http.cookies.get("cart")
             if not cookie:
-                raise ProbeFailed(ADD, "answered 200 and set no cart")
-            cart = await _cart(http)
-            if not _holds(cart, variant_id):
-                raise ProbeFailed(CART, "the cart is empty right after adding to it")
-            return {"cookie": cookie, "variant_id": variant_id, "title": title[:80],
-                    "created_at": now}
+                raise ProbeFailed(ADD, NO_CART)
+            state["cart"] = {"cookie": cookie, "variant_id": variant_id,
+                             "title": title[:80], "created_at": now}
+            return state["cart"]
     if tried:
-        raise ProbeFailed(ADD, f"{tried} products in stock were all refused")
-    raise ProbeBlind(FIND, "the search found no product in stock")
+        raise ProbeFailed(ADD, f"не добавился ни один из {tried} товаров, которые есть в наличии")
+    raise ProbeBlind(FIND, "не нашлось товара в наличии")
+
+
+def _made(state: Dict[str, Any], now: float) -> List[float]:
+    """When the carts of the last 24 hours were made."""
+    return [t for t in state.get("made") or [] if now - t < 24 * 3600]
 
 
 async def probe(state: Dict[str, Any], http: httpx.AsyncClient, *,
@@ -219,25 +247,33 @@ async def probe(state: Dict[str, Any], http: httpx.AsyncClient, *,
     now = time.time() if now is None else now
     started = time.perf_counter()
     kept = state.get("cart") if isinstance(state.get("cart"), dict) else None
-    if (kept is None or kept.get("renew")
-            or now - float(kept.get("created_at") or 0) > CART_TTL_S):
-        kept = state["cart"] = await new_cart(http, now=now)
-        fresh = True
-    else:
-        fresh = False
+    may_make = len(_made(state, now)) < MAX_NEW_CARTS
+    if kept is None and not may_make:
+        # Every add of today was answered, and no answer brought a cart.
+        raise ProbeFailed(ADD, NO_CART)
+    fresh = False
+    if kept is None or may_make and (
+            kept.get("renew") or now - float(kept.get("created_at") or 0) > CART_TTL_S):
+        try:
+            kept, fresh = await new_cart(state, http, now=now), True
+        except ProbeBlind:
+            # No item to be found now. The old cart still shows whether the
+            # checkout opens; the next run looks for an item again.
+            if kept is None:
+                raise
+    if not fresh:
         http.cookies.clear()
         http.cookies.set("cart", kept["cookie"], domain=STORE_HOST)
     cart = await _cart(http)
-    if not _holds(cart, kept["variant_id"]):
-        if fresh:
-            raise ProbeFailed(CART, "the cart is empty right after adding to it")
+    if not _holds(cart, kept["variant_id"]) and not fresh and may_make:
         # Expired or emptied since yesterday: a cart of today's, once.
-        kept = state["cart"] = await new_cart(http, now=now)
-        fresh = True
+        kept, fresh = await new_cart(state, http, now=now), True
         cart = await _cart(http)
+    if not _holds(cart, kept["variant_id"]):
+        raise ProbeFailed(CART, "корзина пуста, хотя товар в неё добавлен")
     token = cart.get("token")
     if not isinstance(token, str) or not token:
-        raise ProbeFailed(CART, "the cart has no token")
+        raise ProbeFailed(CART, "у корзины нет номера")
     # The shop's cookies stay the shop's. A browser keeps a cookie set
     # without a Domain to its own host; Python's jar would also send it to
     # pay.koreanstory.com.ua. Chekly reads the cart from the URL alone.
@@ -249,29 +285,29 @@ async def probe(state: Dict[str, Any], http: httpx.AsyncClient, *,
         "theme": "chekly", "shopifyDomain": SHOPIFY_DOMAIN,
     }, headers={"Accept": "text/html"}, follow_redirects=True)
     if page.url.host != httpx.URL(CHECKOUT_PAGE).host:
-        raise ProbeFailed(PAGE, f"sends customers to {page.url.host} instead")
+        raise ProbeFailed(PAGE, f"покупателя уводит на {page.url.host}")
     if page.status_code != 200:
-        raise ProbeFailed(PAGE, f"answered {page.status_code}")
+        raise ProbeFailed(PAGE, f"ответ с кодом {page.status_code}")
     if "<html" not in page.text[:4000].lower():
-        raise ProbeFailed(PAGE, "answered 200 without a page")
+        raise ProbeFailed(PAGE, "вместо страницы пришёл пустой ответ")
 
     api = await _ask(http, API, "GET",
                      f"{CHEKLY_CART_API}/{SHOPIFY_DOMAIN}/{quote(token, safe='')}",
                      headers={"Accept": "application/json"})
     if api.status_code != 200:
-        raise ProbeFailed(API, f"answered {api.status_code}")
+        raise ProbeFailed(API, f"ответ с кодом {api.status_code}")
     checkout = _json(API, api)
     if not isinstance(checkout, dict):
-        raise ProbeFailed(API, "answered something other than a checkout")
+        raise ProbeFailed(API, "пришло не оформление заказа")
     if checkout.get("message") == "redirect":
-        raise ProbeFailed(API, "sends customers to Shopify's checkout instead of Chekly's")
+        raise ProbeFailed(API, "отправляет покупателей на Shopify, где только PayPal")
     items = [item for item in ((checkout.get("cart") or {}).get("items") or [])
              if isinstance(item, dict)
              and str(item.get("variant_id")) == str(kept["variant_id"])]
     if not items:
-        raise ProbeFailed(API, "answered a checkout without the cart's item")
+        raise ProbeFailed(API, "в оформлении нет товара из корзины")
     if not checkout.get("id"):
-        raise ProbeFailed(API, "answered a cart without a checkout id")
+        raise ProbeFailed(API, "у оформления нет номера")
     if items[0].get("availableForSale") is False:
         # The item sold out: not the checkout's fault. A new cart next run.
         kept["renew"] = True

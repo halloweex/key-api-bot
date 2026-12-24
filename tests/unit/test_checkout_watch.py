@@ -142,6 +142,30 @@ def _ok() -> cw.Verdict:
     return cw.Verdict(cw.OK, "fine")
 
 
+class TestWords:
+    """In Russian and in plain words."""
+
+    @pytest.mark.parametrize("check", cw.CHECKS, ids=lambda check: check.name)
+    def test_every_check_speaks_russian_and_says_what_to_do(self, check):
+        for text in (check.title, check.lever, check.blind_lever):
+            assert re.search("[а-яё]{3}", text), text
+
+    def test_nouns_follow_their_numbers(self):
+        assert [cw._people(n) for n in (1, 2, 5, 11, 12, 21, 22, 111)] == [
+            "1 человек", "2 человека", "5 человек", "11 человек", "12 человек",
+            "21 человек", "22 человека", "111 человек"]
+        assert [cw._there(n) for n in (0, 1, 3)] == [
+            "не было никого", "был 1 человек", "было 3 человека"]
+        assert [cw._opened(n) for n in (0, 1, 3, 5)] == [
+            "не открылась ни разу", "открылась 1 раз", "открылась 3 раза", "открылась 5 раз"]
+
+    def test_spans(self):
+        assert [cw._span(60 * m) for m in (0, 45, 60, 125)] == [
+            "0 мин", "45 мин", "1 ч", "2 ч 05 мин"]
+        assert [cw._span(86_400 * d) for d in (2, 5, 11, 21, 22)] == [
+            "2 дня", "5 дней", "11 дней", "21 день", "22 дня"]
+
+
 class TestOneIncidentOneMessage:
     @pytest.mark.asyncio
     async def test_confirmed_once_announced_once_recovered_once(self):
@@ -151,12 +175,12 @@ class TestOneIncidentOneMessage:
         assert out.sent == []  # one failure is not yet an incident
         await cw.settle(cw.PROBE, _fail(), now=t + 600, confirm_after=2, send=out)
         await cw.settle(cw.PROBE, _fail(), now=t + 1200, confirm_after=2, send=out)
-        assert len(out.sent) == 1 and out.sent[0].startswith("🛒 Checkout: broken")
+        assert len(out.sent) == 1 and out.sent[0].startswith("🛒 Пробная корзина: broken")
         assert out.sent[0].splitlines()[-1].startswith("→ ")
         await cw.settle(cw.PROBE, _ok(), now=t + 1800, confirm_after=2, send=out)
         await cw.settle(cw.PROBE, _ok(), now=t + 2400, confirm_after=2, send=out)
         assert len(out.sent) == 2
-        assert out.sent[1] == "✅ Checkout works again: fine (stood 30 min)"
+        assert out.sent[1] == "✅ Пробная корзина: снова в порядке, fine. Не работало 30 мин"
 
     @pytest.mark.asyncio
     async def test_a_cannot_look_between_two_failures_does_not_reset_the_count(self):
@@ -178,14 +202,102 @@ class TestOneIncidentOneMessage:
         assert out.sent == []
 
     @pytest.mark.asyncio
-    async def test_an_alert_nobody_received_is_tried_again_and_never_recovered(self):
-        silent = Outbox(delivered=0)
+    async def test_an_alert_nobody_received_is_sent_again_whatever_the_check_says_next(self):
+        # Three of the checks are «not yet» between two failures most of the time.
+        out = Outbox(delivered=0)
         t = _at("2026-12-10 12:00")
-        await cw.settle(cw.ORDERS, _fail(), now=t, send=silent)
-        await cw.settle(cw.ORDERS, _fail(), now=t + 600, send=silent)
-        assert len(silent.sent) == 2
-        await cw.settle(cw.ORDERS, _ok(), now=t + 1200, send=silent)
-        assert len(silent.sent) == 2, "a recovery of an alert nobody read"
+        await cw.settle(cw.CHEKLY, _fail(), now=t, send=out)
+        assert len(out.sent) == 1
+        await cw.settle(cw.CHEKLY, cw.Verdict(cw.UNKNOWN, "429"), now=t + 600, send=out)
+        out.delivered = 1
+        await cw.settle(cw.CHEKLY, cw.Verdict(cw.PENDING, "not yet"), now=t + 1200, send=out)
+        assert len(out.sent) == 3 and len(set(out.sent)) == 1
+        await cw.settle(cw.CHEKLY, cw.Verdict(cw.PENDING, "not yet"), now=t + 1800, send=out)
+        assert len(out.sent) == 3, "it has arrived"
+        await cw.settle(cw.CHEKLY, _ok(), now=t + 2400, send=out)
+        assert out.sent[3] == "✅ Страница Chekly: сейчас спокойно, fine. Длилось 40 мин"
+
+    @pytest.mark.asyncio
+    async def test_a_message_that_waited_long_says_when_it_was(self):
+        out = Outbox(delivered=0)
+        t = _at("2026-12-10 23:00")
+        await cw.settle(cw.CHEKLY, _fail(), now=t, send=out)
+        out.delivered = 1
+        await cw.settle(cw.CHEKLY, cw.Verdict(cw.PENDING, "not yet"), now=t + 2 * 3600, send=out)
+        assert out.sent[1] == out.sent[0] + "\nСообщение опоздало, это было в 23:00 10.12"
+
+    @pytest.mark.asyncio
+    async def test_a_failure_told_and_over_while_telegram_was_away_arrives_whole(
+            self, monkeypatch, tmp_path):
+        monkeypatch.setenv("KS_ALERT_GATE_STATE_DIR", str(tmp_path))
+        out = Outbox(delivered=0)
+        t = _at("2026-12-10 12:00")
+        first = await cw.settle(cw.ORDERS, _fail(), now=t, send=out)
+        assert (first["alert"], first["waiting"]) == ("not delivered", 1)
+        await cw.settle(cw.ORDERS, _fail(), now=t + 600, send=out)
+        await cw.settle(cw.ORDERS, _ok(), now=t + 1200, send=out)
+        cw.reset_state()  # a deploy: what waits is in the file
+        out.sent.clear()
+        out.delivered = 1
+        last = await cw.settle(cw.ORDERS, _ok(), now=t + 2400, send=out)
+        assert out.sent == [
+            "🛒 Заказы с сайта: broken\ndetail\n→ " + cw.ORDERS.lever
+            + "\nСообщение опоздало, это было в 12:00",
+            "✅ Заказы с сайта: снова в порядке, fine. Не работало 20 мин"]
+        assert "waiting" not in last
+        await cw.settle(cw.ORDERS, _ok(), now=t + 3000, send=out)
+        assert len(out.sent) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_message_telegram_never_takes_holds_no_other_and_goes_after_two_days(self):
+        sent = []
+
+        async def send(text):
+            if "broken" not in text:
+                sent.append(text)
+            return int("broken" not in text)
+
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.ORDERS, _fail(), now=t, send=send)
+        await cw.settle(cw.ORDERS, _ok(), now=t + 600, send=send)
+        assert len(sent) == 1 and sent[0].startswith("✅ Заказы с сайта: снова в порядке")
+        for hours, waiting in ((1, 1), (47, 1), (48, None)):
+            result = await cw.settle(cw.ORDERS, _ok(), now=t + 3600 * hours, send=send)
+            assert result.get("waiting") == waiting
+
+    @pytest.mark.asyncio
+    async def test_a_failure_never_confirmed_ends_without_a_word(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.PROBE, _fail(), now=t, confirm_after=2, send=out)
+        await cw.settle(cw.PROBE, _ok(), now=t + 600, confirm_after=2, send=out)
+        assert out.sent == [] and cw._section(cw.PROBE.name)["incident"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_checkout_that_fails_every_other_time_is_one_incident(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        steps = [_fail(), _fail(), *[_ok(), _fail()] * 6, _ok(), _ok(), _fail(),
+                 _ok(), cw.Verdict(cw.UNKNOWN, "429"), _ok(), _ok(), _ok()]
+        for step, verdict in enumerate(steps):
+            await cw.settle(cw.PROBE, verdict, now=t + 600 * step, confirm_after=2,
+                            clear_after=3, send=out)
+        assert len(out.sent) == 2
+        # Three good ones in a row end it, and it lasted until the first of them.
+        assert out.sent[1] == ("✅ Пробная корзина: снова в порядке, fine. "
+                               "Не работало 2 ч 50 мин")
+
+    @pytest.mark.asyncio
+    async def test_a_leak_that_doubles_is_told_again(self):
+        out = Outbox()
+        t = _at("2027-01-10 10:20")
+        for day, share in enumerate((4.0, 5.5, 7.9, 8.0, 12.0, 16.1)):
+            await cw.settle(cw.WEEK, cw.Verdict(cw.FAIL, f"{share} %", level=share),
+                            now=t + 86_400 * day, send=out)
+        assert [text.splitlines()[0].rsplit(": ", 1)[1] for text in out.sent] == [
+            "4.0 %", "8.0 %", "16.1 %"]
+        await cw.settle(cw.WEEK, _ok(), now=t + 86_400 * 6, send=out)
+        assert out.sent[3].endswith("сейчас спокойно, fine. Длилось 6 дней")
 
     @pytest.mark.asyncio
     async def test_pending_neither_starts_nor_ends_an_incident(self):
@@ -210,10 +322,84 @@ class TestOneIncidentOneMessage:
         await cw.settle(cw.CART, cw.Verdict(cw.UNKNOWN, "GA4 answered 403"),
                         now=t + 190 * 60, blind_minutes=180, send=out)
         assert len(out.sent) == 1
-        assert out.sent[0].startswith("👁 Add to cart: cannot check for 3h 00m")
+        assert out.sent[0].startswith(
+            "👁 Добавление в корзину: бот не может это проверить уже 3 ч, GA4 answered 403\n→ ")
         await cw.settle(cw.CART, cw.Verdict(cw.PENDING, "not yet"),
                         now=t + 200 * 60, blind_minutes=180, send=out)
-        assert len(out.sent) == 2 and out.sent[1].startswith("✅ Add to cart: checking again")
+        assert len(out.sent) == 2
+        assert out.sent[1] == ("✅ Добавление в корзину: бот снова это проверяет, "
+                               "перерыв был 3 ч 20 мин")
+
+    @pytest.mark.asyncio
+    async def test_one_failure_and_then_blindness_is_told_as_blindness(self):
+        # The probe fails once, and then the shop refuses the probe itself.
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        await cw.settle(cw.PROBE, _fail(), now=t, confirm_after=2, send=out)
+        for step in range(1, 40):
+            await cw.settle(cw.PROBE, cw.Verdict(cw.UNKNOWN, "429"), now=t + step * 600,
+                            confirm_after=2, blind_minutes=180, send=out)
+        assert [text.split(":")[0] for text in out.sent] == ["👁 Пробная корзина"]
+        # What it sees when it can look again is the second failure in a row.
+        await cw.settle(cw.PROBE, _fail(), now=t + 40 * 600, confirm_after=2, send=out)
+        assert len(out.sent) == 2 and out.sent[1].startswith("🛒 Пробная корзина: broken")
+
+    @pytest.mark.asyncio
+    async def test_a_failure_told_of_can_go_blind_and_that_is_told_too(self):
+        unknown = cw.Verdict(cw.UNKNOWN, "429")
+        for sees, last in (
+                (_ok(), "✅ Заказы с сайта: снова в порядке, fine. Не работало 6 ч 40 мин"),
+                (_fail(), "👁 Заказы с сайта: бот снова это проверяет, перерыв был 6 ч 30 мин. "
+                          "Сбой остался: broken")):
+            cw.reset_state()
+            out = Outbox()
+            t = _at("2026-12-10 12:00")
+            await cw.settle(cw.ORDERS, _fail(), now=t, send=out)
+            for step in range(1, 40):
+                await cw.settle(cw.ORDERS, unknown, now=t + step * 600, send=out)
+            assert [text.split(":")[0] for text in out.sent] == [
+                "🛒 Заказы с сайта", "👁 Заказы с сайта"]
+            await cw.settle(cw.ORDERS, sees, now=t + 40 * 600, send=out)
+            await cw.settle(cw.ORDERS, sees, now=t + 41 * 600, send=out)
+            assert out.sent[2:] == [last]
+
+    @pytest.mark.asyncio
+    async def test_a_google_that_does_not_answer_is_told_once_for_all_its_checks(self):
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        silent = cw.Verdict(cw.UNKNOWN, "нет ответа (HTTP 503)", ga4=True)
+        for step in range(30):
+            for check in (cw.CART, cw.BEGIN, cw.CHEKLY):
+                await cw.settle(check, silent, now=t + step * 600, send=out)
+        assert len(out.sent) == 1
+        assert out.sent[0].splitlines()[0] == (
+            "👁 Google Analytics: бот не видит его данных уже 3 ч, нет ответа (HTTP 503). "
+            "Не может проверить: «Добавление в корзину», «Переход к оплате», «Страница Chekly»")
+        # What Google has no part in speaks for itself meanwhile.
+        for step in range(19):
+            await cw.settle(cw.PROBE, cw.Verdict(cw.UNKNOWN, "429"), now=t + step * 600, send=out)
+        assert out.sent.pop().startswith("👁 Пробная корзина: бот не может это проверить уже 3 ч")
+        # One of them sees again; another, still blind, then speaks for itself.
+        await cw.settle(cw.CART, _ok(), now=t + 300 * 60, send=out)
+        assert out.sent[1:] == [
+            "✅ Google Analytics: бот снова видит его данные, перерыв был 5 ч"]
+        await cw.settle(cw.BEGIN, silent, now=t + 300 * 60, send=out)
+        await cw.settle(cw.CHEKLY, silent, now=t + 300 * 60, send=out)
+        assert len(out.sent) == 3 and out.sent[2].startswith(
+            "👁 Google Analytics: бот не видит его данных уже 5 ч, нет ответа (HTTP 503). "
+            "Не может проверить: «Переход к оплате», «Страница Chekly»")
+
+    @pytest.mark.asyncio
+    async def test_the_state_of_the_version_before_is_read(self):
+        # It kept one record for a failure and for blindness.
+        out = Outbox()
+        t = _at("2026-12-10 12:00")
+        cw._section(cw.CART.name)["incident"] = {
+            "kind": cw.BLIND, "since": t - 4 * 3600, "alerted_at": t - 3600}
+        await cw.settle(cw.CART, cw.Verdict(cw.PENDING, "not yet"), now=t, send=out)
+        assert out.sent == [
+            "✅ Добавление в корзину: бот снова это проверяет, перерыв был 4 ч"]
+        assert cw._section(cw.CART.name)["incident"] is None
 
     @pytest.mark.asyncio
     async def test_a_restart_inside_an_incident_neither_repeats_nor_loses_it(
@@ -228,7 +414,7 @@ class TestOneIncidentOneMessage:
         assert len(out.sent) == 1
         cw.reset_state()
         await cw.settle(cw.ORDERS, _ok(), now=t + 1200, send=out)
-        assert len(out.sent) == 2 and out.sent[1].startswith("✅ Site orders works again")
+        assert len(out.sent) == 2 and out.sent[1].startswith("✅ Заказы с сайта: снова")
 
     @pytest.mark.asyncio
     async def test_a_message_is_escaped_for_telegram_html(self):
@@ -326,8 +512,9 @@ class TestAddToCart:
         assert verdict is not None and verdict.status == cw.FAIL
         assert st["views"] >= 350
         quiet = self.NOW + 30 - st["stretch_start"]
-        assert verdict.summary == f"{st['views']} product views and no add to cart for {quiet} min"
-        assert verdict.details[0].startswith("last add_to_cart ")
+        assert verdict.summary == (f"{st['views']} просмотров товаров и ни одного добавления "
+                                   f"за {quiet} мин")
+        assert verdict.details[0].startswith("последнее добавление в ")
 
     def test_a_burst_of_views_is_not_yet_long_enough(self):
         st: dict = {}
@@ -402,6 +589,25 @@ class TestTheRealtimeReport:
         monkeypatch.setenv("KS_GA4_PROPERTY_ID", "")
         verdict = await cw.judge_cart({}, _at("2026-12-10 12:00"), cw.settings())
         assert verdict.status == cw.UNKNOWN and "not configured" in verdict.summary
+        assert verdict.ga4
+
+    @pytest.mark.asyncio
+    async def test_an_answer_without_a_single_view_is_no_look_either(self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        answers = [_minutes({3: 5}), *[{}] * 19, _minutes({3: 5})]
+
+        async def realtime(*_):
+            return answers.pop(0)
+
+        monkeypatch.setattr(cw, "read_realtime", realtime)
+        t = _at("2026-12-10 12:00")
+        verdicts = [(await cw.run(cw.CART, now=t + 600 * step))["verdict"] for step in range(21)]
+        assert verdicts == [cw.PENDING, *[cw.UNKNOWN] * 19, cw.PENDING]
+        assert [text.splitlines()[0] for text in out.sent] == [
+            "👁 Добавление в корзину: бот не может это проверить уже 3 ч, в Google Analytics "
+            "нет ни одного просмотра товара",
+            "✅ Добавление в корзину: бот снова это проверяет, перерыв был 3 ч 10 мин"]
 
 
 # ─── 3. Site orders ─────────────────────────────────────────────────────────
@@ -425,6 +631,14 @@ class TestActiveMinutes:
         assert cw.active_minutes(_at("2026-10-25 00:00"), _at("2026-10-26 00:00"),
                                  (0, 24)) == 25 * 60
 
+    def test_the_last_day_of_the_year_can_end_sooner(self):
+        for hours, until, minutes in (((9, 24), 18, 60 + 60), ((9, 24), 24, 420 + 60),
+                                      ((9, 15), 18, 60)):
+            assert cw.active_minutes(_at("2026-12-31 17:00"), _at("2027-01-01 10:00"),
+                                     hours, new_years_eve_until=until) == minutes
+        assert cw.active_minutes(_at("2026-12-30 17:00"), _at("2026-12-31 10:00"),
+                                 (9, 24), new_years_eve_until=18) == 420 + 60
+
     def test_backwards_is_nothing(self):
         assert cw.active_minutes(_at("2026-12-10 12:00"), _at("2026-12-10 11:00"),
                                  (9, 23)) == 0
@@ -447,8 +661,22 @@ class TestSiteOrders:
     def test_a_daytime_gap_past_the_threshold_fails(self):
         verdict, _ = self._judge("2026-12-10 10:00", "2026-12-10 14:10")
         assert verdict.status == cw.FAIL
-        assert verdict.summary == "no site order for 4h 10m"
-        assert verdict.details[0] == "last at 10:00"
+        assert verdict.summary == "ни одного за 4 ч 10 мин"
+        assert verdict.details[0] == "последний в 10:00"
+
+    def test_nobody_orders_on_the_last_evening_of_the_year(self):
+        # Last winter nobody ordered from six in the evening until the morning.
+        verdict, _ = self._judge("2026-12-31 18:05", "2026-12-31 23:50")
+        assert verdict.status == cw.OK
+        # A shop that stood still from the evening on is told by lunch.
+        assert self._judge("2026-12-31 18:05", "2027-01-01 12:50")[0].status == cw.OK
+        assert self._judge("2026-12-31 18:05", "2027-01-01 13:00")[0].status == cw.FAIL
+        # The evening before is an evening like the others.
+        assert self._judge("2026-12-30 18:05", "2026-12-30 22:10")[0].status == cw.FAIL
+
+    def test_an_order_of_another_day_is_named_with_its_day(self):
+        verdict, _ = self._judge("2026-12-09 20:32", "2026-12-10 11:00")
+        assert (verdict.status, verdict.details[0]) == (cw.FAIL, "последний в 20:32 09.12")
 
     def test_by_default_the_hour_before_midnight_counts(self):
         # 23-24 brings as many site orders as 09-10 (90 days to 2026-12-10).
@@ -457,7 +685,7 @@ class TestSiteOrders:
             {"last_order_at": _at("2026-12-10 19:20"), "sync_at": _at("2026-12-10 23:29")},
             {}, now=_at("2026-12-10 23:30"), gap_minutes=240, hours=cw.ORDERS_HOURS)
         assert verdict.status == cw.FAIL
-        assert verdict.details[1] == "250 min of it in 09-24"
+        assert verdict.evidence["active_minutes"] == 250
 
     def test_an_evening_order_and_a_quiet_night_is_not_a_failure_in_the_morning(self):
         verdict, _ = self._judge("2026-12-09 21:30", "2026-12-10 10:00")
@@ -467,7 +695,7 @@ class TestSiteOrders:
         verdict, _ = self._judge("2026-12-10 08:00", "2026-12-10 14:00",
                                  synced="2026-12-10 13:00")
         assert verdict.status == cw.UNKNOWN
-        assert "has not landed for 1h 00m" in verdict.summary
+        assert verdict.summary == "заказы из KeyCRM не загружались 1 ч"
 
     def test_no_order_at_all_is_no_verdict(self):
         verdict, _ = self._judge(None, "2026-12-10 14:00")
@@ -538,17 +766,17 @@ class TestCheklyScript:
         # 2026-12-11: the theme's snippet and the block Chekly's app added.
         verdict = cw.script_verdict(200, _page(CHEKLY_SNIPPET, CHEKLY_BLOCK))
         assert verdict.status == cw.FAIL
-        assert verdict.summary == "loads 2 times on the cart page"
-        assert verdict.details == ("theme shop/main",)
+        assert verdict.summary == "стоит на странице корзины 2 раза вместо одного"
+        assert verdict.details == ("тема shop/main",)
 
     def test_none_is_a_failure(self):
         verdict = cw.script_verdict(200, _page())
-        assert (verdict.status, verdict.summary) == (cw.FAIL, "not on the cart page")
+        assert (verdict.status, verdict.summary) == (cw.FAIL, "пропал со страницы корзины")
 
     def test_a_redirect_inside_the_shop_is_judged_and_named(self):
         verdict = cw.script_verdict(200, _page(), "/password")
         assert verdict.status == cw.FAIL
-        assert verdict.details[0] == "redirected to /password"
+        assert verdict.details[0] == "вместо корзины открылась /password"
 
     @pytest.mark.parametrize("status, page", [
         (429, _page(CHEKLY_BLOCK)), (403, ""), (503, ""), (200, "<html>Please wait</html>"),
@@ -577,7 +805,7 @@ class TestCheklyScript:
         monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
         verdict = await cw.judge_script({}, _at("2026-12-11 18:00"), cw.settings())
         assert verdict.status == cw.UNKNOWN
-        assert verdict.summary == "the cart page did not answer in 20 s"
+        assert verdict.summary == "страница корзины не ответила за 20 секунд"
 
     @pytest.mark.asyncio
     async def test_two_readings_in_a_row_make_one_message(self, monkeypatch):
@@ -593,7 +821,7 @@ class TestCheklyScript:
         await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:40"))
         await cw.run(cw.SCRIPT, now=_at("2026-12-11 16:50"))
         assert len(out.sent) == 1
-        assert out.sent[0].startswith("🛒 Chekly script: loads 2 times on the cart page")
+        assert out.sent[0].startswith("🛒 Скрипт Chekly: стоит на странице корзины 2 раза")
 
     def test_how_many_readings_comes_from_the_environment(self, monkeypatch):
         assert cw.settings().script_failures == cw.SCRIPT_FAILURES == 2
@@ -629,7 +857,7 @@ class TestGoingToCheckout:
             self):
         st: dict = {}
         verdict = self._judge(_window(_every(1), {12: 2}), st, self.NOW)
-        assert verdict.status == cw.OK and verdict.summary == "a checkout at 13:48"
+        assert verdict.status == cw.OK and verdict.summary == "к оплате перешли в 13:48"
         assert st["add_minutes"] == 11  # minutes 1..11 ago; minute 0 is still open
         assert st["stretch_start"] == int(self.NOW // 60) - 11
 
@@ -645,7 +873,8 @@ class TestGoingToCheckout:
         verdict = self._judge(_window(_every(1)), st, self.NOW + 600)
         assert st["add_minutes"] == 34
         assert verdict.status == cw.PENDING
-        assert verdict.summary == "34 minutes with adds to cart in 34 min since the last checkout"
+        assert verdict.summary == ("минут с добавлениями в корзину после последнего "
+                                   "перехода: 34 за 34 мин")
 
     def test_enough_minutes_with_adds_and_long_enough_in_the_day_is_a_failure(self):
         st: dict = {}
@@ -656,8 +885,8 @@ class TestGoingToCheckout:
         # 30 minutes with an add came at 12:40; 90 daytime minutes at 13:10.
         assert [v.status for v in verdicts] == [cw.PENDING] * 6 + [cw.FAIL]
         fail = verdicts[-1]
-        assert fail.summary == "no checkout for 1h 38m, while 49 minutes had adds to cart"
-        assert fail.details == ("last begin_checkout 11:31", "GA4 realtime, Ukraine")
+        assert fail.summary == "никто не дошёл за 1 ч 38 мин, хотя товары в корзину кладут"
+        assert fail.details == ("последний переход в 11:31",)
         assert fail.evidence == {"add_minutes_since_checkout": 49,
                                  "daytime_minutes_since_checkout": 98}
 
@@ -692,11 +921,12 @@ class TestGoingToCheckout:
             now = evening + 600 * step
             seen[datetime.fromtimestamp(now, KYIV).strftime("%H:%M")] = self._judge(
                 _window(_every(5)), st, now)
-        assert seen["23:50"].summary == ("22 minutes with adds to cart in 1h 50m "
-                                         "since the last checkout")
+        assert seen["23:50"].summary == ("минут с добавлениями в корзину после последнего "
+                                         "перехода: 22 за 1 ч 50 мин")
         assert seen["00:30"].status == cw.PENDING
-        assert seen["00:30"].summary == ("30 minutes with adds to cart in 2h 30m "
-                                         "since the last checkout, told from 09:00")
+        assert seen["00:30"].summary == ("минут с добавлениями в корзину после последнего "
+                                         "перехода: 30 за 2 ч 30 мин, сообщение придёт "
+                                         "после 09:00")
         assert seen["08:50"].status == cw.PENDING
         assert seen["09:00"].status == cw.FAIL
 
@@ -720,10 +950,9 @@ class TestGoingToCheckout:
         assert results[12]["incident"]["kind"] == cw.FAIL
         assert results[66]["verdict"] == cw.FAIL  # 09:00
         assert len(out.sent) == 2
-        assert out.sent[0].startswith("🛒 Going to checkout: no checkout for 1h 30m, "
-                                      "while 45 minutes had adds to cart\n")
-        assert out.sent[1] == ("✅ Going to checkout works again: a checkout at 09:06 "
-                               "(stood 9h 40m)")
+        assert out.sent[0].startswith("🛒 Переход к оплате: никто не дошёл за 1 ч 30 мин, ")
+        assert out.sent[1] == ("✅ Переход к оплате: снова в порядке, к оплате перешли в 09:06. "
+                               "Не работало 9 ч 40 мин")
 
     def test_a_checkout_in_the_minute_still_open_counts_at_once(self):
         now_min = int(self.NOW // 60)
@@ -752,8 +981,7 @@ class TestGoingToCheckout:
                     "counted_through": now_min - 11, "last_checkout": None}
         verdict = self._judge(_window({k: 3 for k in range(1, 11)}), st, self.NOW)
         assert verdict.status == cw.FAIL
-        assert verdict.details == ("none since 12:00", "last site order 10:21",
-                                   "GA4 realtime, Ukraine")
+        assert verdict.details == ("переходов нет с 12:00", "последний заказ с сайта в 10:21")
 
     @pytest.mark.asyncio
     async def test_one_incident_one_message_and_the_recovery(self, monkeypatch):
@@ -773,11 +1001,11 @@ class TestGoingToCheckout:
             await cw.run(cw.BEGIN, now=start + 600 * step)
         assert len(out.sent) == 2
         assert out.sent[0].startswith(
-            "🛒 Going to checkout: no checkout for 1h 38m, while 49 minutes had adds to cart\n"
-            "last begin_checkout 11:31 · GA4 realtime, Ukraine\n"
-            "→ add a product on the site yourself and press «Оформити замовлення»")
-        assert out.sent[1] == ("✅ Going to checkout works again: a checkout at 13:36 "
-                               "(stood 30 min)")
+            "🛒 Переход к оплате: никто не дошёл за 1 ч 38 мин, хотя товары в корзину кладут\n"
+            "последний переход в 11:31\n"
+            "→ Положите товар в корзину и нажмите «Оформити замовлення»")
+        assert out.sent[1] == ("✅ Переход к оплате: снова в порядке, к оплате перешли в 13:36. "
+                               "Не работало 30 мин")
 
     @pytest.mark.asyncio
     async def test_it_asks_realtime_for_adds_and_checkouts_from_ukraine(self, monkeypatch):
@@ -857,6 +1085,16 @@ class TestPeopleOnAPage:
                 path["stringFilter"]["matchType"]) == ("pagePath", "/checkouts/", "BEGINS_WITH")
         assert country["inListFilter"]["values"] == ["Ukraine", "(not set)"]
 
+    def test_the_daily_request_can_leave_days_out(self):
+        week = date(2026, 12, 25), date(2026, 12, 31)
+        skip = date(2026, 12, 27), date(2026, 12, 29)
+        body = ga4.people_request("shop.example", "/x", *week, self.SCOPE, skip)
+        without = [e for e in body["dimensionFilter"]["andGroup"]["expressions"]
+                   if "notExpression" in e]
+        assert without == [{"notExpression": {"filter": {
+            "fieldName": "date", "inListFilter": {"values": ["20261227", "20261229"]}}}}]
+        assert "notExpression" not in str(ga4.people_request("shop.example", "/x", *week))
+
     def test_the_answer_is_one_number_and_no_row_is_nobody(self):
         assert ga4.parse_people({"rows": [{"metricValues": [{"value": "12"}]}]}) == 12
         assert ga4.parse_people({"kind": "analyticsData#runReport"}) == 0
@@ -896,8 +1134,9 @@ class TestSentAwayByChekly:
     def test_three_people_in_two_hours_one_at_a_time_are_a_failure(self):
         verdict = self._runs((1, 3), (0, 3), (0, 2), (1, 2), (0, 2), (0, 2), (1, 2))
         assert verdict.status == cw.FAIL
-        assert verdict.summary == ("3 people on Shopify's checkout (PayPal only) in 2h 00m, "
-                                   "7 on Chekly's")
+        # Openings, not people: who came back for the third time counts three times.
+        assert verdict.summary == ("за 2 ч вместо неё 3 раза открылась Shopify, "
+                                   "где только PayPal. Chekly открылась 7 раз")
         assert verdict.evidence == {"on_shopify": 3, "on_chekly": 7}
 
     def test_one_person_seen_by_three_runs_in_a_row_counts_once(self):
@@ -933,7 +1172,27 @@ class TestSentAwayByChekly:
         assert self._runs((1, 9)).status == cw.PENDING
         verdict = self._runs((0, 3))
         assert verdict.status == cw.OK
-        assert verdict.summary == "3 people on it in 2h 00m, nobody on Shopify's checkout"
+        assert verdict.summary == "за 2 ч она открылась 3 раза, Shopify ни разу"
+
+    @pytest.mark.asyncio
+    async def test_a_page_nobody_opens_for_fourteen_hours_is_a_page_ga4_has_lost(
+            self, monkeypatch):
+        out = Outbox()
+        monkeypatch.setattr(cw, "_send", out)
+        readings = [(0, 2), *[(0, 0)] * 90, (0, 3)]
+
+        async def people():
+            return readings.pop(0)
+
+        monkeypatch.setattr(cw, "read_people", people)
+        for step in range(92):
+            if step == 84:
+                assert out.sent == [], "the longest quiet night was eleven hours"
+            await cw.run(cw.CHEKLY, now=self.NOW + 600 * step)
+        assert [text.splitlines()[0] for text in out.sent] == [
+            "👁 Страница Chekly: бот не может это проверить уже 14 ч, в Google Analytics нет "
+            "ни одного визита на страницу оплаты",
+            "✅ Страница Chekly: бот снова это проверяет, перерыв был 15 ч 10 мин"]
 
     def test_the_two_checkouts_are_told_apart_by_title(self):
         def shopify(title: str) -> bool:
@@ -987,24 +1246,31 @@ class TestSentAwayByChekly:
             await cw.run(cw.CHEKLY, now=self.NOW + 600 * step)
         assert len(out.sent) == 2
         assert out.sent[0].startswith(
-            "🛒 Chekly's page: 3 people on Shopify's checkout (PayPal only) in 2h 00m, "
-            "7 on Chekly's\nlast site order 15:41 · GA4 realtime, Ukraine\n"
-            "→ put a product in the cart on the site and press «Оформити замовлення»")
+            "🛒 Страница Chekly: за 2 ч вместо неё 3 раза открылась Shopify, "
+            "где только PayPal. Chekly открылась 7 раз\n"
+            "последний заказ с сайта в 15:41\n"
+            "→ Положите товар в корзину на сайте и нажмите «Оформити замовлення»")
         # Told at 16:30; the last window with somebody sent away, 16:20-16:50,
         # is out of the two hours at 18:30.
-        assert out.sent[1] == ("✅ Chekly's page works again: 8 people on it in 2h 00m, "
-                               "nobody on Shopify's checkout (stood 2h 00m)")
+        # Calm, not repaired: such a leak pauses for an hour and goes on.
+        assert out.sent[1] == ("✅ Страница Chekly: сейчас спокойно, за 2 ч она открылась 8 раз, "
+                               "Shopify ни разу. Длилось 2 ч")
 
     def test_the_alert_names_our_own_fix_when_that_is_off_the_site(self, monkeypatch):
         cw._section(cw.ZERO_LINES.name)["incident"] = {"kind": cw.FAIL, "since": self.NOW}
-        assert self._runs((3, 3)).details[0] == "our sold-out lines fix is off the site"
+        assert self._runs((3, 3)).details == (
+            "с сайта пропал наш обход, скорее всего дело в этом",)
         monkeypatch.setenv("KS_CHECKOUT_WATCH_ZERO_LINES", "off")
-        assert self._runs((3, 3)).details == ("GA4 realtime, Ukraine",)
+        assert self._runs((3, 3)).details == ()
 
     def test_the_orders_alert_says_whether_chekly_sends_people_away(self):
-        assert "chekly's page: ok" in cw._others_line()
+        assert cw._others_line() == "остальные проверки сбоев не видят"
         cw._section(cw.CHEKLY.name)["incident"] = {"kind": cw.FAIL, "since": self.NOW}
-        assert "chekly's page: failing" in cw._others_line()
+        assert cw._others_line() == "сбой видит и «Страница Chekly»"
+        # A check that cannot look does not see that all is well.
+        cw._section(cw.CART.name)["unknown_since"] = self.NOW
+        assert cw._others_line() == ("сбой видит и «Страница Chekly» · "
+                                     "сейчас бот не может проверить: «Добавление в корзину»")
 
 
 # ─── 7. The same over seven days ────────────────────────────────────────────
@@ -1017,17 +1283,23 @@ class TestSentAwayOverAWeek:
     def test_it_takes_enough_people_and_a_share_of_the_buyers(self):
         verdict = self._judge(10, 250)
         assert verdict.status == cw.FAIL
-        assert verdict.summary == "10 people on Shopify's checkout, 250 on Chekly's (4.0%)"
-        assert verdict.details == ("04.01-10.01", "GA4, Ukraine")
+        assert verdict.summary == ("10 человек (4,0%) попали вместо неё на Shopify, "
+                                   "где только PayPal. На Chekly было 250 человек")
+        assert verdict.details == ("04.01 – 10.01",)
         assert self._judge(9, 100).status == cw.PENDING
         assert self._judge(12, 400).status == cw.PENDING
-        assert self._judge(10, 0).status == cw.FAIL
+        assert (verdict.level, self._judge(20, 40).level) == (4.0, 50.0)
 
     def test_the_week_is_calm_well_under_either_bound(self):
         assert self._judge(6, 60).status == cw.OK
         assert self._judge(7, 100).status == cw.PENDING
         assert self._judge(20, 1000).status == cw.OK
-        assert self._judge(0, 0).status == cw.OK
+        assert self._judge(0, 40).status == cw.OK
+
+    def test_a_week_with_nobody_on_chekly_s_page_is_no_week(self):
+        # Seven days without one visit to the checkout: GA4 has lost the page.
+        for away in (0, 10):
+            assert self._judge(away, 0).status == cw.UNKNOWN
 
     @pytest.mark.asyncio
     async def test_a_week_near_the_bound_is_not_told_every_morning(self, monkeypatch):
@@ -1035,16 +1307,75 @@ class TestSentAwayOverAWeek:
         monkeypatch.setattr(cw, "_send", out)
         weeks = [(11, 250), (9, 250), (11, 250), (8, 250), (6, 250)]
 
-        async def week(_first, _last):
+        async def week(*_):
             return weeks.pop(0)
 
         monkeypatch.setattr(cw, "read_week", week)
         for day in range(5):
-            await cw.run(cw.WEEK, now=_at("2027-01-11 10:20") + 86_400 * day)
+            for hour in range(11):  # 10:20 to 20:20: the job comes every hour
+                await cw.run(cw.WEEK, now=_at("2027-01-11 10:20") + 86_400 * day + 3600 * hour)
+        assert weeks == []  # and counts once a day
         assert [text.split(":")[0] for text in out.sent] == [
-            "🛒 Chekly's page, 7 days", "✅ Chekly's page, 7 days works again"]
-        assert out.sent[1].endswith("6 people on Shopify's checkout, 250 on Chekly's (2.4%) "
-                                    "(stood 4 days)")
+            "🛒 Страница Chekly за неделю", "✅ Страница Chekly за неделю"]
+        assert out.sent[1] == ("✅ Страница Chekly за неделю: сейчас спокойно, 6 человек (2,4%) "
+                               "попали вместо неё на Shopify, где только PayPal. На Chekly было "
+                               "250 человек. Длилось 4 дня")
+
+    @pytest.mark.asyncio
+    async def test_a_google_that_refuses_costs_an_hour_and_not_a_day(self, monkeypatch):
+        answers = [ga4.GA4Unavailable("503"), KeyError("boom"), (0, 40), (0, 40)]
+
+        async def week(*_):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(cw, "read_week", week)
+        ran = [await cw.run(cw.WEEK, now=_at(f"2027-01-{day} {hour}:20"))
+               for day in (11, 12) for hour in range(10, 14)]
+        assert [r.get("verdict") or r["reason"] for r in ran] == [
+            cw.UNKNOWN, cw.UNKNOWN, cw.OK, "counted_today",
+            cw.OK, "counted_today", "counted_today", "counted_today"]
+
+    @pytest.mark.asyncio
+    async def test_a_message_that_did_not_arrive_goes_an_hour_later(self, monkeypatch):
+        out = Outbox(delivered=0)
+        monkeypatch.setattr(cw, "_send", out)
+
+        async def week(*_):
+            return 11, 250
+
+        monkeypatch.setattr(cw, "read_week", week)
+        t = _at("2027-01-11 10:20")
+        await cw.run(cw.WEEK, now=t)
+        out.delivered = 1
+        await cw.run(cw.WEEK, now=t + 3600)
+        assert out.sent[1:] == [out.sent[0] + "\nСообщение опоздало, это было в 10:20"]
+        assert (await cw.run(cw.WEEK, now=t + 7200))["reason"] == "counted_today"
+
+    @pytest.mark.asyncio
+    async def test_a_day_the_live_check_told_of_is_left_out(self, monkeypatch):
+        """A four-hour outage would otherwise be told again next morning, after
+        it is over, and hide a leak that begins later in the same week."""
+        asked = []
+
+        async def week(first, last, skip):
+            asked.append([f"{day:%d.%m}" for day in (first, last, *skip)])
+            return 12, 250
+
+        monkeypatch.setattr(cw, "read_week", week)
+        cw.chekly_verdict(3, 1, cw._section(cw.CHEKLY.name), now=_at("2027-01-08 00:40"),
+                          min_people=3, min_share=25)  # its two hours began on the 7th
+        verdict = await cw.judge_week({}, _at("2027-01-11 10:20"), cw.settings())
+        assert asked == [["04.01", "10.01", "07.01", "08.01"]]
+        assert verdict.summary == (
+            "12 человек (4,8%) попали вместо неё на Shopify, где только PayPal. На Chekly было "
+            "250 человек (без 07.01, 08.01: о сбое тогда бот уже писал)")
+        cw._section(cw.CHEKLY.name)["days"] = [f"2027-01-{day:02d}" for day in range(4, 11)]
+        verdict = await cw.judge_week({}, _at("2027-01-11 10:20"), cw.settings())
+        assert verdict.status == cw.PENDING
+        assert len(asked) == 1  # no day is left to ask about
 
     @pytest.mark.asyncio
     async def test_it_asks_for_seven_whole_days_by_address(self, monkeypatch):
@@ -1053,8 +1384,9 @@ class TestSentAwayOverAWeek:
         async def token(_client):
             return "t"
 
-        async def run_people(_client, _token, host, path, start, end, countries=None):
+        async def run_people(_client, _token, host, path, start, end, countries, skip):
             asked.append((host, path, start.isoformat(), end.isoformat(), countries))
+            assert skip == ()
             return 1
 
         monkeypatch.setattr(ga4, "configured", lambda: True)
@@ -1069,13 +1401,13 @@ class TestSentAwayOverAWeek:
     async def test_the_days_before_our_fix_are_not_counted(self, monkeypatch):
         asked = []
 
-        async def week(first, last):
+        async def week(first, last, _skip):
             asked.append((first.isoformat(), last.isoformat()))
             return 0, 40
 
         monkeypatch.setattr(cw, "read_week", week)
         verdict = await cw.judge_week({}, _at("2026-12-25 10:20"), cw.settings())
-        assert (verdict.status, verdict.summary) == (cw.PENDING, "counts from 25.12.2026")
+        assert (verdict.status, verdict.summary) == (cw.PENDING, "считает с 25.12.2026")
         await cw.judge_week({}, _at("2026-12-28 10:20"), cw.settings())
         await cw.judge_week({}, _at("2027-01-02 10:20"), cw.settings())
         assert asked == [("2026-12-25", "2026-12-27"), ("2026-12-26", "2027-01-01")]
@@ -1136,10 +1468,10 @@ class TestSoldOutLinesFix:
             cw.OK, cw.FAIL, cw.OK, cw.FAIL, cw.FAIL, cw.FAIL, cw.OK]
         assert len(out.sent) == 2
         assert out.sent[0].startswith(
-            "🛒 Sold-out lines fix: not on the cart page, so Chekly refuses carts with a "
-            "sold-out product\n→ in the theme settings, «Korean Story: оплата», tick ")
-        assert out.sent[1] == ("✅ Sold-out lines fix works again: on the cart page "
-                               "(stood 30 min)")
+            "🛒 Наш обход для Chekly: пропал со страницы корзины. Корзины с распроданным "
+            "товаром Chekly снова не откроет\n→ Проверьте галочку в настройках темы: ")
+        assert out.sent[1] == ("✅ Наш обход для Chekly: снова в порядке, стоит на странице "
+                               "корзины. Не работало 30 мин")
 
     @pytest.mark.asyncio
     async def test_a_page_the_shop_refused_is_no_verdict_and_no_second_failure(
@@ -1162,11 +1494,22 @@ class TestSoldOutLinesFix:
         assert (await cw.run(cw.ZERO_LINES, now=self.START + 120))["verdict"] == cw.PENDING
 
     @pytest.mark.asyncio
+    async def test_the_cart_under_a_language_s_address_is_the_cart(self, monkeypatch):
+        def handler(request):
+            if request.url.path == "/cart":
+                return httpx.Response(302, headers={"location": "/uk/cart"})
+            return httpx.Response(200, text=_page(CHEKLY_BLOCK))
+
+        monkeypatch.setattr(cw, "_storefront_transport", httpx.MockTransport(handler))
+        await cw.run(cw.SCRIPT, now=self.START)
+        assert (await cw.run(cw.ZERO_LINES, now=self.START + 120))["verdict"] == cw.FAIL
+
+    @pytest.mark.asyncio
     async def test_with_the_script_check_off_nobody_reads_the_page(self, monkeypatch):
         monkeypatch.setenv("KS_CHECKOUT_WATCH_SCRIPT", "off")
         result = await cw.run(cw.ZERO_LINES, now=self.START)
         assert (result["verdict"], result["summary"]) == (
-            cw.UNKNOWN, "the Chekly script check is switched off")
+            cw.UNKNOWN, "выключена проверка скрипта Chekly")
 
 
 # ─── The schedule ───────────────────────────────────────────────────────────
@@ -1184,7 +1527,8 @@ def _registered():
 
 class TestTheSchedule:
     def test_each_check_is_its_own_job_every_ten_minutes(self):
-        """The seven-day one once a day: it reads whole days."""
+        """The seven-day one every hour from 10:20 to 20:20, until it has
+        counted that day."""
         s = _registered()
         bodies = {"checkout_cart_watch": "_run_checkout_cart_watch",
                   "checkout_probe": "_run_checkout_probe",
@@ -1200,16 +1544,17 @@ class TestTheSchedule:
             assert job is not None, job_id
             assert job.func.__wrapped__.__name__ == body
             assert s._trigger_cadence_s(job.trigger) == (
-                86_400 if job_id == "checkout_week_watch" else 600)
+                14 * 3600 if job_id == "checkout_week_watch" else 600)
 
-    def test_the_registered_job_runs_its_check(self, monkeypatch):
+    @pytest.mark.parametrize("check", cw.CHECKS, ids=lambda check: check.name)
+    def test_each_registered_job_runs_its_own_check(self, monkeypatch, check):
         ran = []
 
-        async def fake_run(check, **_):
-            ran.append(check.name)
+        async def fake_run(asked, **_):
+            ran.append(asked.name)
             return {"verdict": "ok"}
 
         monkeypatch.setattr(cw, "run", fake_run)
-        job = _registered()._scheduler.get_job("checkout_orders_watch")
+        job = _registered()._scheduler.get_job(check.job_id)
         assert asyncio.run(job.func()) == {"verdict": "ok"}
-        assert ran == ["orders"]
+        assert ran == [check.name]

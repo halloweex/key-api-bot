@@ -2,7 +2,7 @@
 
 The owner asked on 2026-12-10 to hear at once when buying on
 koreanstory.com.ua breaks. Eight jobs of `core/scheduler.py`, every ten
-minutes (the seventh once a day), each with its own switch:
+minutes (the seventh counts once a day), each with its own switch:
 
 1. **Add to cart** (`checkout_cart_watch`, GA4 realtime). Product views keep
    coming and nobody adds to the cart. Counted as product views (`view_item`)
@@ -20,13 +20,16 @@ minutes (the seventh once a day), each with its own switch:
    30-minute window is no evidence: in the daytime it happened in 2-8 % of
    windows, because the adds come from 3-4 people a half hour, in bursts.
    Daytime detection takes 80-125 minutes, faster when traffic is heavier.
+   An answer without a single view is no look at all: GA4 answers 200 also
+   when nothing reaches it any more. The longest silence between two views was
+   118 minutes in 72 days to 2026-12-23, 116 around the last New Year.
 2. **Checkout** (`checkout_probe`, `core/checkout_probe.py`). An item in a
    cart, the storefront's cart, Chekly's checkout page and Chekly's cart API;
-   an incident after `PROBE_FAILURES` (2) failed probes in a row. It leaves
-   one cart and one Chekly checkout a day behind (that module's docstring has
-   what was measured), so it runs only where somebody is told, and
-   `KS_CHECKOUT_WATCH_PROBE=off` stops it there. Off by default until
-   2026-12-24.
+   an incident after `PROBE_FAILURES` (2) failed probes in a row, over after
+   `PROBE_CLEAR` (3) good ones. It leaves one cart and one Chekly checkout a
+   day behind (that module's docstring has what was measured), so it runs only
+   where somebody is told, and `KS_CHECKOUT_WATCH_PROBE=off` stops it there.
+   Off by default until 2026-12-24.
 3. **Site orders** (`checkout_orders_watch`, Postgres). No Shopify order
    (KeyCRM source 4) for `ORDERS_GAP_MINUTES` minutes counted inside
    `ORDERS_HOURS` (09-24 Kyiv), so a night is not a gap. Judged only while
@@ -37,7 +40,8 @@ minutes (the seventh once a day), each with its own switch:
    minutes gave 7 incidents in 89 days, 300 one, 360 none. Orders come at
    1.4-2.0 an hour from 09 to midnight, 23-24 as many as 09-10, so the last
    hour counts. An outage that starts before 20:00 is told after 220-240
-   minutes; one that starts later, the next morning.
+   minutes; one that starts later, the next morning. On 31 December the
+   hours end at 18 (`ORDERS_NEW_YEARS_EVE_UNTIL`): nobody orders that evening.
 4. **Chekly's script** (`checkout_script_watch`, the shop's cart page). The
    page loads Chekly's script exactly once, from the block their app keeps
    in the theme's `layout/theme.liquid`. With none, Chekly's redirect to its
@@ -77,11 +81,14 @@ minutes (the seventh once a day), each with its own switch:
 6. **Sent away by Chekly** (`checkout_chekly_watch`, GA4 realtime). When
    Chekly's server refuses a cart, its page opens Shopify's own checkout
    instead, and that one takes PayPal only. The other buyers still order, so
-   the checks above stay quiet. Counted as people, from Ukraine and the
-   visitors GA4 could not place, on Shopify's checkout and on Chekly's over
-   `CHEKLY_MINUTES` (120), told apart by the page's title. An incident needs
-   `CHEKLY_PEOPLE` (3) on Shopify's who are at least `CHEKLY_SHARE` % (25) of
-   those on Chekly's.
+   the checks above stay quiet. Counted as people of each half hour, from
+   Ukraine and the visitors GA4 could not place, on Shopify's checkout and on
+   Chekly's over `CHEKLY_MINUTES` (120), told apart by the page's title. One
+   who comes back an hour later counts twice, so the alert speaks of how many
+   times a page opened. An incident needs `CHEKLY_PEOPLE` (3) on Shopify's who
+   are at least `CHEKLY_SHARE` % (25) of those on Chekly's. It ends as "calm",
+   not as repaired: such a leak pauses for hours. Nobody on either page for
+   `CHEKLY_SILENT_HOURS` (14) is a page GA4 has lost.
    Calibrated on 2026-06-01..12-23, as the job runs: 45 incidents. Without
    the carts with a sold-out product, which the theme clears itself since 24
    December (the eighth check), 10 in the 184 days to 1 December: five on the
@@ -96,10 +103,14 @@ minutes (the seventh once a day), each with its own switch:
    10 and tells after an hour; four people would give 6 and take 90 minutes.
    Kept at three: the probe tells a full outage, this check the partial ones.
 7. **The same over seven days** (`checkout_week_watch`, GA4's daily report,
-   once a day). What the sixth misses: a few buyers a day, one at a time. An
+   once a day: at 10:20, or at the first hour after it that GA4 answers). What
+   the sixth misses: a few buyers a day, one at a time. An
    incident needs `WEEK_PEOPLE` (10) on Shopify's checkout who are at least
    `WEEK_SHARE` % (4) of those on Chekly's, and lasts until either is under
-   `WEEK_CALM` (0.7) of its bound. Calibrated on the seven days before each
+   `WEEK_CALM` (0.7) of its bound. A share twice the one told (`GROWTH`) is
+   told again. The days with an incident of the sixth are left out: with them,
+   a full outage of an afternoon was told again the next morning on 46 of 60
+   days, after it was over. Calibrated on the seven days before each
    of 200 days to 23 December: from 10 October on the bound was passed on 73
    days of 75. Without the visitors who saw Shopify's page about sold-out
    products, three incidents in six months. Days before `WEEK_SINCE`, when
@@ -127,13 +138,23 @@ one send to that list.
 **One incident, one message.** A check's verdict is ok, fail, pending (no
 verdict yet: not enough traffic, or not long enough) or unknown (it could not
 look: GA4, Postgres or the shop refused it). The first confirmed fail is
-announced once; the next ok announces the recovery once, and only if the fail
-reached someone. A check that cannot look for `BLIND_MINUTES` says so once,
-and once more when it can look again. The state survives restarts in
-`data/checkout-watch.json` (`KS_ALERT_GATE_STATE_DIR`, the Gate's directory;
-empty keeps it in memory, the test suite's setting): a deploy inside an
-incident neither repeats the alert nor loses the recovery. The file holds
-eight entries, whatever happens.
+announced once, and its end once. A check that cannot look for `BLIND_MINUTES`
+says so once, and once more when it can look again, also inside an incident
+and after a failure nobody was told of yet. While GA4 does not answer, one
+check says it for all that read it.
+
+**Nothing told is lost.** A message that reached nobody waits in the check's
+outbox and is sent again on every run for two days, with its time once it is
+late. The state survives restarts in `data/checkout-watch.json`
+(`KS_ALERT_GATE_STATE_DIR`, the Gate's directory; empty keeps it in memory,
+the test suite's setting): a deploy inside an incident neither repeats the
+alert nor loses the recovery. The file holds eight entries, whatever happens.
+
+**In Russian, in plain words.** The list is typed by hand and Russian is the
+language of who is on it, so neither the admins' default (English) nor a
+language chosen in the bot applies. A message says what happened, since when,
+and what to do; the technical part is short and in brackets. The verdicts and
+the names of the checks in `/api/jobs` are these same words.
 
 Never raises: a check that raises is an unknown verdict, logged.
 """
@@ -200,9 +221,17 @@ async def _send(text: str) -> int:
 CART_VIEWS = 140
 CART_MINUTES = 45
 PROBE_FAILURES = 2
+# Good probes in a row that end an incident. A checkout that fails every other
+# time would otherwise be told broken and working in turn, 18 times in 12 hours.
+PROBE_CLEAR = 3
 SCRIPT_FAILURES = 2
 ORDERS_GAP_MINUTES = 240
 ORDERS_HOURS: Tuple[int, int] = (9, 24)
+# Nobody orders on the last evening of the year: last winter there was no site
+# order from six in the evening until the next morning, so four hours without
+# one would have been told at ten. Going to the checkout needs no such rule:
+# it counts minutes with adds, and that evening has too few of them.
+ORDERS_NEW_YEARS_EVE_UNTIL = 18
 SYNC_FRESH_MINUTES = 20
 BEGIN_ADD_MINUTES = 30
 BEGIN_MINUTES = 90
@@ -210,9 +239,18 @@ BEGIN_HOURS: Tuple[int, int] = (9, 24)
 CHEKLY_PEOPLE = 3
 CHEKLY_SHARE = 25
 CHEKLY_MINUTES = 120
+# Nobody on either page for this long is no quiet night: GA4 has lost the page.
+# The longest silence was 10.5 hours in 200 days, 10.8 last New Year's night.
+CHEKLY_SILENT_HOURS = 14
 WEEK_PEOPLE = 10
 WEEK_SHARE = 4
 BLIND_MINUTES = 180
+# An open incident that can grow is told again at this many times what was told.
+GROWTH = 2
+# A message nobody received is sent again on every run, for this long. One that
+# waited `LATE_MINUTES` says when the thing happened.
+OUTBOX_HOURS = 48
+LATE_MINUTES = 30
 
 _warned: set = set()
 
@@ -319,6 +357,13 @@ class Verdict:
     details: Tuple[str, ...] = ()
     #: What the job's history keeps beside the status.
     evidence: Dict[str, Any] = field(default_factory=dict)
+    #: Unknown because GA4 does not answer: the same for every check that
+    #: reads it, so one of them tells it for all.
+    ga4: bool = False
+    #: Unknown for longer than this run knows: since when.
+    since: Optional[float] = None
+    #: How bad a failure is, where it can grow while its incident is open.
+    level: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -333,60 +378,70 @@ class Check:
     lever: str
     #: What to do, when it cannot look.
     blind_lever: str
+    #: How the end of an incident is told. A leak that pauses is not repaired.
+    over: str = "снова в порядке"
+    lasted: str = "Не работало"
 
+
+#: What to do when GA4 gives nothing: the site itself may be fine.
+_GA4_LEVER = ("Сайт при этом может работать. Попросите Claude проверить доступ бота к Google "
+              "Analytics: ключ KS_GA4_KEY_FILE и страница /api/traffic/funnel")
 
 CART = Check(
-    "cart", "checkout_cart_watch", "Add to cart", "KS_CHECKOUT_WATCH_CART", True,
-    "add a product to the cart on the site yourself; if that works, GA4 "
-    "stopped receiving add_to_cart",
-    "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
+    "cart", "checkout_cart_watch", "Добавление в корзину", "KS_CHECKOUT_WATCH_CART", True,
+    "Добавьте любой товар в корзину на сайте. Если не получается, попросите Claude "
+    "посмотреть последние правки темы. Если получается, покупать можно: сломался только "
+    "счётчик Google",
+    _GA4_LEVER,
 )
 PROBE = Check(
-    "probe", "checkout_probe", "Checkout", "KS_CHECKOUT_WATCH_PROBE", True,
-    "open a cart on the site and press «Оформити замовлення»; if Chekly's "
-    "page does not load the cart, write to Chekly's support",
-    "open a cart on the site and press «Оформити замовлення» yourself",
+    "probe", "checkout_probe", "Пробная корзина", "KS_CHECKOUT_WATCH_PROBE", True,
+    "Положите товар в корзину на сайте и нажмите «Оформити замовлення». Если корзина "
+    "не открылась в Chekly, напишите в их поддержку",
+    "Положите товар в корзину на сайте и нажмите «Оформити замовлення». Если Chekly "
+    "открылась, покупать можно: не пускают только нашего бота",
 )
 ORDERS = Check(
-    "orders", "checkout_orders_watch", "Site orders", "KS_CHECKOUT_WATCH_ORDERS", True,
-    "look for failed payments in Chekly's and Shopify's admin; if both look "
-    "right, place a test order",
-    "check the order sync: /api/health and the web log",
+    "orders", "checkout_orders_watch", "Заказы с сайта", "KS_CHECKOUT_WATCH_ORDERS", True,
+    "Посмотрите в Chekly и в Shopify, проходят ли оплаты. Если там всё в порядке, "
+    "оформите пробный заказ",
+    "Заказы могут идти, бот их не видит. Попросите Claude проверить загрузку заказов из KeyCRM "
+    "(/api/health и журнал web)",
 )
 SCRIPT = Check(
-    "script", "checkout_script_watch", "Chekly script", "KS_CHECKOUT_WATCH_SCRIPT", True,
-    "look at the theme's last changes (koreanstory-shopify): Chekly's block "
-    "belongs in layout/theme.liquid, once",
-    "open koreanstory.com.ua/cart yourself; if it loads, the shop is refusing "
-    "this server",
+    "script", "checkout_script_watch", "Скрипт Chekly", "KS_CHECKOUT_WATCH_SCRIPT", True,
+    "Попросите Claude посмотреть последние правки темы: блок Chekly должен стоять в "
+    "layout/theme.liquid один раз",
+    "Откройте koreanstory.com.ua/cart. Если открывается, сайт работает, не пускают только "
+    "нашего бота",
 )
 BEGIN = Check(
-    "begin", "checkout_begin_watch", "Going to checkout", "KS_CHECKOUT_WATCH_BEGIN", True,
-    "add a product on the site yourself and press «Оформити замовлення» in the "
-    "cart drawer and on /cart; if nothing opens, look at the theme's last "
-    "changes (koreanstory-shopify)",
-    "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
+    "begin", "checkout_begin_watch", "Переход к оплате", "KS_CHECKOUT_WATCH_BEGIN", True,
+    "Положите товар в корзину и нажмите «Оформити замовлення» в боковой корзине и на "
+    "странице корзины. Если ничего не открывается, попросите Claude посмотреть последние "
+    "правки темы. Если открывается, покупать можно: сломался только счётчик Google",
+    _GA4_LEVER,
 )
 CHEKLY = Check(
-    "chekly", "checkout_chekly_watch", "Chekly's page", "KS_CHECKOUT_WATCH_CHEKLY", True,
-    "put a product in the cart on the site and press «Оформити замовлення»: if "
-    "Shopify's page opens, write to Chekly's support; if Chekly's opens, it "
-    "refuses only some carts, ask Claude which (notes chekly-sboi)",
-    "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
+    "chekly", "checkout_chekly_watch", "Страница Chekly", "KS_CHECKOUT_WATCH_CHEKLY", True,
+    "Положите товар в корзину на сайте и нажмите «Оформити замовлення». Если открылась "
+    "Shopify, напишите в поддержку Chekly. Если открылась Chekly, она не принимает только "
+    "часть корзин: попросите Claude разобраться (заметки chekly-sboi)",
+    _GA4_LEVER, over="сейчас спокойно", lasted="Длилось",
 )
 WEEK = Check(
-    "week", "checkout_week_watch", "Chekly's page, 7 days", "KS_CHECKOUT_WATCH_WEEK", True,
-    "Chekly refuses some carts while the others open: ask Claude what the "
-    "refused ones have in common (notes chekly-sboi)",
-    "check the GA4 key (KS_GA4_KEY_FILE) and /api/traffic/funnel",
+    "week", "checkout_week_watch", "Страница Chekly за неделю", "KS_CHECKOUT_WATCH_WEEK", True,
+    "Chekly не принимает часть корзин, остальные открывает. Попросите Claude разобраться, "
+    "что у них общего (заметки chekly-sboi)",
+    _GA4_LEVER, over="сейчас спокойно", lasted="Длилось",
 )
 ZERO_LINES = Check(
-    "zero_lines", "checkout_zero_lines_watch", "Sold-out lines fix",
+    "zero_lines", "checkout_zero_lines_watch", "Наш обход для Chekly",
     "KS_CHECKOUT_WATCH_ZERO_LINES", True,
-    "in the theme settings, «Korean Story: оплата», tick «Прибирати з кошика "
-    "невидимі рядки розпроданих товарів», or look at the theme's last changes; "
-    "if it was switched off on purpose, switch this check off too",
-    "switch the Chekly script check on again: it reads the cart page for this one",
+    "Проверьте галочку в настройках темы: «Korean Story: оплата», «Прибирати з кошика "
+    "невидимі рядки розпроданих товарів». Если она стоит, попросите Claude посмотреть "
+    "последние правки темы. Если обход выключили специально, пусть выключит и эту проверку",
+    "Попросите Claude включить проверку скрипта Chekly: эта смотрит на ту же страницу",
 )
 CHECKS: Tuple[Check, ...] = (CART, PROBE, ORDERS, SCRIPT, BEGIN, CHEKLY, WEEK, ZERO_LINES)
 
@@ -460,13 +515,47 @@ def _hhmm(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, KYIV).strftime("%H:%M")
 
 
+def _at(epoch: float, now: float) -> str:
+    """When, with the day unless it is today: a message in the morning tells
+    of last evening's order."""
+    then, today = (datetime.fromtimestamp(t, KYIV) for t in (epoch, now))
+    return f"{then:%H:%M}" if then.date() == today.date() else f"{then:%H:%M %d.%m}"
+
+
 def _span(seconds: float) -> str:
     minutes = max(0, int(seconds // 60))
     if minutes < 60:
-        return f"{minutes} min"
+        return f"{minutes} мин"
     if minutes < 48 * 60:
-        return f"{minutes // 60}h {minutes % 60:02d}m"
-    return f"{minutes // (24 * 60)} days"
+        hours, rest = divmod(minutes, 60)
+        return f"{hours} ч {rest:02d} мин" if rest else f"{hours} ч"
+    days = minutes // (24 * 60)
+    return f"{days} {_plural(days, 'день', 'дня', 'дней')}"
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    """The Russian form of a noun after a number."""
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    return few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many
+
+
+def _people(n: int) -> str:
+    return f"{n} {_plural(n, 'человек', 'человека', 'человек')}"
+
+
+def _times(n: int) -> str:
+    return f"{n} {_plural(n, 'раз', 'раза', 'раз')}"
+
+
+def _opened(n: int) -> str:
+    """How many times a page opened."""
+    return f"открылась {_times(n)}" if n else "не открылась ни разу"
+
+
+def _there(n: int) -> str:
+    """How many were on a page: «был 1 человек», «было 3 человека»."""
+    return f"{_plural(n, 'был', 'было', 'было')} {_people(n)}" if n else "не было никого"
 
 
 def _fire_text(check: Check, verdict: Verdict) -> str:
@@ -477,22 +566,34 @@ def _fire_text(check: Check, verdict: Verdict) -> str:
     return html.escape("\n".join(lines), quote=False)
 
 
-def _recovered_text(check: Check, verdict: Verdict, since: float, now: float) -> str:
+def _recovered_text(check: Check, verdict: Verdict, since: float, until: float) -> str:
     return html.escape(
-        f"✅ {check.title} works again: {verdict.summary} (stood {_span(now - since)})",
+        f"✅ {check.title}: {check.over}, {verdict.summary}. "
+        f"{check.lasted} {_span(until - since)}",
         quote=False)
 
 
 def _blind_text(check: Check, verdict: Verdict, since: float, now: float) -> str:
-    return html.escape(
-        f"👁 {check.title}: cannot check for {_span(now - since)} — {verdict.summary}\n"
-        f"→ {check.blind_lever}", quote=False)
+    if verdict.ga4:
+        head = (f"👁 Google Analytics: бот не видит его данных уже {_span(now - since)}, "
+                f"{verdict.summary}. Не может проверить: " + ", ".join(_blind_on_ga4()))
+    else:
+        head = (f"👁 {check.title}: бот не может это проверить уже {_span(now - since)}, "
+                f"{verdict.summary}")
+    return html.escape(f"{head}\n→ {check.blind_lever}", quote=False)
 
 
-def _sees_again_text(check: Check, since: float, now: float) -> str:
-    return html.escape(
-        f"✅ {check.title}: checking again, after {_span(now - since)} without a verdict",
-        quote=False)
+def _sees_again_text(check: Check, blind: Dict[str, Any], now: float,
+                     failing: Optional[str]) -> str:
+    """`failing`: what it sees, when that is a failure told of before."""
+    ga4 = blind.get("ga4")
+    what = ("Google Analytics: бот снова видит его данные" if ga4
+            else f"{check.title}: бот снова это проверяет")
+    text = f"{what}, перерыв был {_span(now - float(blind.get('since') or now))}"
+    if not failing:
+        return html.escape(f"✅ {text}", quote=False)
+    where = f", «{check.title}»" if ga4 else ""
+    return html.escape(f"👁 {text}. Сбой остался{where}: {failing}", quote=False)
 
 
 # ─── One incident, one message ──────────────────────────────────────────────
@@ -500,63 +601,120 @@ def _sees_again_text(check: Check, since: float, now: float) -> str:
 Sender = Callable[[str], Awaitable[int]]
 
 
-async def settle(check: Check, verdict: Verdict, *, now: float,
-                 confirm_after: int = 1, blind_minutes: int = BLIND_MINUTES,
-                 send: Optional[Sender] = None) -> Dict[str, Any]:
-    """Apply one verdict to the check's incident and say what changed.
+def _open(st: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
+    return st[key] if isinstance(st.get(key), dict) else None
 
-    An incident is `{"kind": "fail"|"blind", "since", "alerted_at"}`;
-    `alerted_at` is set only by a delivered message, so an alert nobody
-    received is tried again on the next run, and a recovery is announced only
-    for an alert somebody read."""
-    send = send or _send
+
+def _say(st: Dict[str, Any], text: str, now: float) -> None:
+    st["outbox"] = [*(st.get("outbox") or []), {"text": text, "at": now}]
+
+
+async def _flush(st: Dict[str, Any], now: float, send: Sender) -> None:
+    """Send what waits in the check's outbox and keep what nobody received.
+    Each on its own: one that Telegram never takes must not hold the others."""
+    kept = []
+    for message in st["outbox"]:
+        at = float(message["at"])
+        late = (f"\nСообщение опоздало, это было в {_at(at, now)}"
+                if now - at >= LATE_MINUTES * 60 else "")
+        if now - at < OUTBOX_HOURS * 3600 and not await send(message["text"] + late):
+            kept.append(message)
+    st["outbox"] = kept
+
+
+def _blind_on_ga4() -> List[str]:
+    """The titles of the checks that have no answer from GA4 now."""
+    return [f"«{check.title}»" for check in CHECKS if enabled(check)
+            and _section(check.name).get("unknown_since")
+            and _section(check.name).get("unknown_ga4")]
+
+
+def _ga4_told_by_another(check: Check) -> bool:
+    """Whether another check has told that GA4 does not answer, or is telling
+    it now: its record is there before its message is."""
+    records = [_open(_section(other.name), "blind") or {} for other in CHECKS
+               if other is not check and enabled(other)]
+    return any(blind.get("ga4") and not blind.get("quiet") for blind in records)
+
+
+async def settle(check: Check, verdict: Verdict, *, now: float,
+                 confirm_after: int = 1, clear_after: int = 1,
+                 blind_minutes: int = BLIND_MINUTES,
+                 send: Optional[Sender] = None) -> Dict[str, Any]:
+    """Apply one verdict to the check's state, say what changed, and send it
+    together with what earlier runs could not.
+
+    Two records, each `{"since", "alerted_at"}`. `incident` is a failure: from
+    its first fail to `clear_after` oks in a row, told after `confirm_after`
+    fails. `blind` begins after `blind_minutes` without a look and ends with
+    the next look, also inside an incident."""
     st = _section(check.name)
-    incident = st.get("incident") if isinstance(st.get("incident"), dict) else None
-    result: Dict[str, Any] = {"verdict": verdict.status, "summary": verdict.summary}
-    result.update(verdict.evidence)
+    incident, blind = _open(st, "incident"), _open(st, "blind")
+    if incident is not None and incident.get("kind") == BLIND:
+        # The state file of the version before: one record for both.
+        incident, blind = None, incident
+    said = []
 
     if verdict.status == FAIL:
-        st["unknown_since"] = None
-        st["fails"] = int(st.get("fails") or 0) + 1
-        if incident is None or incident.get("kind") != FAIL:
-            # A blind incident is superseded: the check can look again, and
-            # what it sees is the failure.
-            incident = st["incident"] = {"kind": FAIL, "since": now, "alerted_at": None}
-        if incident.get("alerted_at") is None and st["fails"] >= confirm_after:
-            delivered = await send(_fire_text(check, verdict))
-            if delivered:
-                incident["alerted_at"] = now
-            result["alert"] = "sent" if delivered else "not delivered"
-    elif verdict.status == UNKNOWN:
-        since = float(st.get("unknown_since") or now)
-        st["unknown_since"] = since
-        if incident is None and now - since >= blind_minutes * 60:
-            incident = st["incident"] = {"kind": BLIND, "since": since, "alerted_at": None}
-        if incident is not None and incident.get("kind") == BLIND \
-                and incident.get("alerted_at") is None:
-            delivered = await send(_blind_text(check, verdict, since, now))
-            if delivered:
-                incident["alerted_at"] = now
-            result["alert"] = "sent" if delivered else "not delivered"
+        st.update(goods=0, good_since=None, fails=int(st.get("fails") or 0) + 1)
+        if incident is None:
+            incident = {"kind": FAIL, "since": now, "alerted_at": None}
+        if incident.get("alerted_at") is None:
+            due = st["fails"] >= confirm_after
+        else:
+            due = (verdict.level is not None and incident.get("level") is not None
+                   and verdict.level >= GROWTH * incident["level"])
+        if due:
+            incident.update(alerted_at=now, level=verdict.level)
+            _say(st, _fire_text(check, verdict), now)
+            said.append("alert")
+    elif verdict.status == OK:
+        st.update(fails=0, goods=int(st.get("goods") or 0) + 1,
+                  good_since=st.get("good_since") or now)
+        if incident is not None and incident.get("alerted_at") is None:
+            incident = None  # never confirmed
+        elif incident is not None and st["goods"] >= clear_after:
+            _say(st, _recovered_text(check, verdict, float(incident["since"]),
+                                     st["good_since"]), now)
+            said.append("recovered")
+            incident = None
+
+    if verdict.status == UNKNOWN:
+        since = float(st.get("unknown_since") or verdict.since or now)
+        st.update(unknown_since=since, unknown_ga4=verdict.ga4)
+        if blind is None and now - since >= blind_minutes * 60:
+            blind = {"kind": BLIND, "since": since, "alerted_at": None}
+        if blind is not None and blind.get("alerted_at") is None:
+            blind.update(ga4=verdict.ga4, quiet=verdict.ga4 and _ga4_told_by_another(check))
+            if not blind["quiet"]:
+                blind["alerted_at"] = now
+                _say(st, _blind_text(check, verdict, since, now), now)
+                said.append("alert")
     else:
         st["unknown_since"] = None
-        if verdict.status == OK:
-            st["fails"] = 0
-        if incident is not None and (verdict.status == OK or incident.get("kind") == BLIND):
-            if incident.get("alerted_at") is not None:
-                since = float(incident.get("since") or now)
-                text = (_sees_again_text(check, since, now) if incident.get("kind") == BLIND
-                        else _recovered_text(check, verdict, since, now))
-                delivered = await send(text)
-                result["recovered"] = "sent" if delivered else "not delivered"
-            st["incident"] = None
+        if blind is not None and blind.get("alerted_at") is not None and not said:
+            still = incident is not None and incident.get("alerted_at") is not None
+            _say(st, _sees_again_text(check, blind, now, verdict.summary if still else None), now)
+            said.append("recovered")
+        blind = None
 
-    still = st.get("incident")
-    if isinstance(still, dict):
-        result["incident"] = {"kind": still.get("kind"),
-                              "since": _hhmm(float(still.get("since") or now)),
-                              "alerted": still.get("alerted_at") is not None}
+    st.update(incident=incident, blind=blind)
+    if st.get("outbox"):
+        _save()  # before a send that a deploy can cut short
+        await _flush(st, now, send or _send)
     _save()
+
+    result: Dict[str, Any] = {"verdict": verdict.status, "summary": verdict.summary}
+    result.update(verdict.evidence)
+    waiting = len(st.get("outbox") or [])
+    result.update({kind: "not delivered" if waiting else "sent" for kind in said})
+    if waiting:
+        result["waiting"] = waiting
+    record = incident or blind
+    if record is not None:
+        result["incident"] = {"kind": record.get("kind"),
+                              "since": _hhmm(float(record.get("since") or now)),
+                              "alerted": record.get("alerted_at") is not None}
     return result
 
 
@@ -603,7 +761,7 @@ def cart_verdict(minutes: Dict[int, Dict[str, int]], st: Dict[str, Any], *,
         st.update(last_add=last_add, stretch_start=last_add + 1,
                   counted_through=now_min - 1,
                   views=sum(views(ago) for ago in complete if now_min - ago > last_add))
-        return Verdict(OK, f"an add to cart at {_hhmm(last_add * 60)}",
+        return Verdict(OK, f"товар добавили в {_hhmm(last_add * 60)}",
                        evidence={"views_since_add": st["views"]})
 
     window_start = now_min - (window - 1)
@@ -621,15 +779,17 @@ def cart_verdict(minutes: Dict[int, Dict[str, int]], st: Dict[str, Any], *,
     evidence = {"views_since_add": seen, "minutes_since_add": quiet}
     if seen >= min_views and quiet >= min_minutes:
         last_add = st.get("last_add")
-        details = [f"last add_to_cart {_hhmm(last_add * 60)}" if isinstance(last_add, int)
-                   else f"none since {_hhmm(int(st['stretch_start']) * 60)}",
-                   "GA4 realtime, Ukraine"]
+        details = [f"последнее добавление в {_at(last_add * 60, now_min * 60)}"
+                   if isinstance(last_add, int)
+                   else f"добавлений нет с {_at(int(st['stretch_start']) * 60, now_min * 60)}"]
         last_order = _section(ORDERS.name).get("last_order_at")
         if isinstance(last_order, (int, float)):
-            details.append(f"last site order {_hhmm(last_order)}")
-        return Verdict(FAIL, f"{seen} product views and no add to cart for {quiet} min",
+            details.append(f"последний заказ с сайта в {_at(last_order, now_min * 60)}")
+        return Verdict(FAIL, f"{seen} {_plural(seen, 'просмотр', 'просмотра', 'просмотров')} "
+                             f"товаров и ни одного добавления за {_span(quiet * 60)}",
                        tuple(details), evidence)
-    return Verdict(PENDING, f"{seen} product views in {quiet} min since the last add",
+    return Verdict(PENDING, f"просмотров товаров после последнего добавления: {seen} "
+                            f"за {quiet} мин",
                    evidence=evidence)
 
 
@@ -639,9 +799,18 @@ async def judge_cart(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
     try:
         minutes = await read_realtime()
     except GA4Unavailable as exc:
-        return Verdict(UNKNOWN, f"GA4 realtime: {exc}")
-    return cart_verdict(minutes, st, now_min=int(now // 60),
-                        min_views=conf.cart_views, min_minutes=conf.cart_minutes)
+        return _no_ga4(exc)
+    verdict = cart_verdict(minutes, st, now_min=int(now // 60),
+                           min_views=conf.cart_views, min_minutes=conf.cart_minutes)
+    if verdict.status == PENDING and not any(row.get(VIEW_ITEM) for row in minutes.values()):
+        # An empty answer, not a refusal. Told after `BLIND_MINUTES` of it: the
+        # longest silence between two views in 72 days was 118 minutes.
+        return Verdict(UNKNOWN, "в Google Analytics нет ни одного просмотра товара")
+    return verdict
+
+
+def _no_ga4(exc: Exception) -> Verdict:
+    return Verdict(UNKNOWN, f"нет ответа ({exc})", ga4=True)
 
 
 # ─── 2. The checkout probe ──────────────────────────────────────────────────
@@ -653,17 +822,17 @@ async def judge_probe(st: Dict[str, Any], now: float, conf: Settings) -> Verdict
         async with checkout_probe.client() as http:
             seen = await checkout_probe.probe(st, http, now=now)
     except checkout_probe.ProbeBlind as exc:
-        return Verdict(UNKNOWN, f"{exc.step} {exc.what}")
+        return Verdict(UNKNOWN, f"{exc.step}: {exc.what}")
     except checkout_probe.ProbeFailed as exc:
         fails = int(st.get("fails") or 0) + 1
         cart = st.get("cart")
         item = cart.get("title") if isinstance(cart, dict) else None
-        details = [f"{fails} probe{'s' if fails > 1 else ''} in a row"]
+        details = [f"{fails} {_plural(fails, 'проверка', 'проверки', 'проверок')} подряд"]
         if item:
-            details.append(f"item: {item}")
-        return Verdict(FAIL, f"the checkout does not open: {exc.step} {exc.what}",
+            details.append(f"товар: {item}")
+        return Verdict(FAIL, f"не открывается ({exc.step}: {exc.what})",
                        tuple(details), {"step": exc.step})
-    return Verdict(OK, "a cart opens the checkout and Chekly answers it", evidence=seen)
+    return Verdict(OK, "корзина открывается в Chekly", evidence=seen)
 
 
 # ─── 3. Site orders ─────────────────────────────────────────────────────────
@@ -708,12 +877,13 @@ async def read_order_facts() -> Dict[str, Optional[float]]:
     }
 
 
-def active_minutes(start: float, end: float, hours: Tuple[int, int]) -> int:
+def active_minutes(start: float, end: float, hours: Tuple[int, int], *,
+                   new_years_eve_until: int = 24) -> int:
     """Minutes between two instants that fall inside `hours` in Kyiv.
 
     Instants, not wall times: each day's opening and closing are made in Kyiv
     and read as epoch seconds, so a night the clocks move counts what it
-    lasted."""
+    lasted. On 31 December the day ends at `new_years_eve_until`."""
     if end <= start:
         return 0
     day = datetime.fromtimestamp(start, KYIV).date()
@@ -722,8 +892,11 @@ def active_minutes(start: float, end: float, hours: Tuple[int, int]) -> int:
     while day <= last:
         midnight = datetime(day.year, day.month, day.day, tzinfo=KYIV)
         opens = midnight.replace(hour=hours[0]).timestamp()
-        if hours[1] < 24:
-            closes = midnight.replace(hour=hours[1]).timestamp()
+        until = hours[1]
+        if (day.month, day.day) == (12, 31):
+            until = min(until, new_years_eve_until)
+        if until < 24:
+            closes = midnight.replace(hour=until).timestamp()
         else:
             following = day + timedelta(days=1)
             closes = datetime(following.year, following.month, following.day,
@@ -745,44 +918,51 @@ def orders_verdict(facts: Dict[str, Optional[float]], st: Dict[str, Any], *,
     synced = facts.get("sync_at")
     st["last_order_at"] = last
     if synced is None:
-        return Verdict(UNKNOWN, "the order sync has not landed since web started")
+        return Verdict(UNKNOWN, "заказы из KeyCRM не загружались с запуска бота")
     if now - synced > sync_fresh_minutes * 60:
-        return Verdict(UNKNOWN, f"the order sync has not landed for {_span(now - synced)}")
+        return Verdict(UNKNOWN, f"заказы из KeyCRM не загружались {_span(now - synced)}")
     if last is None:
-        return Verdict(UNKNOWN, "no site order in bronze.orders at all")
-    active = active_minutes(last, now, hours)
+        return Verdict(UNKNOWN, "в базе бота нет ни одного заказа с сайта")
+    active = active_minutes(last, now, hours, new_years_eve_until=ORDERS_NEW_YEARS_EVE_UNTIL)
     evidence = {"minutes_since_order": int((now - last) // 60), "active_minutes": active}
     if active >= gap_minutes:
-        details = [f"last at {_hhmm(last)}",
-                   f"{active} min of it in {hours[0]:02d}-{hours[1]:02d}",
-                   _others_line()]
-        return Verdict(FAIL, f"no site order for {_span(now - last)}",
+        details = [f"последний в {_at(last, now)}", _others_line()]
+        return Verdict(FAIL, f"ни одного за {_span(now - last)}",
                        tuple(d for d in details if d), evidence)
-    return Verdict(OK, f"a site order at {_hhmm(last)}", evidence=evidence)
+    return Verdict(OK, f"последний в {_at(last, now)}", evidence=evidence)
 
 
 def _others_line() -> str:
     """What the other checks say, for the person deciding where to look."""
-    return ", ".join(f"{check.title.lower()}: {'failing' if _failing(check) else 'ok'}"
-                     for check in (CART, BEGIN, CHEKLY, PROBE, SCRIPT) if enabled(check))
+    checks = [check for check in (CART, BEGIN, CHEKLY, PROBE, SCRIPT) if enabled(check)]
+    failing = [f"«{check.title}»" for check in checks if _failing(check)]
+    blind = [f"«{check.title}»" for check in checks if _section(check.name).get("unknown_since")]
+    said = []
+    if failing:
+        said.append("сбой видит и " + ", ".join(failing))
+    elif len(blind) < len(checks):
+        said.append("остальные проверки сбоев не видят")
+    if blind:
+        said.append("сейчас бот не может проверить: " + ", ".join(blind))
+    return " · ".join(said)
 
 
 def _failing(check: Check) -> bool:
-    """Whether the check runs and has an incident open now."""
-    incident = _section(check.name).get("incident")
-    return enabled(check) and isinstance(incident, dict) and incident.get("kind") == FAIL
+    """Whether the check runs and has a failure open now."""
+    incident = _open(_section(check.name), "incident")
+    return enabled(check) and incident is not None and incident.get("kind") == FAIL
 
 
 def _fix_line() -> Optional[str]:
     """The likeliest reason why Chekly refuses carts, when it is ours."""
-    return "our sold-out lines fix is off the site" if _failing(ZERO_LINES) else None
+    return "с сайта пропал наш обход, скорее всего дело в этом" if _failing(ZERO_LINES) else None
 
 
 async def judge_orders(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
     try:
         facts = await read_order_facts()
     except Exception as exc:  # noqa: BLE001 — Postgres refused: no verdict
-        return Verdict(UNKNOWN, f"Postgres could not be read ({type(exc).__name__})")
+        return Verdict(UNKNOWN, f"база бота не отвечает ({type(exc).__name__})")
     return orders_verdict(facts, st, now=now, gap_minutes=conf.orders_gap_minutes,
                           hours=conf.orders_hours)
 
@@ -826,6 +1006,11 @@ def _theme_of(page: str) -> Optional[str]:
     return str(name) if name else None
 
 
+def _is_cart(path: str) -> bool:
+    """The cart page, also under a language's address (`/uk/cart`)."""
+    return path.rstrip("/").endswith("/cart")
+
+
 def script_verdict(status: int, page: str, path: str = "/cart") -> Verdict:
     """What the cart page says about Chekly's script.
 
@@ -834,22 +1019,21 @@ def script_verdict(status: int, page: str, path: str = "/cart") -> Verdict:
     page of the shop (`/password`, when the shop is closed) is judged, and
     named."""
     if status != 200:
-        refused = ", rate limited" if status == 429 else ""
-        return Verdict(UNKNOWN, f"the cart page answered {status}{refused}")
+        return Verdict(UNKNOWN, f"страница корзины ответила боту кодом {status}")
     if "Shopify.theme" not in page:
-        return Verdict(UNKNOWN, "the cart page is not the shop's storefront")
+        return Verdict(UNKNOWN, "вместо страницы корзины пришла другая страница")
     loaders = chekly_loaders(page)
     theme = _theme_of(page)
     details = []
-    if path.rstrip("/") != "/cart":
-        details.append(f"redirected to {path}")
+    if not _is_cart(path):
+        details.append(f"вместо корзины открылась {path}")
     if theme:
-        details.append(f"theme {theme}")
+        details.append(f"тема {theme}")
     evidence = {"loaders": loaders, "theme": theme}
     if loaders == 1:
-        return Verdict(OK, "loads once on the cart page", evidence=evidence)
-    summary = ("not on the cart page" if loaders == 0
-               else f"loads {loaders} times on the cart page")
+        return Verdict(OK, "стоит на странице корзины один раз", evidence=evidence)
+    summary = ("пропал со страницы корзины" if loaders == 0
+               else f"стоит на странице корзины {_times(loaders)} вместо одного")
     return Verdict(FAIL, summary, tuple(details), evidence)
 
 
@@ -869,11 +1053,11 @@ async def judge_script(st: Dict[str, Any], now: float, conf: Settings) -> Verdic
         status, page, path = await read_storefront()
     except httpx.TimeoutException:
         return Verdict(UNKNOWN,
-                       f"the cart page did not answer in {int(STOREFRONT_TIMEOUT_S)} s")
+                       f"страница корзины не ответила за {int(STOREFRONT_TIMEOUT_S)} секунд")
     except httpx.HTTPError as exc:
-        return Verdict(UNKNOWN, f"the cart page is unreachable ({type(exc).__name__})")
+        return Verdict(UNKNOWN, f"до страницы корзины не достучаться ({type(exc).__name__})")
     verdict = script_verdict(status, page, path)
-    if verdict.status != UNKNOWN and path.rstrip("/") == "/cart":
+    if verdict.status != UNKNOWN and _is_cart(path):
         # Check 8 judges this page too, without asking the shop again.
         st["page"] = {"read_at": now, "zero_lines": ZERO_LINES_MARK in page}
     return verdict
@@ -911,7 +1095,7 @@ def begin_verdict(minutes: Dict[int, Dict[str, int]], st: Dict[str, Any], *,
         st.update(last_checkout=last, stretch_start=last + 1,
                   counted_through=now_min - 1,
                   add_minutes=sum(added(ago) for ago in complete if now_min - ago > last))
-        return Verdict(OK, f"a checkout at {_hhmm(last * 60)}",
+        return Verdict(OK, f"к оплате перешли в {_hhmm(last * 60)}",
                        evidence={"add_minutes_since_checkout": st["add_minutes"]})
 
     window_start = now_min - (window - 1)
@@ -932,17 +1116,17 @@ def begin_verdict(minutes: Dict[int, Dict[str, int]], st: Dict[str, Any], *,
     due = adds >= min_add_minutes and daytime >= min_minutes
     if due and inside_hours(now, hours):
         last = st.get("last_checkout")
-        details = [f"last begin_checkout {_hhmm(last * 60)}" if isinstance(last, int)
-                   else f"none since {_hhmm(start)}"]
+        details = [f"последний переход в {_at(last * 60, now)}" if isinstance(last, int)
+                   else f"переходов нет с {_at(start, now)}"]
         last_order = _section(ORDERS.name).get("last_order_at")
         if isinstance(last_order, (int, float)):
-            details.append(f"last site order {_hhmm(last_order)}")
-        details.append("GA4 realtime, Ukraine")
-        return Verdict(FAIL, f"no checkout for {_span(now - start)}, while {adds} minutes "
-                             f"had adds to cart", tuple(details), evidence)
-    pending = f"{adds} minutes with adds to cart in {_span(now - start)} since the last checkout"
+            details.append(f"последний заказ с сайта в {_at(last_order, now)}")
+        return Verdict(FAIL, f"никто не дошёл за {_span(now - start)}, хотя товары в корзину "
+                             f"кладут", tuple(details), evidence)
+    pending = (f"минут с добавлениями в корзину после последнего перехода: {adds} "
+               f"за {_span(now - start)}")
     if due:
-        pending += f", told from {hours[0]:02d}:00"
+        pending += f", сообщение придёт после {hours[0]:02d}:00"
     return Verdict(PENDING, pending, evidence=evidence)
 
 
@@ -952,7 +1136,7 @@ async def judge_begin(st: Dict[str, Any], now: float, conf: Settings) -> Verdict
     try:
         minutes = await read_realtime((ADD_TO_CART, BEGIN_CHECKOUT))
     except GA4Unavailable as exc:
-        return Verdict(UNKNOWN, f"GA4 realtime: {exc}")
+        return _no_ga4(exc)
     return begin_verdict(minutes, st, now=now, min_add_minutes=conf.begin_add_minutes,
                          min_minutes=conf.begin_minutes, hours=conf.begin_hours)
 
@@ -992,8 +1176,9 @@ def chekly_verdict(away: int, there: int, st: Dict[str, Any], *, now: float,
     GA4 says how many people a window held, not who they were, so windows that
     overlap would count one person twice. The sum takes this reading, then the
     newest one that is `window` minutes older, and so on; a reading that is
-    missing counts as nobody. A person who stays into the next window still
-    counts in both, as in the replay the thresholds come from.
+    missing counts as nobody. A person who stays into the next window, or
+    comes back, counts again, as in the replay the thresholds come from: the
+    alert says how many times a page opened, not how many people saw it.
 
     Works again when `min_people` were on Chekly's page and nobody on
     Shopify's: an empty night is no recovery."""
@@ -1002,6 +1187,8 @@ def chekly_verdict(away: int, there: int, st: Dict[str, Any], *, now: float,
                 if now_min - (minutes - window) <= r[0] < now_min]
     readings.append([now_min, away, there])
     st["readings"] = readings
+    if away or there or not isinstance(st.get("seen_at"), (int, float)):
+        st["seen_at"] = now
     away = there = 0
     before = now_min
     for minute, gone, stayed in reversed(readings):
@@ -1012,16 +1199,22 @@ def chekly_verdict(away: int, there: int, st: Dict[str, Any], *, now: float,
     if away >= min_people and away * 100 >= min_share * there:
         last_order = _section(ORDERS.name).get("last_order_at")
         details = [_fix_line(),
-                   f"last site order {_hhmm(last_order)}"
-                   if isinstance(last_order, (int, float)) else None,
-                   "GA4 realtime, Ukraine"]
-        return Verdict(FAIL, f"{away} people on Shopify's checkout (PayPal only) in {span}, "
-                             f"{there} on Chekly's", tuple(d for d in details if d), evidence)
+                   f"последний заказ с сайта в {_at(last_order, now)}"
+                   if isinstance(last_order, (int, float)) else None]
+        # The week leaves these days out: they are told already.
+        days = {f"{datetime.fromtimestamp(t, KYIV):%Y-%m-%d}" for t in (now - minutes * 60, now)}
+        st["days"] = sorted(days | set(st.get("days") or []))[-8:]
+        return Verdict(FAIL, f"за {span} вместо неё {_times(away)} открылась Shopify, "
+                             f"где только PayPal. Chekly {_opened(there)}",
+                       tuple(d for d in details if d), evidence)
     if away == 0 and there >= min_people:
-        return Verdict(OK, f"{there} people on it in {span}, nobody on Shopify's checkout",
+        return Verdict(OK, f"за {span} она {_opened(there)}, Shopify ни разу",
                        evidence=evidence)
-    return Verdict(PENDING, f"{away} people on Shopify's checkout in {span}, "
-                            f"{there} on Chekly's", evidence=evidence)
+    if now - float(st["seen_at"]) >= CHEKLY_SILENT_HOURS * 3600:
+        return Verdict(UNKNOWN, "в Google Analytics нет ни одного визита на страницу оплаты",
+                       since=float(st["seen_at"]))
+    return Verdict(PENDING, f"за {span} Shopify {_opened(away)}, Chekly {_opened(there)}",
+                   evidence=evidence)
 
 
 async def judge_chekly(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
@@ -1030,7 +1223,7 @@ async def judge_chekly(st: Dict[str, Any], now: float, conf: Settings) -> Verdic
     try:
         away, there = await read_people()
     except GA4Unavailable as exc:
-        return Verdict(UNKNOWN, f"GA4 realtime: {exc}")
+        return _no_ga4(exc)
     return chekly_verdict(away, there, st, now=now, min_people=conf.chekly_people,
                           min_share=conf.chekly_share)
 
@@ -1045,9 +1238,10 @@ WEEK_SINCE = date(2026, 12, 25)
 WEEK_CALM = 0.7
 
 
-async def read_week(first: date, last: date) -> Tuple[int, int]:
-    """The people of `first..last` on Shopify's checkout and on Chekly's, each
-    once, from Ukraine and the visitors GA4 could not place."""
+async def read_week(first: date, last: date, skip: Tuple[date, ...] = ()) -> Tuple[int, int]:
+    """The people of `first..last` without the days of `skip` on Shopify's
+    checkout and on Chekly's, each once, from Ukraine and the visitors GA4
+    could not place."""
     from core import ga4
 
     if not ga4.configured():
@@ -1055,19 +1249,27 @@ async def read_week(first: date, last: date) -> Tuple[int, int]:
     async with httpx.AsyncClient() as client:
         token = await ga4.access_token(client)
         return (await ga4.run_people(client, token, *SHOPIFY_PLACE, first, last,
-                                     ga4.SCOPES["ua"]),
+                                     ga4.SCOPES["ua"], skip),
                 await ga4.run_people(client, token, *CHEKLY_PLACE, first, last,
-                                     ga4.SCOPES["ua"]))
+                                     ga4.SCOPES["ua"], skip))
 
 
 def week_verdict(away: int, there: int, *, first: date, last: date,
-                 min_people: int, min_share: int) -> Verdict:
+                 min_people: int, min_share: int, skip: Tuple[date, ...] = ()) -> Verdict:
+    if not there:
+        # A week with nobody on Chekly's page is a page GA4 has lost.
+        return Verdict(UNKNOWN, "в Google Analytics нет ни одного визита на страницу оплаты")
     share = 100 * away / max(away, there, 1)
-    summary = f"{away} people on Shopify's checkout, {there} on Chekly's ({share:.1f}%)"
+    percent = f"{share:.1f}".replace(".", ",")
+    summary = (f"{_people(away)} ({percent}%) {_plural(away, 'попал', 'попали', 'попали')} "
+               f"вместо неё на Shopify, где только PayPal. На Chekly {_there(there)}")
+    if skip:
+        summary += (" (без " + ", ".join(f"{day:%d.%m}" for day in skip)
+                    + ": о сбое тогда бот уже писал)")
     evidence = {"on_shopify": away, "on_chekly": there}
     if away >= min_people and share >= min_share:
-        details = [f"{first:%d.%m}-{last:%d.%m}", _fix_line(), "GA4, Ukraine"]
-        return Verdict(FAIL, summary, tuple(d for d in details if d), evidence)
+        details = (f"{first:%d.%m} – {last:%d.%m}", _fix_line())
+        return Verdict(FAIL, summary, tuple(d for d in details if d), evidence, level=share)
     calm = away < WEEK_CALM * min_people or share < WEEK_CALM * min_share
     return Verdict(OK if calm else PENDING, summary, evidence=evidence)
 
@@ -1078,12 +1280,18 @@ async def judge_week(st: Dict[str, Any], now: float, conf: Settings) -> Verdict:
     last = datetime.fromtimestamp(now, KYIV).date() - timedelta(days=1)
     first = max(last - timedelta(days=6), WEEK_SINCE)
     if first > last:
-        return Verdict(PENDING, f"counts from {WEEK_SINCE:%d.%m.%Y}")
+        return Verdict(PENDING, f"считает с {WEEK_SINCE:%d.%m.%Y}")
+    # The live check told of these days when they happened. With them an outage
+    # of an afternoon would be told again every morning after it is over.
+    told = {date.fromisoformat(day) for day in _section(CHEKLY.name).get("days") or []}
+    skip = tuple(sorted(day for day in told if first <= day <= last))
+    if len(skip) > (last - first).days:
+        return Verdict(PENDING, "о каждом дне этой недели бот уже писал")
     try:
-        away, there = await read_week(first, last)
+        away, there = await read_week(first, last, skip)
     except GA4Unavailable as exc:
-        return Verdict(UNKNOWN, f"GA4: {exc}")
-    return week_verdict(away, there, first=first, last=last,
+        return _no_ga4(exc)
+    return week_verdict(away, there, first=first, last=last, skip=skip,
                         min_people=conf.week_people, min_share=conf.week_share)
 
 
@@ -1101,13 +1309,14 @@ async def judge_zero_lines(st: Dict[str, Any], now: float, conf: Settings) -> Ve
     """The page check 4 read a moment ago. Without one there is no verdict yet:
     that check says itself when it cannot read the page."""
     if not enabled(SCRIPT):
-        return Verdict(UNKNOWN, "the Chekly script check is switched off")
+        return Verdict(UNKNOWN, "выключена проверка скрипта Chekly")
     page = _section(SCRIPT.name).get("page")
     if not isinstance(page, dict) or now - page["read_at"] > PAGE_FRESH_MINUTES * 60:
-        return Verdict(PENDING, "waits for the Chekly script check to read the cart page")
+        return Verdict(PENDING, "ждёт, пока проверка скрипта Chekly прочитает страницу корзины")
     if page["zero_lines"]:
-        return Verdict(OK, "on the cart page")
-    return Verdict(FAIL, "not on the cart page, so Chekly refuses carts with a sold-out product")
+        return Verdict(OK, "стоит на странице корзины")
+    return Verdict(FAIL, "пропал со страницы корзины. Корзины с распроданным товаром Chekly снова "
+                         "не откроет")
 
 
 # ─── The jobs ───────────────────────────────────────────────────────────────
@@ -1127,23 +1336,32 @@ JUDGES: Dict[str, Judge] = {
 
 
 async def run(check: Check, *, now: Optional[float] = None) -> Dict[str, Any]:
-    """One run of `check`: its verdict, applied to its incident. Never raises."""
+    """One run of `check`: its verdict, applied to its incident. Never raises.
+
+    The week is counted once a day: its job comes every hour, so that a GA4
+    that refuses at one of them, or a deploy, costs an hour and not a day."""
     if not enabled(check):
         return {"skipped": True, "reason": "switched_off", "switch": check.switch_env}
     now = time.time() if now is None else now
     conf = settings()
     st = _section(check.name)
+    today = f"{datetime.fromtimestamp(now, KYIV):%Y-%m-%d}"
+    if check is WEEK and st.get("counted_on") == today and not st.get("outbox"):
+        return {"skipped": True, "reason": "counted_today"}
     try:
         verdict = await JUDGES[check.name](st, now, conf)
     except Exception as exc:  # noqa: BLE001 — a bug in a check is a check that cannot look
         logger.exception("checkout watch %s raised", check.name)
-        verdict = Verdict(UNKNOWN, f"the check raised {type(exc).__name__}")
+        verdict = Verdict(UNKNOWN, f"ошибка в самой проверке ({type(exc).__name__})")
+    if check is WEEK and verdict.status != UNKNOWN:
+        st["counted_on"] = today
     try:
         return await settle(
             check, verdict, now=now,
             confirm_after={PROBE.name: conf.probe_failures,
                            SCRIPT.name: conf.script_failures,
                            ZERO_LINES.name: conf.script_failures}.get(check.name, 1),
+            clear_after=PROBE_CLEAR if check is PROBE else 1,
             blind_minutes=conf.blind_minutes)
     except Exception as exc:  # noqa: BLE001 — never the scheduler's failure
         logger.exception("checkout watch %s could not settle", check.name)

@@ -95,7 +95,6 @@ class TestTheHappyPath:
             "GET koreanstory.com.ua/products/a-cream.js",
             "POST koreanstory.com.ua/cart/add.js",
             "GET koreanstory.com.ua/cart.js",
-            "GET koreanstory.com.ua/cart.js",
             "GET pay.koreanstory.com.ua/checkout",
             f"GET api.chekly-app.com/checkout/v2/get/qy2jmd-ui.myshopify.com/{quote(TOKEN, safe='')}",
         ]
@@ -170,20 +169,20 @@ class TestFailures:
             500, json={"statusCode": 500, "message": "Internal server error"})
         with pytest.raises(cp.ProbeFailed) as raised:
             await _probe(shop, {})
-        assert raised.value.step == cp.API and raised.value.what == "answered 500"
+        assert raised.value.step == cp.API and raised.value.what == "ответ с кодом 500"
 
     @pytest.mark.asyncio
     async def test_a_redirect_to_shopify_s_checkout_is_a_failure(self, shop):
         shop.override["GET api.chekly-app.com"] = lambda _r: httpx.Response(
             200, json={"message": "redirect", "url": "koreanstory.com.ua/checkout"})
-        with pytest.raises(cp.ProbeFailed, match="Shopify's checkout"):
+        with pytest.raises(cp.ProbeFailed, match="отправляет покупателей на Shopify"):
             await _probe(shop, {})
 
     @pytest.mark.asyncio
     async def test_a_checkout_without_the_item_is_a_failure(self, shop):
         shop.override["GET api.chekly-app.com"] = lambda _r: httpx.Response(
             200, json={"id": "c1", "cart": {"items": []}})
-        with pytest.raises(cp.ProbeFailed, match="without the cart's item"):
+        with pytest.raises(cp.ProbeFailed, match="нет товара из корзины"):
             await _probe(shop, {})
 
     @pytest.mark.asyncio
@@ -200,7 +199,7 @@ class TestFailures:
     async def test_a_page_that_is_not_a_page_is_a_failure(self, shop):
         shop.override["GET pay.koreanstory.com.ua"] = lambda _r: httpx.Response(
             200, text="Application error")
-        with pytest.raises(cp.ProbeFailed, match="without a page"):
+        with pytest.raises(cp.ProbeFailed, match="пустой ответ"):
             await _probe(shop, {})
 
     @pytest.mark.asyncio
@@ -209,11 +208,12 @@ class TestFailures:
             raise httpx.ReadTimeout("slow", request=request)
 
         shop.override["GET pay.koreanstory.com.ua"] = timeout
-        with pytest.raises(cp.ProbeFailed, match="no answer in 20 s"):
+        with pytest.raises(cp.ProbeFailed, match="нет ответа за 20 секунд"):
             await _probe(shop, {})
 
     @pytest.mark.asyncio
-    async def test_a_sold_out_item_is_tried_no_more_and_the_next_run_makes_a_new_cart(self, shop):
+    async def test_an_item_that_sold_out_is_no_failure_and_the_next_run_makes_a_new_cart(
+            self, shop):
         state: dict = {}
         await _probe(shop, state)
         shop.in_stock = False  # sold out since: Chekly says so
@@ -225,26 +225,110 @@ class TestFailures:
         assert result["new_cart"] is True
 
 
+def _own_cart() -> dict:
+    """What the state keeps of a cart the shop knows."""
+    return {"cart": {"cookie": COOKIE, "variant_id": 111, "title": "A cream",
+                     "created_at": NOW}}
+
+
+CHECKS_THE_BROWSER = "<html><title>Verifying your connection...</title></html>"
+
+
 class TestTheProbeRefused:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["cart.js", "cart/add.js", "search"])
     @pytest.mark.parametrize("answer", [
-        httpx.Response(429, text="local_rate_limited"),
+        httpx.Response(401), httpx.Response(403), httpx.Response(429, text="local_rate_limited"),
+        httpx.Response(430), httpx.Response(200, text=CHECKS_THE_BROWSER),
+        httpx.Response(429, text=CHECKS_THE_BROWSER),
         httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="Just a moment"),
-    ])
-    async def test_a_rate_limit_or_a_challenge_is_blindness_not_a_broken_checkout(
-            self, shop, answer):
-        shop.override["GET koreanstory.com.ua/cart.js"] = lambda _r: answer
-        state: dict = {"cart": {"cookie": COOKIE, "variant_id": 111, "title": "A cream",
-                                "created_at": NOW}}
+    ], ids=["401", "403", "429", "430", "a check of the browser", "the same with 429",
+            "a challenge"])
+    async def test_a_shop_that_turns_the_probe_away_is_not_a_broken_checkout(
+            self, shop, answer, path):
+        shop.override[f"POST koreanstory.com.ua/{path}"] = lambda _r: answer
+        shop.override[f"GET koreanstory.com.ua/{path}"] = lambda _r: answer
         with pytest.raises(cp.ProbeBlind):
-            await _probe(shop, state, now=NOW + 60)
+            await _probe(shop, _own_cart() if path == "cart.js" else {}, now=NOW + 60)
+
+    @pytest.mark.asyncio
+    async def test_a_shop_that_is_down_is_a_failure(self, shop):
+        shop.override["GET koreanstory.com.ua/cart.js"] = lambda _r: httpx.Response(503)
+        with pytest.raises(cp.ProbeFailed, match="ответ с кодом 503"):
+            await _probe(shop, _own_cart(), now=NOW + 60)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("host", ["pay.koreanstory.com.ua", "api.chekly-app.com"])
+    async def test_chekly_answering_429_answers_customers_so_too(self, shop, host):
+        # One request in ten minutes is no flood of ours.
+        shop.override[f"GET {host}"] = lambda _r: httpx.Response(429)
+        with pytest.raises(cp.ProbeFailed, match="ответ с кодом 429"):
+            await _probe(shop, {})
+        shop.override[f"GET {host}"] = lambda _r: httpx.Response(
+            403, headers={"cf-mitigated": "challenge"})
+        with pytest.raises(cp.ProbeBlind):
+            await _probe(shop, {})
+
+    @pytest.mark.asyncio
+    async def test_a_search_that_fails_leaves_yesterday_s_cart_to_look_with(self, shop):
+        shop.cart_items = [111]
+        shop.override["GET koreanstory.com.ua/search"] = lambda _r: httpx.Response(500)
+        state = _own_cart()
+        result = await _probe(shop, state, now=NOW + cp.CART_TTL_S + 600)
+        assert result["new_cart"] is False and result["cart_age_h"] == 24.2
+        shop.override.clear()
+        result = await _probe(shop, state, now=NOW + cp.CART_TTL_S + 1200)
+        assert result["new_cart"] is True
+        # With no cart at all there is nothing to look with.
+        shop.override["GET koreanstory.com.ua/search"] = lambda _r: httpx.Response(500)
+        with pytest.raises(cp.ProbeBlind, match="поиск ответил кодом 500"):
+            await _probe(shop, {})
 
     @pytest.mark.asyncio
     async def test_no_product_in_stock_found_is_blindness(self, shop):
         shop.override["GET koreanstory.com.ua/search"] = lambda _r: httpx.Response(
             200, json={"resources": {"results": {"products": []}}})
-        with pytest.raises(cp.ProbeBlind, match="no product in stock"):
+        with pytest.raises(cp.ProbeBlind, match="не нашлось товара в наличии"):
             await _probe(shop, {})
+
+
+class TestHowManyCartsItLeaves:
+    async def _a_day(self, shop: FakeShop, state: dict) -> int:
+        """The adds of 144 runs, whatever they say."""
+        shop.requests.clear()
+        for step in range(144):
+            try:
+                await _probe(shop, state, now=NOW + 600 * step)
+            except (cp.ProbeFailed, cp.ProbeBlind):
+                pass
+        return shop.paths().count("POST koreanstory.com.ua/cart/add.js")
+
+    @pytest.mark.asyncio
+    async def test_one_a_day_however_the_shop_answers_after_the_add(self, shop):
+        assert await self._a_day(shop, {}) == 1
+        for status in (429, 503):
+            shop.override["GET koreanstory.com.ua/cart.js"] = lambda _r, s=status: httpx.Response(s)
+            assert await self._a_day(shop, {}) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_few_when_each_cart_turns_out_useless(self, shop):
+        # Chekly calls the item sold out while the shop sells it.
+        shop.override["GET api.chekly-app.com"] = lambda _r: httpx.Response(200, json={
+            "id": "c1", "cart": {"items": [{"variant_id": "111", "availableForSale": False}]}})
+        state: dict = {}
+        assert await self._a_day(shop, state) == cp.MAX_NEW_CARTS
+        assert (await _probe(shop, state, now=NOW + 86_300))["new_cart"] is False
+        assert (await _probe(shop, state, now=NOW + 86_400))["new_cart"] is True
+        # The cart loses its item, or never comes back from the add.
+        shop.override = {"GET koreanstory.com.ua/cart.js": lambda _r: httpx.Response(
+            200, json={"token": TOKEN, "items": []})}
+        assert await self._a_day(shop, {}) == cp.MAX_NEW_CARTS
+        shop.override = {"POST koreanstory.com.ua/cart/add.js": lambda _r: httpx.Response(
+            200, json={"items": [{"id": 111}]})}
+        state = {}
+        assert await self._a_day(shop, state) == cp.MAX_NEW_CARTS
+        with pytest.raises(cp.ProbeFailed, match="сайт не создал корзину"):
+            await _probe(shop, state, now=NOW + 86_300)
 
 
 class TestTheCheckOverTheProbe:
@@ -257,7 +341,7 @@ class TestTheCheckOverTheProbe:
         cw.reset_state()
 
     @pytest.mark.asyncio
-    async def test_two_failed_probes_make_one_alert_and_a_working_one_the_recovery(
+    async def test_two_failed_probes_make_one_alert_and_three_working_ones_the_recovery(
             self, shop, monkeypatch):
         sent: List[str] = []
 
@@ -274,11 +358,14 @@ class TestTheCheckOverTheProbe:
         assert (first["verdict"], second["verdict"]) == ("fail", "fail")
         assert len(sent) == 1
         assert sent[0].splitlines()[0] == (
-            "🛒 Checkout: the checkout does not open: Chekly cart API answered 503")
-        assert sent[0].splitlines()[1] == "2 probes in a row · item: A cream"
+            "🛒 Пробная корзина: не открывается (сервер Chekly: ответ с кодом 503)")
+        assert sent[0].splitlines()[1] == "2 проверки подряд · товар: A cream"
         shop.override.clear()
-        assert (await cw.run(cw.PROBE, now=NOW + 1200))["verdict"] == "ok"
-        assert len(sent) == 2 and sent[1].startswith("✅ Checkout works again")
+        for step in range(2, 5):
+            assert len(sent) == 1
+            assert (await cw.run(cw.PROBE, now=NOW + 600 * step))["verdict"] == "ok"
+        assert sent[1:] == ["✅ Пробная корзина: снова в порядке, корзина открывается в Chekly. "
+                            "Не работало 20 мин"]
 
     @pytest.mark.asyncio
     async def test_a_refused_probe_is_no_verdict(self, shop, monkeypatch):

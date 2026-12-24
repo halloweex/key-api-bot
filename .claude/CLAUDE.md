@@ -730,17 +730,18 @@ and no count of orders.
 
 The owner asked to hear at once when buying on koreanstory.com.ua breaks.
 Eight jobs of the web scheduler, every ten minutes on the clock, the
-seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
+seven-day one counting once a day (`core/checkout_watch.py`), each with its own
+switch:
 
 | Job | Watches | An incident when |
 |---|---|---|
 | `checkout_cart_watch` (`KS_CHECKOUT_WATCH_CART`, on) | GA4 realtime: product views since the last `add_to_cart`, from Ukraine and "(not set)" | 140 views and 45 min since the last add (`KS_CHECKOUT_CART_VIEWS`, `KS_CHECKOUT_CART_MINUTES`); 350 until 2026-12-21, 230 until the GTM custom pixel was disconnected on 2026-12-23 |
-| `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, on while `KS_CHECKOUT_ALERT_RECIPIENTS` names somebody; off until 2026-12-24) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`) |
+| `checkout_probe` (`KS_CHECKOUT_WATCH_PROBE`, on while `KS_CHECKOUT_ALERT_RECIPIENTS` names somebody; off until 2026-12-24) | one item in a cart, `/cart.js`, Chekly's checkout page, Chekly's cart API (`core/checkout_probe.py`) | 2 failed probes in a row (`KS_CHECKOUT_PROBE_FAILURES`), over after 3 good ones |
 | `checkout_orders_watch` (`KS_CHECKOUT_WATCH_ORDERS`, on) | the last Shopify order (source 4) in `bronze.orders` | 240 minutes without one, counted inside 09-24 Kyiv (`KS_CHECKOUT_ORDERS_GAP_MINUTES`, `KS_CHECKOUT_ORDERS_HOURS`), judged only while the order sync lands |
 | `checkout_script_watch` (`KS_CHECKOUT_WATCH_SCRIPT`, on) | the shop's cart page as this server gets it: the `<script>` tags that load Chekly's script | not exactly one, 2 readings in a row (`KS_CHECKOUT_SCRIPT_FAILURES`) |
 | `checkout_begin_watch` (`KS_CHECKOUT_WATCH_BEGIN`, on) | GA4 realtime: minutes with an `add_to_cart` since the last `begin_checkout`, from Ukraine and "(not set)" | 30 such minutes and 90 minutes inside 09-24 Kyiv since the last checkout, raised only inside those hours (`KS_CHECKOUT_BEGIN_ADD_MINUTES`, `KS_CHECKOUT_BEGIN_MINUTES`, `KS_CHECKOUT_BEGIN_HOURS`) |
 | `checkout_chekly_watch` (`KS_CHECKOUT_WATCH_CHEKLY`, on) | GA4 realtime: people on Shopify's own checkout and on Chekly's over two hours, from Ukraine and "(not set)" | 3 people on Shopify's who are at least 25 % of those on Chekly's (`KS_CHECKOUT_CHEKLY_PEOPLE`, `KS_CHECKOUT_CHEKLY_SHARE`) |
-| `checkout_week_watch` (`KS_CHECKOUT_WATCH_WEEK`, on), daily 10:20 | GA4's daily report: the same two over the last seven whole days | 10 people who are at least 4 % (`KS_CHECKOUT_WEEK_PEOPLE`, `KS_CHECKOUT_WEEK_SHARE`), until either is under 70 % of its bound |
+| `checkout_week_watch` (`KS_CHECKOUT_WATCH_WEEK`, on), daily at 10:20 or the first hour after it that GA4 answers | GA4's daily report: the same two over the last seven whole days, without the days `checkout_chekly_watch` told of | 10 people who are at least 4 % (`KS_CHECKOUT_WEEK_PEOPLE`, `KS_CHECKOUT_WEEK_SHARE`), until either is under 70 % of its bound; told again when the share doubles |
 | `checkout_zero_lines_watch` (`KS_CHECKOUT_WATCH_ZERO_LINES`, on) | the cart page `checkout_script_watch` has just read: the theme's `ks-zero-lines` snippet | not there, 2 pages in a row (`KS_CHECKOUT_SCRIPT_FAILURES`) |
 
 - **Who is told**: `KS_CHECKOUT_ALERT_RECIPIENTS` alone, Telegram ids typed
@@ -750,11 +751,20 @@ seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
   messages go through `send_admin_message_http` with the list, never through
   `raise_alert`, whose Gate, escalator, journal and digest all speak to every
   admin. `tests/unit/test_alert_recipients.py` counts the one send.
-- **One incident, one message**: the first confirmed failure is announced
-  once, and the next pass that sees it work once more ("✅ … works again"),
-  only if the first reached someone. A check that cannot look (GA4 or
-  Postgres refused it, the shop rate-limited the probe) for
-  `KS_CHECKOUT_BLIND_MINUTES` (180) says so once. The state is
+- **In Russian** (2026-12-24): the language of who is on the list, so the
+  admins' default, English, does not apply. What happened, since when and what
+  to do in plain words; the technical part short and in brackets. The same
+  words are the verdicts in `/api/jobs`.
+- **One incident, one message**: the first confirmed failure is announced once
+  and its end once. A check that cannot look for `KS_CHECKOUT_BLIND_MINUTES`
+  (180) says so once, also inside an incident. While GA4 does not answer, one
+  check says it for all four that read it.
+- **An empty answer is not a healthy one**: GA4 answers 200 also when nothing
+  reaches it any more. The cart check needs a product view, the live Chekly
+  check a visit in 14 hours, the seven-day one a visit in its week; without
+  them they cannot look, and say so.
+- **Nothing told is lost**: a message that reached nobody is sent again on
+  every run for two days, with its time once it is late. The state is
   `data/checkout-watch.json` (eight entries), so a deploy inside an incident
   neither repeats nor loses it.
 - **Why a streak and not one window** (GA4, 2026-10-10..12-09, minute by
@@ -770,9 +780,14 @@ seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
   and the simulation waited for that. Orders come at 1.4-2.0 an hour from 09
   to midnight, 23-24 as many as 09-10, so the last hour counts. An outage
   that starts before 20:00 is told after 220-240 minutes; one that starts
-  later, the next morning.
-- **The probe's footprint**: one Shopify cart and one Chekly checkout a day
-  (Chekly keeps one checkout per cart token), no contact details, never
+  later, the next morning. On 31 December the hours end at 18: last
+  winter nobody ordered from then until the next morning.
+- **What the probe calls broken**: what a customer would meet. A shop that
+  turns the probe itself away (401, 403, 429, 430, a check of the browser) or
+  a search that fails is blindness; a 429 from Chekly is a failure, since one
+  request in ten minutes is no flood of ours.
+- **The probe's footprint**: one Shopify cart and one Chekly checkout a day,
+  six at most (Chekly keeps one checkout per cart token), no contact details, never
   Chekly's `begin-checkout` (its server-side Meta and Google events), no
   JavaScript, so no analytics visit. The shop's `products.json` answers this
   server 429, so the probe finds an item through predictive search. Whether
@@ -828,7 +843,8 @@ seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
     "Checkout" alone. Checked on every title of 2026-06-01..12-23.
   - It counts people (`activeUsers`), not events: one person reloads the page
     several times. A window is half an hour, and the two hours are four that
-    do not overlap.
+    do not overlap. Who comes back in another window counts again, so the
+    alert says how many times a page opened.
 - **Why 3 people and 25 %** (GA4, 2026-06-01..12-23, the check itself run
   every ten minutes over it): 45 incidents. Without the carts with a sold-out
   product, which the theme clears since 2026-12-24, 10 in 184 days, five of
@@ -839,7 +855,9 @@ seven-day one once a day (`core/checkout_watch.py`), each with its own switch:
   `KS_CHECKOUT_CHEKLY_PEOPLE=4` about one.
 - **Why a seven-day one beside it**: a few buyers a day, one at a time, never
   make three in two hours. Its days start at 2026-12-25 (`WEEK_SINCE`), the
-  first whole one with the theme's fix.
+  first whole one with the theme's fix. The days the live check told of are
+  left out: with them a four-hour outage was told again the next morning on 46
+  of 60 days, after it was over.
 - **Why the theme's own fix is watched**: a product that sells out in a cart
   stays there with quantity 0, and Chekly answers such a cart 400. The theme's
   `snippets/ks-zero-lines.liquid` takes these lines out. A theme update or an
@@ -2752,7 +2770,7 @@ What each figure is, and why it is not the obvious one:
 | `meta_ads_sync` | daily 06:10 | Meta's daily ad spend for each account in `KS_META_AD_ACCOUNT_IDS` into `app.ad_spend_daily`: the last 7 days pulled again (Meta revises them), a first run backfilling from 2023-12 a month at a time, a run after an outage starting where the last completed pull stopped; then the NBU rates the new days need (revision 0043). Stamps `meta.mirror_state` `app.ad_spend_daily`, never raises; stands down without `KS_META_ACCESS_TOKEN` or `KS_META_AD_ACCOUNT_IDS` |
 | `checkout_cart_watch`, `checkout_orders_watch`, `checkout_script_watch`, `checkout_begin_watch` | every 10 min at :00 | is buying on the site broken: product views with no add to cart (GA4 realtime), the daytime gap since the last site order, Chekly's script loaded exactly once by the cart page, adds to cart with nobody reaching a checkout (GA4 realtime); to `KS_CHECKOUT_ALERT_RECIPIENTS` alone (see "Checkout monitoring") |
 | `checkout_chekly_watch`, `checkout_zero_lines_watch` | every 10 min, at :00 and :02 | does Chekly send buyers to Shopify's checkout (GA4 realtime), and is the theme's fix for sold-out lines on the cart page; to `KS_CHECKOUT_ALERT_RECIPIENTS` alone |
-| `checkout_week_watch` | daily 10:20 | the same buyers over the last seven whole days (GA4's daily report) |
+| `checkout_week_watch` | hourly 10:20-20:20, until it has counted the day | the same buyers over the last seven whole days (GA4's daily report) |
 | `checkout_probe` | every 10 min at :05 | a cart, the storefront and Chekly's checkout as a customer meets them |
 | `dq_digest` | 09:00 | one message with WARN+ findings and a delta |
 | `weekly_report` | daily 09:30 | last complete week's numbers to every approved user — sends once, then quiet |
