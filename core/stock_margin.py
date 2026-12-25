@@ -86,6 +86,21 @@ ROW_COLUMNS = (
 )
 
 
+def _either_case(word: str) -> str:
+    return "".join(f"[{letter.upper()}{letter.lower()}]" for letter in word)
+
+
+def certificate_sql(name: str) -> str:
+    """``kind_of(…) == CERTIFICATE`` as a Postgres predicate over a name column.
+
+    Every letter is spelt in both cases, because production's database is in
+    locale C, where neither ``lower()`` nor ``~*`` folds a Cyrillic letter. A
+    missing name is not a certificate, as in ``kind_of``.
+    """
+    pattern = "|".join(_either_case(word) for word in _CERTIFICATE_WORDS)
+    return f"(COALESCE({name}, '') ~ '{pattern}')"
+
+
 def kind_of(name: Optional[str], price: Optional[float]) -> str:
     n = (name or "").lower()
     if any(w in n for w in _CERTIFICATE_WORDS):

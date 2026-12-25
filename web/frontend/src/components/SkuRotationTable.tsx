@@ -726,7 +726,7 @@ function SkuRotationTableComponent({
               <SortHeader label="DOS" sortKey="daysOfSupply" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Days of supply at 90d sales pace" />
               <SortHeader label="Last sale" sortKey="daysSinceSale" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Days since last actual sale (0d = today, 'never' = no sales recorded)" />
               {showsCost && (
-                <SortHeader label="GMROI" sortKey="gmroi" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Annualized gross profit / capital invested. <100% = SKU теряет деньги на хранении. Бенчмарк cosmetics 200-400%." />
+                <SortHeader label="GMROI" sortKey="gmroi" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="Annualized gross profit / capital invested. <100% = за год SKU приносит меньше, чем стоит его остаток. Бенчмарк cosmetics 200-400%." />
               )}
               <SortHeader label="Δ30/90" sortKey="velocityRatio30to90" current={sortKey} dir={sortDir} onSort={onSort} align="right" tooltip="30d daily rate / 90d daily rate. <0.7 = deceleration" />
               <SortHeader label="Decision" sortKey="decision" current={sortKey} dir={sortDir} onSort={onSort} align="right" />

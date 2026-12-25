@@ -1576,6 +1576,20 @@ _AT_RISK_CUSTOMERS_SELECT_BODY = """            WITH customer_activity AS (
                   AND {not_own_entity}
                   {sales_type_filter}
                 GROUP BY o.buyer_id
+            ),
+            classified AS (
+                -- One state per customer, so a cohort's count, its share, its
+                -- money and its orders are about the same people. A customer
+                -- with no recency is in neither.
+                SELECT
+                    cohort_month,
+                    total_orders,
+                    total_revenue,
+                    CASE WHEN days_since_last > ? THEN 'lost'
+                         WHEN days_since_last > ? THEN 'at_risk' END AS recency
+                FROM customer_activity
+                WHERE cohort_month
+                      >= DATE_TRUNC('month', {today}) - INTERVAL '{months_back} months'
             )
             SELECT
                 substring(CAST(cohort_month AS VARCHAR), 1, 7) AS cohort,
@@ -1587,17 +1601,19 @@ _AT_RISK_CUSTOMERS_SELECT_BODY = """            WITH customer_activity AS (
                 -- same expression against a subquery is accepted, which is
                 -- why this needed executing rather than reading. The CASE
                 -- form is plain SQL and means the same on all three engines.
-                COUNT(CASE WHEN days_since_last > ? AND days_since_last <= ?
-                           THEN 1 END) AS at_risk_count,
-                ROUND(100.0 * COUNT(CASE WHEN days_since_last > ? THEN 1 END)
+                COUNT(CASE WHEN recency = 'at_risk' THEN 1 END) AS at_risk_count,
+                ROUND(100.0 * COUNT(CASE WHEN recency = 'at_risk' THEN 1 END)
                       / COUNT(*), 1) AS at_risk_pct,
-                SUM(CASE WHEN days_since_last > ? THEN total_revenue END)
+                SUM(CASE WHEN recency = 'at_risk' THEN total_revenue END)
                     AS at_risk_revenue,
-                AVG(CASE WHEN days_since_last > ? THEN total_orders END)
+                AVG(CASE WHEN recency = 'at_risk' THEN total_orders END)
                     AS avg_orders_at_risk,
-                COUNT(CASE WHEN days_since_last > ? THEN 1 END) AS churned_count
-            FROM customer_activity
-            WHERE cohort_month >= DATE_TRUNC('month', {today}) - INTERVAL '{months_back} months'
+                COUNT(CASE WHEN recency = 'lost' THEN 1 END) AS churned_count,
+                ROUND(100.0 * COUNT(CASE WHEN recency = 'lost' THEN 1 END)
+                      / COUNT(*), 1) AS churned_pct,
+                SUM(CASE WHEN recency = 'lost' THEN total_revenue END)
+                    AS churned_revenue
+            FROM classified
             GROUP BY cohort_month
             ORDER BY cohort_month DESC
 """
@@ -1606,7 +1622,13 @@ _AT_RISK_CUSTOMERS_SELECT_BODY = """            WITH customer_activity AS (
 def at_risk_customers_select(
     dialect: AnalyticsDialect, *, sales_type_filter: str, months_back: int,
 ) -> str:
-    """Customers whose recency has drifted past their cohort's habit.
+    """Each cohort's customers by how long ago they last bought: at risk past
+    the threshold, lost past the churn one. Binds the two in the order the
+    CASE reads them, the churn threshold first.
+
+    Until 2026-12-25 only the count was the people between the two; the share,
+    the money and the average orders beside it were everybody's past the
+    first, the lost included.
 
     `months_back` is interpolated because an interval cannot be bound in
     either engine; it is an int by construction and never user text.
@@ -1667,6 +1689,8 @@ AT_RISK_TYPES: Tuple[str, ...] = (
     "float",  # at_risk_revenue — NULL until a cohort has anyone at risk
     "float",  # avg_orders_at_risk — likewise
     "int",    # churned_count
+    "float",  # churned_pct
+    "float",  # churned_revenue — NULL until a cohort has lost anyone
 )
 
 
@@ -1747,6 +1771,12 @@ AT_RISK_TYPES: Tuple[str, ...] = (
 # two values, both `velocity_ratio_30_90`: 10 sold in 30 days against 16 in 90
 # is 1.875 exactly, and the double division returned 1.8749999999999998, which
 # rounded to 1.87 instead of 1.88.
+#
+# WHAT NOBODY READS. `v_inventory_summary`, `v_aging_buckets` and
+# `v_abc_summary` aggregate every offer, the gift certificates among them, and
+# since 2026-12-25 the tab counts the goods alone, over the per-offer views
+# (`core.repositories.inventory.GOODS`). They stay because dropping them takes
+# a revision; the next one that touches these views may.
 #
 # ORDER IS LOAD-BEARING. `v_sku_analysis` is the root; `v_sku_status` needs
 # `v_category_velocity`; `v_sku_dead_stock_v2` needs `v_abc_classification`.

@@ -15,8 +15,10 @@ import type {
   DeadStockDecision,
   InventoryAnalysisItem,
   InventoryAnalysisResponse,
+  InventoryTurnoverResponse,
   QuadrantMatrix,
   StockAction,
+  StockSummaryResponse,
   VelocityTier,
 } from '../types/api'
 
@@ -255,3 +257,80 @@ export const ACTIONS: StockAction[] = [
     units: 50, value: 15_000, daysSinceSale: 75, daysInStock: 610, status: 'dead_stock',
     action: 'Discount 30%' },
 ]
+
+/** The admin's turnover of the same six products over 30 days: the stock at
+ *  both prices, and what of it lies above the optimal 26 days. */
+export const TURNOVER: InventoryTurnoverResponse = (() => {
+  const sum = (of: (s: InventoryAnalysisItem) => number) => SKUS.reduce((acc, s) => acc + of(s), 0)
+  const valueSale = sum((s) => s.saleValue)
+  const valueCost = sum((s) => s.costBasis ?? 0)
+  const daily = sum((s) => s.revenue30d) / 30
+  const dailyCost = sum((s) => s.qtySold30d * (s.purchasedPrice ?? 0)) / 30
+  const optimalDays = 26
+  const excessCost = Math.max(0, valueCost - dailyCost * optimalDays)
+  const abc = (cls: AbcClass) => {
+    const own = SKUS.filter((s) => s.abcClass === cls)
+    const stockValue = own.reduce((acc, s) => acc + s.saleValue, 0)
+    const revenue = own.reduce((acc, s) => acc + s.revenue90d, 0)
+    return {
+      skuCount: own.length,
+      totalUnits: own.reduce((acc, s) => acc + s.units, 0),
+      stockValue,
+      revenue,
+      stockPct: Math.round((1000 * stockValue) / valueSale) / 10,
+      revenuePct: Math.round((1000 * revenue) / sum((s) => s.revenue90d)) / 10,
+    }
+  }
+  return {
+    turnover: { periodDays: 30, totalRevenue: daily * 30, actualDays: 30, dailyRevenue: daily, monthlyRevenue: daily * 30 },
+    currentStock: { valueSale, valueCost, units: sum((s) => s.units), activeSkus: SKUS.length },
+    kpis: {
+      dsi: Math.round((10 * valueSale) / daily) / 10,
+      turnoverRatio: Math.round((100 * daily * 365) / valueSale) / 100,
+      stockToSales: Math.round((100 * valueSale) / (daily * 30)) / 100,
+      benchmarks: { dsi: [30, 60], turnoverRatio: [4, 8], stockToSales: [1, 2] },
+    },
+    optimal: {
+      leadTimeDays: 14, safetyDays: 7, bufferDays: 5, totalDays: optimalDays, totalValue: daily * optimalDays,
+      maxAcceptableDays: 60, maxAcceptableValue: daily * 60,
+    },
+    excess: {
+      excessValue: Math.max(0, valueSale - daily * optimalDays),
+      excessCost,
+      carryingCostAnnual: excessCost * 0.25,
+    },
+    sellThrough: { fastMovers: 2, slowMovers: 3, zeroVelocity: 1, avgSellThroughRate: 21.4, medianDaysOfSupply: 66 },
+    abc: { A: abc('A'), B: abc('B'), C: abc('C'), imbalanceScore: 1.8 },
+    topExcess: [],
+  }
+})()
+
+/** The same turnover as anybody but an admin gets it. */
+export function turnoverWithoutCost(data: InventoryTurnoverResponse = TURNOVER): InventoryTurnoverResponse {
+  return {
+    ...data,
+    currentStock: { ...data.currentStock, valueCost: null },
+    excess: { ...data.excess, excessCost: null, carryingCostAnnual: null },
+  }
+}
+
+/** The stock's summary cards: the same products, and gift certificates worth
+ *  ₴6 000 beside them, which the analysis of goods leaves out. */
+export const STOCK_SUMMARY: StockSummaryResponse = {
+  summary: {
+    inStockCount: SKUS.length + 1,
+    outOfStockCount: 2,
+    lowStockCount: 1,
+    totalQuantity: TURNOVER.currentStock.units + 6,
+    totalReserve: 3,
+    totalValue: TURNOVER.currentStock.valueSale + 6_000,
+    reserveValue: 1_350,
+    certificatesValue: 6_000,
+    averageValue: TURNOVER.currentStock.valueSale + 4_500,
+    avgDataPoints: 31,
+  },
+  topByQuantity: [...SKUS].sort((a, b) => b.units - a.units)
+    .map((s) => ({ sku: s.sku, name: s.name, quantity: s.units, reserve: 0, price: s.price })),
+  lowStock: [],
+  lastSync: null,
+}

@@ -175,7 +175,7 @@ export const MetricCard = memo(function MetricCard({
       : surfaceClass[surface]
 
   const valueRow = valueExtra ? (
-    <div className="flex items-baseline gap-2">
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
       <p className={`text-xl font-bold tracking-tight ${valueClass}`}>{value}</p>
       {valueExtra}
     </div>

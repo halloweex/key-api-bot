@@ -6,7 +6,8 @@ import { Input } from './Input'
 import { FilterChip } from './FilterChip'
 import { useInventoryTurnover, useAbcSkus } from '../hooks'
 import { formatNumber, formatCurrency } from '../utils/formatters'
-import type { TopExcessItem, ABCClassData, ABCSkuItem } from '../types/api'
+import { frozenCapital } from '../utils/stockCost'
+import type { TopExcessItem, ABCClassData, ABCSkuItem, InventoryTurnoverResponse } from '../types/api'
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -244,6 +245,35 @@ function SettingInput({ label, value, onChange, min, max, step = 1, suffix }: {
   )
 }
 
+/** The money in the stock above the optimal days of supply. What it cost and
+ *  what holding it costs a year are in the admin's answer only. */
+function FrozenCapitalPanel({ excess }: { excess: InventoryTurnoverResponse['excess'] }) {
+  const { t } = useTranslation()
+  const frozen = frozenCapital(excess)
+  if (!frozen) return null
+  return (
+    <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+      <h4 className="text-xs font-semibold text-red-700 uppercase mb-2">
+        {t('inventory.turnover.frozenCapital')}
+      </h4>
+      <div className="grid grid-cols-2 gap-3 text-xs">
+        <div>
+          <div className="text-red-500">
+            {t(frozen.atCost ? 'inventory.turnover.excessCost' : 'inventory.turnover.excessValue')}
+          </div>
+          <div className="font-bold text-red-700">{formatCurrency(frozen.value)}</div>
+        </div>
+        {frozen.carryingAnnual !== null && (
+          <div>
+            <div className="text-red-500">{t('inventory.turnover.carryingCost')}</div>
+            <div className="font-bold text-red-700">{formatCurrency(frozen.carryingAnnual)}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // ─── Main Component ─────────────────────────────────────────────────────────
 
 function InventoryTurnoverChartComponent() {
@@ -401,31 +431,7 @@ function InventoryTurnoverChartComponent() {
           </div>
 
           {/* Section 3: Excess / Frozen Capital */}
-          {data.excess.excessValue > 0 && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-              <h4 className="text-xs font-semibold text-red-700 uppercase mb-2">
-                {t('inventory.turnover.frozenCapital')}
-              </h4>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <div className="text-red-500">{t('inventory.turnover.excessValue')}</div>
-                  <div className="font-bold text-red-700">{formatCurrency(data.excess.excessValue)}</div>
-                </div>
-                <div>
-                  <div className="text-red-500">{t('inventory.turnover.excessRatio')}</div>
-                  <div className="font-bold text-red-700">{data.excess.excessRatio}x</div>
-                </div>
-                <div>
-                  <div className="text-red-500">{t('inventory.turnover.excessDays')}</div>
-                  <div className="font-bold text-red-700">+{data.excess.excessDays}d</div>
-                </div>
-                <div>
-                  <div className="text-red-500">{t('inventory.turnover.carryingCost')}</div>
-                  <div className="font-bold text-red-700">{formatCurrency(data.excess.carryingCostAnnual)}/yr</div>
-                </div>
-              </div>
-            </div>
-          )}
+          <FrozenCapitalPanel excess={data.excess} />
 
           {/* Section 4: ABC Distribution */}
           <div>
@@ -517,7 +523,7 @@ function ConclusionBox({ data, t }: {
   data: NonNullable<ReturnType<typeof useInventoryTurnover>['data']>
   t: (k: string, opts?: Record<string, string>) => string
 }) {
-  const { kpis, optimal, excess, currentStock } = data
+  const { kpis, optimal, currentStock } = data
   const dsi = kpis.dsi
 
   let severity: Severity
@@ -543,7 +549,6 @@ function ConclusionBox({ data, t }: {
         {t('inventory.turnover.conclusionDetails', {
           stockValue: formatCurrency(currentStock.valueSale),
           optimalValue: formatCurrency(optimal.totalValue),
-          excessValue: formatCurrency(excess.excessValue),
           dsi: String(dsi),
           targetDays: String(optimal.totalDays),
         })}

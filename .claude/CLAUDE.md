@@ -1101,6 +1101,37 @@ read agrees. Colours are a pair of their own, `CUSTOMER_SPLIT_COLORS`
 (`utils/colors.ts`):
 `CUSTOMER_COLORS`' blue and purple are 0.4 ΔE apart to a deuteranope.
 
+### The cohort block: which months count (/, «Когортный анализ»)
+
+A cohort is the customers whose first order fell in one month, M0; Mn is the
+n-th month after it. Since 2026-12-25 `core/cohorts.py`, pure, holds the rules,
+`CustomersMixin` asks ClickHouse, and the page draws the answer.
+
+- **A month that has not begun is null, and a finished one nobody bought in is
+  0.** The one still running carries its figure so far and is named,
+  `partialMonth`: the matrix draws it with a dashed outline.
+- **The averages, the M1 badge, the trend and the best cohort read finished
+  months only.** The running month stood in all of them, so the newest cohort
+  looked the worst until its month was over. The badge names its cohort.
+- **Cohorts are scored on the same months**: M1 and M3, those with both over;
+  on M1 alone when fewer than two have both.
+- **The best of one cohort is no best**, there or in the lifetime value: the
+  card shows a dash.
+- **A fall is called gentle only where it is one**: the last month stands lower
+  than the month its steps turn small at.
+- **Lifetime value is compared through one month** (`throughMonth`, over
+  `cohortsCompared` cohorts). A younger cohort's line ends at its last finished
+  month, and the cohort is in neither the average nor the best. Its months to
+  come used to be drawn as if they had been lived.
+- **«Группа риска» is two groups that never overlap**: at risk, silent for
+  longer than the chosen days, and lost, for longer than twice as many. Each
+  has its own count, share and money. The share and the money beside the first
+  one's count used to be both groups'.
+
+Held by `tests/unit/test_cohorts.py` (the rules),
+`tests/integration/test_cohorts_two_engines.py` (the queries) and
+`components/__tests__/CohortTab.test.tsx` (the page).
+
 ### Restock: what to order (/inventory, «Дозаказ»)
 
 The owner's decision of 2026-12-07, after a mockup on real data: /inventory is
@@ -1292,6 +1323,36 @@ warehouse (the owner, 2026-12-23).
 - The history begins on the day 0050 was deployed; nothing before it can be
   told apart.
 
+### The goods, without the gift certificates (/inventory, «Обзор»)
+
+KeyCRM keeps gift certificates as goods in stock at their face value, and a
+certificate is money paid ahead (`core/stock_margin.py`). Since 2026-12-25
+everything «Обзор» computes is over the goods alone (`GOODS`,
+`core/repositories/inventory.py`): turnover, ABC, health, ageing, GMROI, the
+liquidation, the brands and the products' table. «Уровни запасов» keeps
+KeyCRM's total and names the certificates' part of it (`certificatesValue`).
+
+- **ABC is ranked again over the goods** (`ABC_OF_GOODS`), by the view's own
+  rule. The electronic certificate is one product with an offer per nominal,
+  and the view joins a product's sales to each of its offers, so its sales
+  counted once per offer.
+- **The views did not change**, which spares a revision. `v_inventory_summary`,
+  `v_aging_buckets` and `v_abc_summary` are read by nobody now; the thresholds
+  of `v_category_velocity` and the estimated cost in `v_sku_dead_stock_v2`
+  still see the certificates.
+- **«Замороженный капитал» is what was paid**: the stock above the optimal days
+  and its storage for a year (`CARRYING_RATE`), at the purchase price, for the
+  admin alone. Anybody else sees the excess at sale price, labelled so.
+- **«Средний запас» is the mean of every day recorded**, not of the first and
+  the last.
+- **GMROI under 100 %** says the goods earn less in a year than their stock
+  cost. That is not a loss, and the page no longer calls it one.
+- Left as they are: GMROI takes the margin of the list price; the days of
+  supply (DSI) are at sale price, so a discount reads as slower sales; their
+  pace is the shop's whole revenue, certificate sales included, because a
+  certificate redeemed comes off a later order of goods as a discount; goods
+  without a category use the default 180 days.
+
 ### What the stock cost: the admin's only (/inventory, «Обзор»)
 
 The owner's decision of 2026-12-08 («Да, скрой»). «Дозаказ» already showed
@@ -1311,7 +1372,8 @@ the admin role or an admin by id; a ticked `margin` tab hands nothing over.
     concentration, the cost quality and the GMROI distribution whole, and the
     liquidation's `costBasis` and `carryingCostSavedPerYear`;
   - `/api/stocks/brand-rotation`: `costBasis`, `annualGrossProfit` and `gmroi`;
-  - `/api/stocks/turnover`: `currentStock.valueCost`.
+  - `/api/stocks/turnover`: `currentStock.valueCost`, and the excess at cost
+    with its storage, `excess.excessCost` and `excess.carryingCostAnnual`.
 
   For anybody else they are null, never a missing key.
 - **An order that follows cost is not kept either.** For anybody else the
@@ -1324,11 +1386,17 @@ the admin role or an admin by id; a ticked `margin` tab hands nothing over.
   price, and the decision (hold, promote, liquidate), with the liquidation
   queue's size and money at sale price. A decision is computed from cost too.
   It is a recommendation, which the owner kept.
+- **The two rates a decision is computed with are the admin's to choose**
+  (`carrying_rate`, `liquidation_discount`; since 2026-12-25). Anybody else is
+  answered at the standing 25 % and 50 %, whatever the request says: a decision
+  turns where the price less the discount meets the cost, so free rates gave
+  the cost away to whoever asked again and again.
 - **The page draws what the answer carries, never the role**
   (`utils/stockCost.ts`), so a label cannot sit over figures of the other kind.
   Without the cost:
   - no capital-at-risk panel;
   - no cost or GMROI column;
+  - the frozen capital at sale price, and no storage;
   - no margin or NPV in a row's details;
   - no suggested discount or carrying saved, since the largest discount that
     keeps a margin gives the margin away;
@@ -5842,4 +5910,4 @@ Ark's byte copy with `--file`, and every name in it was declared.
 
 ---
 
-*Last updated: 2026-12-24 (three more jobs of the checkout watch: buyers Chekly sends to Shopify's checkout, live and over seven days, and the theme's fix for sold-out lines); 2026-12-23 (revision 0050, the warehouse and the store apart, `/api/stocks/warehouses`); 2026-12-16 (the checkout watch's fifth job, `checkout_begin_watch`: adds to cart with nobody reaching a checkout, after the cart drawer's button stopped working on 2026-12-12); 2026-12-11 (the checkout watch's fourth job, `checkout_script_watch`: Chekly's script loaded exactly once by the cart page); 2026-12-10 (the checkout watch: three jobs that tell `KS_CHECKOUT_ALERT_RECIPIENTS` when buying on the site breaks, `core/checkout_watch.py`); 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*
+*Last updated: 2026-12-25 (the cohort block reads finished months only, `core/cohorts.py`; «Обзор» without the gift certificates, and the frozen capital at cost); 2026-12-24 (three more jobs of the checkout watch: buyers Chekly sends to Shopify's checkout, live and over seven days, and the theme's fix for sold-out lines); 2026-12-23 (revision 0050, the warehouse and the store apart, `/api/stocks/warehouses`); 2026-12-16 (the checkout watch's fifth job, `checkout_begin_watch`: adds to cart with nobody reaching a checkout, after the cart drawer's button stopped working on 2026-12-12); 2026-12-11 (the checkout watch's fourth job, `checkout_script_watch`: Chekly's script loaded exactly once by the cart page); 2026-12-10 (the checkout watch: three jobs that tell `KS_CHECKOUT_ALERT_RECIPIENTS` when buying on the site breaks, `core/checkout_watch.py`); 2026-12-08 (what the stock cost is the admin's only on «Обзор»: `core/stock_cost.py`; before it the same day, «Сняты с закупки» on «Дозаказ»: the restock answer's `stop`, the fold and the button); 2026-12-07 (revision 0045, the goods no longer bought and `/api/assortment/stops`; before it the same day, the assortment matrices and `/api/assortment/matrix`; before it the same day, «Дозаказ» on /inventory and `/api/stocks/restock`); 2026-11-28 (batch 3 of the test rewrite: the baseline and the sentence on what the font test checks; 2026-11-27: batch 2 of the test rewrite: the baseline and three references to tests it replaced; 2026-11-25: K0, who executes a scheduler job, Python or Rust, and a lease in Postgres that keeps each job to one process; 2026-11-20: the 05:30 reconciliation compares each order's discount with KeyCRM; 2026-11-19: revision 0039, the promotions calendar, phase 1 — its versions, the Monday question in the bot, `planned_promotions` on the forecast; before it the same day, revision 0038 and the dead-code cleanup)*

@@ -22,12 +22,16 @@ instead, so its order says nothing of cost either.
 - A brand (`/api/stocks/brand-rotation`): `BRAND_COST_FIELDS`, ranked by its
   stock at sale price, then by name. Its days to rotate are that stock over
   the 90-day pace: the admin's figure with the cost cancelled out.
-- The turnover (`/api/stocks/turnover`): `currentStock.valueCost`.
+- The turnover (`/api/stocks/turnover`): `currentStock.valueCost`, and the
+  excess at cost with its yearly storage, `EXCESS_COST_FIELDS`.
 
 What stays for everybody: stock, sales, the stock and its excess at sale
 price, the decision (hold, promote, liquidate) and the liquidation queue's
 size and money at sale price. A decision is computed from cost too, and it is
-a recommendation, which the owner chose to keep for everybody.
+a recommendation, which the owner chose to keep for everybody: one per
+product, at the standing rates. The rates a request may name are the admin's
+alone, because a decision turns where the price less the discount meets the
+cost, so asking again and again at other rates would find the cost.
 
 Who counts as an admin is the routes' `_is_admin`, the rule `gpMonth` follows:
 the admin role or an admin by id; a ticked `margin` tab hands nothing over.
@@ -50,6 +54,7 @@ SKU_COST_FIELDS = (
 BRAND_COST_FIELDS = ("costBasis", "annualGrossProfit", "gmroi")
 ANALYSIS_COST_BLOCKS = ("concentration", "costQuality", "gmroiDistribution")
 LIQUIDATION_COST_FIELDS = ("costBasis", "carryingCostSavedPerYear")
+EXCESS_COST_FIELDS = ("excessCost", "carryingCostAnnual")
 
 
 def rotation_health(rotation_days: Optional[float]) -> str:
@@ -115,5 +120,9 @@ def brands_without_cost(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any
 
 
 def turnover_without_cost(answer: Mapping[str, Any]) -> Dict[str, Any]:
-    """`get_inventory_turnover`'s answer without the stock at cost."""
-    return {**answer, "currentStock": {**answer["currentStock"], "valueCost": None}}
+    """`get_inventory_turnover`'s answer without the stock, and its excess, at cost."""
+    return {
+        **answer,
+        "currentStock": {**answer["currentStock"], "valueCost": None},
+        "excess": {**answer["excess"], **dict.fromkeys(EXCESS_COST_FIELDS)},
+    }

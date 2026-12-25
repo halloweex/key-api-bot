@@ -53,7 +53,7 @@ BODIES = {
     "enhanced_cohort_retention_select": [12],
     "days_to_second_purchase_select": [],
     "cohort_ltv_select": [12],
-    "at_risk_customers_select": [90, 180, 90, 90, 90, 180],
+    "at_risk_customers_select": [180, 90],
 }
 
 
@@ -83,11 +83,11 @@ EXPECTED = {
         ("2026-03", 3, 2, 1000.0, 1),
         ("2026-03", 3, 3, 700.0, 1),
     ],
-    # (cohort, customers, at risk, pct past 90 days, revenue past 90 days,
-    # orders past 90 days, churned): buyer 11 last bought 143 days ago, buyer
-    # 12 240 days ago, buyer 13 never on an active source.
+    # (cohort, customers; at risk: how many, share, revenue, orders each; lost:
+    # how many, share, revenue): buyer 11 last bought 143 days ago, buyer 12
+    # 240 days ago, buyer 13 never on an active source and in neither.
     "at_risk_customers_select": [
-        ("2026-03", 3, 1, 66.7, 2100.0, 1.5, 1),
+        ("2026-03", 3, 1, 33.3, 1700.0, 2.0, 1, 33.3, 400.0),
     ],
 }
 
@@ -184,12 +184,15 @@ def _at_risk_today():
     today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
     last = {11: (date(2026, 6, 15), 1700.0, 2), 12: (date(2026, 3, 10), 400.0, 1)}
     days = {b: (today - d).days for b, (d, _r, _o) in last.items()}
-    past_90 = [b for b, d in days.items() if d > 90]
-    return [(
-        "2026-03", 3,
-        sum(1 for d in days.values() if 90 < d <= 180),
-        round(100.0 * len(past_90) / 3, 1),
-        sum(last[b][1] for b in past_90) if past_90 else None,
-        round(sum(last[b][2] for b in past_90) / len(past_90), 1) if past_90 else None,
-        sum(1 for d in days.values() if d > 180),
-    )]
+
+    def about(buyers):
+        """How many of the cohort's three, their share, revenue and orders."""
+        if not buyers:
+            return 0, 0.0, None, None
+        return (len(buyers), round(100.0 * len(buyers) / 3, 1),
+                sum(last[b][1] for b in buyers),
+                round(sum(last[b][2] for b in buyers) / len(buyers), 1))
+
+    at_risk = about([b for b, d in days.items() if 90 < d <= 180])
+    lost = about([b for b, d in days.items() if d > 180])
+    return [("2026-03", 3, *at_risk, *lost[:3])]

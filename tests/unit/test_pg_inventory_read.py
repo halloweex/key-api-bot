@@ -23,6 +23,21 @@ from pathlib import Path
 from tests.sql_helper import strip_comments_and_literals
 
 
+def _routed_queries():
+    """(line, SQL) of every statement written inside a routing call."""
+    source = Path("core/repositories/inventory.py").read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("_inventory_rows", "_inventory_batch")):
+            continue
+        for literal in ast.walk(node):
+            if (isinstance(literal, ast.Constant)
+                    and isinstance(literal.value, str)
+                    and "SELECT" in literal.value.upper()):
+                yield literal.lineno, literal.value
+
+
 class TestNoResultOrderIsLeftToThePlanner:
     """Every routed query that produces an ordered result ends its ORDER BY on
     a key that cannot tie.
@@ -63,28 +78,14 @@ class TestNoResultOrderIsLeftToThePlanner:
                 return " ".join(tail.split())
         return None
 
-    def _routed_queries(self):
-        source = Path("core/repositories/inventory.py").read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in ("_inventory_rows", "_inventory_batch")):
-                continue
-            for literal in ast.walk(node):
-                if (isinstance(literal, ast.Constant)
-                        and isinstance(literal.value, str)
-                        and "SELECT" in literal.value.upper()):
-                    yield literal.lineno, literal.value
-
     def test_the_routed_queries_are_found_at_all(self):
         # A guard on the guard: an AST walk that matched nothing would let
         # every assertion below pass in silence.
-        assert len(list(self._routed_queries())) >= 15
+        assert len(list(_routed_queries())) >= 15
 
     def test_every_ordered_result_ends_on_a_key_that_cannot_tie(self):
         offenders = []
-        for lineno, sql in self._routed_queries():
+        for lineno, sql in _routed_queries():
             order = self._trailing_order_by(sql)
             if order is None:
                 continue
@@ -97,20 +98,37 @@ class TestNoResultOrderIsLeftToThePlanner:
         )
 
     def test_an_unordered_result_is_never_read_as_a_list(self):
-        """The queries with no ORDER BY at all are the ones whose caller keys
-        the rows rather than rendering them in order — `v_inventory_summary`
-        and `v_abc_summary` become dicts. Anything else without one would be a
-        list in planner order."""
+        """The queries with no ORDER BY at all answer one row. Anything else
+        without one would be a list in planner order."""
         unordered = [
             " ".join(sql.split())
-            for _lineno, sql in self._routed_queries()
+            for _lineno, sql in _routed_queries()
             if self._trailing_order_by(sql) is None
         ]
         assert unordered, "no unordered queries found — the scan is broken"
         for sql in unordered:
             assert (
-                "v_inventory_summary" in sql
-                or "v_abc_summary" in sql
-                or "COUNT(*)" in sql.upper()      # single-row aggregates
+                "COUNT(*)" in sql.upper()      # single-row aggregates
                 or "COALESCE(SUM" in sql.upper()
             ), f"unordered query that is read as a list: {sql[:120]}"
+
+
+class TestTheAnalysisIsOfTheGoods:
+    """Every query over a per-offer view leaves the gift certificates out
+    (`core.repositories.inventory.GOODS`). That they move no figure is
+    `test_inventory_two_engines.py::TestTheCertificatesAreNotGoods`'s, on a
+    live Postgres; this needs none, and meets a query added later."""
+
+    # Frozen aggregates of every offer, the certificates among them.
+    EVERY_OFFER = ("v_inventory_summary", "v_aging_buckets", "v_abc_summary")
+
+    def test_no_query_reads_an_aggregate_of_every_offer(self):
+        source = Path("core/repositories/inventory.py").read_text(encoding="utf-8")
+        assert not [v for v in self.EVERY_OFFER if f"{{views}}{v}" in source]
+
+    def test_every_query_over_the_offers_asks_for_the_goods(self):
+        asked = [(lineno, sql) for lineno, sql in _routed_queries()
+                 if re.search(r"\{views\}v_(?!category_velocity\b)", sql)]
+        assert len(asked) >= 10, asked
+        assert not [lineno for lineno, sql in asked
+                    if "{goods}" not in sql and "{abc_of_goods}" not in sql]

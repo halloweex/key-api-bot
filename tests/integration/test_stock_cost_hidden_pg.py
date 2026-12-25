@@ -111,6 +111,29 @@ async def test_every_figure_named_is_null_for_anybody_else(in_postgres):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name,kwargs", READERS[:2], ids=[n for n, _ in READERS[:2]])
+async def test_no_rate_of_their_own_moves_anybody_elses_recommendation(
+        in_postgres, name, kwargs):
+    """A decision turns where the price less the discount meets the cost, so
+    whoever chooses the rates finds the cost by asking again. The admin's
+    decisions do turn between these two, so the rates bite."""
+    read = getattr(in_postgres, name)
+    rates = [{"carrying_rate": 0.05, "liquidation_discount": 0.80},
+             {"carrying_rate": 0.50, "liquidation_discount": 0.20}]
+
+    def decisions(answer):
+        items = answer if isinstance(answer, list) else answer["items"]
+        return {it["offerId"]: it["decision"] for it in items}
+
+    admins = [decisions(await read(**kwargs, **r, shows_cost=True)) for r in rates]
+    assert admins[0] != admins[1], "no decision turned, so this proves nothing"
+
+    seen = await read(**kwargs, shows_cost=False)
+    for r in rates:
+        assert await read(**kwargs, **r, shows_cost=False) == seen
+
+
+@pytest.mark.asyncio
 async def test_the_admin_is_answered_with_the_cost(in_postgres):
     """The costed product and the one priced by the portfolio's ratio alike."""
     skus = await in_postgres.get_all_skus_deep(shows_cost=True)

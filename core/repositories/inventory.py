@@ -15,10 +15,57 @@ from core import read_fallback
 from core import restock
 from core import stock_cost
 from core import warehouse_stocks
+from core.repositories.margin import _SKU_COST
+from core.stock_margin import certificate_sql
 
 logger = logging.getLogger(__name__)
 
 _KYIV = ZoneInfo("Europe/Kyiv")
+
+# ─── The goods, without the gift certificates ───────────────────────────────
+#
+# A gift certificate is money paid ahead, not goods (`core.stock_margin`): it
+# has the cost of its card or none, and selling it off at a discount is
+# nonsense. So «Обзор» analyses the goods alone, `{goods}` over the `name`
+# every view carries, and only the stock cards at the top keep KeyCRM's whole
+# total, naming the certificates' part of it. The views are frozen in
+# revisions 0014 and 0015 over every offer, so what three of them aggregate
+# (`v_inventory_summary`, `v_aging_buckets`, `v_abc_summary`) is aggregated
+# here from the per-offer ones.
+CERTIFICATES = certificate_sql("name")
+GOODS = f"NOT {CERTIFICATES}"
+GOODS_LINES = f"NOT {certificate_sql('l.catalog_product_name')}"
+
+# The ABC classes of the goods, by `v_abc_classification`'s own rule: A is the
+# first 80 % of 90 days' revenue, B the next 15 %. Its classes cannot be read
+# as they stand: it ranks every offer in stock, and a product's sales are
+# joined to each of its offers, so the electronic certificate, one product with
+# an offer per nominal, stood among the best sellers once for each.
+ABC_OF_GOODS = """ranked AS (
+        SELECT offer_id, sku, name, brand, category_name, available,
+               available_value, price, revenue_90d, qty_sold_90d,
+               SUM(revenue_90d) OVER () AS total,
+               SUM(revenue_90d) OVER (
+                   ORDER BY revenue_90d DESC, offer_id
+                   ROWS UNBOUNDED PRECEDING
+               ) AS running
+        FROM {views}v_abc_classification
+        WHERE {goods}
+    ),
+    abc AS (
+        SELECT ranked.*,
+               CASE WHEN total > 0 AND running - revenue_90d < total * 0.8 THEN 'A'
+                    WHEN total > 0 AND running - revenue_90d < total * 0.95 THEN 'B'
+                    ELSE 'C'
+               END AS abc_class
+        FROM ranked
+    )"""
+
+# What storing the stock costs a year, as a share of what was paid for it, and
+# the discount a product is imagined sold off at: what a product's decision is
+# computed with unless an admin asks for other rates.
+CARRYING_RATE = 0.25
+LIQUIDATION_DISCOUNT = 0.50
 
 
 def _render(sql: str, dialect: Dialect, **extra: Any) -> str:
@@ -27,18 +74,24 @@ def _render(sql: str, dialect: Dialect, **extra: Any) -> str:
     The holes are the only difference between the two renderings, the contract
     the eleven views themselves keep (`core.sql_dialect.inventory_view_selects`).
     `gold_revenue_rollup` is the one that is a predicate rather than a name,
-    because the two Golds genuinely differ in shape there.
+    because the two Golds genuinely differ in shape there; `goods`,
+    `goods_lines` and `certificates` are the predicates above.
     """
-    return sql.format(
+    holes = dict(
         views=dialect.inventory_views,
         today=TODAY_IN_KYIV,
         offer_stocks=dialect.offer_stocks,
+        order_lines=dialect.order_lines,
         sku_inventory_status=dialect.sku_inventory_status,
         inventory_history=dialect.inventory_history,
         gold_daily_revenue=dialect.gold_daily_revenue,
         gold_revenue_rollup=dialect.gold_revenue_rollup,
-        **extra,
+        goods=GOODS,
+        goods_lines=GOODS_LINES,
+        certificates=CERTIFICATES,
     )
+    return sql.format(**holes, abc_of_goods=ABC_OF_GOODS.format(**holes),
+                      sku_cost=_SKU_COST.format(**holes), **extra)
 
 
 # ─── «Дозаказ»: one row per product for `core.restock` ──────────────────────
@@ -410,6 +463,10 @@ class InventoryMixin:
                 SUM(reserve)                                          AS total_reserve,
                 SUM(GREATEST(0, quantity - reserve) * price)          AS available_value,
                 SUM(reserve * price)                                  AS reserve_value,
+                -- The part of the value that is gift certificates, which the
+                -- blocks below leave out: they are not goods.
+                SUM(GREATEST(0, quantity - reserve) * price)
+                    FILTER (WHERE {certificates})                     AS certificates_value,
                 -- The freshness of the rows on screen, and the reason it is
                 -- read from the data rather than from a sync log: every
                 -- rebuild stamps one value across the whole table, and it is
@@ -436,23 +493,12 @@ class InventoryMixin:
             ORDER BY quantity ASC, offer_id
             LIMIT 20
         """
+        # The mean of every day recorded. It was the mean of the first and the
+        # last alone, which a delivery or a sale between them never reached.
         avg_sql = """
-            WITH period_data AS (
-                SELECT
-                    total_quantity,
-                    total_value,
-                    ROW_NUMBER() OVER (ORDER BY date ASC) as rn_asc,
-                    ROW_NUMBER() OVER (ORDER BY date DESC) as rn_desc
-                FROM {inventory_history}
-                WHERE date >= {today} - INTERVAL '30 days'
-            )
-            SELECT
-                MAX(CASE WHEN rn_asc = 1 THEN total_quantity END) as beginning_qty,
-                MAX(CASE WHEN rn_asc = 1 THEN total_value END) as beginning_value,
-                MAX(CASE WHEN rn_desc = 1 THEN total_quantity END) as ending_qty,
-                MAX(CASE WHEN rn_desc = 1 THEN total_value END) as ending_value,
-                COUNT(*) as data_points
-            FROM period_data
+            SELECT AVG(total_value), COUNT(*)
+            FROM {inventory_history}
+            WHERE date >= {today} - INTERVAL '30 days'
         """
 
         stats_rows, top_by_qty, low_stock, avg_rows = (
@@ -469,20 +515,11 @@ class InventoryMixin:
         # arity here raises on the spot. (`low_stock` is already the list, so
         # the counts are suffixed rather than shadowing it.)
         (in_stock_count, out_of_stock_count, low_stock_count, available_qty,
-         total_reserve, available_value, reserve_value,
+         total_reserve, available_value, reserve_value, certificates_value,
          snapshot_at) = stats_rows[0]
-        avg_inv = avg_rows[0] if avg_rows else None
-
-        # Average inventory over the period, or the current snapshot when the
-        # history has no usable pair yet.
-        # The gate stays on the two quantities even though only the value is
-        # reported: they are what says the history holds a usable pair.
-        if avg_inv and avg_inv[0] and avg_inv[2]:
-            avg_value = ((avg_inv[1] or 0) + (avg_inv[3] or 0)) / 2
-            avg_data_points = avg_inv[4]
-        else:
-            avg_value = float(available_value or 0)
-            avg_data_points = 0
+        # The days recorded, or the stock as it is now while there are none.
+        recorded_value, avg_data_points = avg_rows[0]
+        avg_value = float((recorded_value if avg_data_points else available_value) or 0)
 
         # Normalised to UTC before it becomes a string, and this is not
         # cosmetic: DuckDB renders a TIMESTAMPTZ in the session's timezone —
@@ -505,6 +542,7 @@ class InventoryMixin:
                 "totalReserve": total_reserve or 0,
                 "totalValue": float(available_value or 0),   # sale price
                 "reserveValue": float(reserve_value or 0),   # sale price
+                "certificatesValue": float(certificates_value or 0),   # of totalValue
                 "averageValue": round(avg_value, 2),
                 "avgDataPoints": avg_data_points,
             },
@@ -719,22 +757,43 @@ class InventoryMixin:
         }
 
     async def get_inventory_summary_v2(self) -> Dict[str, Any]:
-        """Get inventory summary using Layer 3 views.
+        """Get inventory summary using Layer 3 views, over the goods alone.
 
         Returns:
             Dict with summary by status, aging buckets, and category velocity
         """
         summary, total_rows, aging, velocity = await self._inventory_batch((
-            ("SELECT * FROM {views}v_inventory_summary", ()),
+            ("""
+                SELECT status, COUNT(*), SUM(available), SUM(available_value),
+                       ROUND(100.0 * SUM(available_value)
+                             / NULLIF(SUM(SUM(available_value)) OVER (), 0), 1)
+                FROM {views}v_sku_status
+                WHERE {goods}
+                GROUP BY status
+                ORDER BY 1
+            """, ()),
             ("""
                 SELECT COUNT(*), SUM(available), SUM(available_value)
                 FROM {views}v_sku_status
+                WHERE {goods}
             """, ()),
             # Both of these become a list the page renders in order, so the
             # order is part of the answer and cannot be left to the planner.
-            # `v_aging_buckets` sorts inside the view, but a view's ORDER BY is
-            # not contractual through an outer SELECT in either engine.
-            ("SELECT * FROM {views}v_aging_buckets ORDER BY bucket", ()),
+            # The buckets are `v_aging_buckets`'.
+            ("""
+                SELECT CASE WHEN days_since_sale IS NULL THEN '6. Never sold'
+                            WHEN days_since_sale <= 30 THEN '1. 0-30 days'
+                            WHEN days_since_sale <= 90 THEN '2. 31-90 days'
+                            WHEN days_since_sale <= 180 THEN '3. 91-180 days'
+                            WHEN days_since_sale <= 365 THEN '4. 181-365 days'
+                            ELSE '5. 365+ days'
+                       END AS bucket,
+                       COUNT(*), SUM(available), SUM(available_value)
+                FROM {views}v_sku_analysis
+                WHERE quantity > 0 AND {goods}
+                GROUP BY bucket
+                ORDER BY bucket
+            """, ()),
             # `v_category_velocity` never had one at all: the eleven rows came
             # back in whatever order the plan produced, which is why moving the
             # rollup to the line level permuted them. NULL is the uncategorised
@@ -805,7 +864,7 @@ class InventoryMixin:
                 days_since_sale, days_in_stock, threshold_days,
                 days_of_supply, status
             FROM {views}v_sku_status
-            WHERE status != 'healthy'
+            WHERE status != 'healthy' AND {goods}
             -- Two SKUs of equal value straddled the cut on real data, and each
             -- engine picked its own order. `offer_id` decides it.
             ORDER BY available_value DESC, offer_id
@@ -833,8 +892,8 @@ class InventoryMixin:
 
     async def get_all_skus_deep(
         self,
-        carrying_rate: float = 0.25,
-        liquidation_discount: float = 0.50,
+        carrying_rate: float = CARRYING_RATE,
+        liquidation_discount: float = LIQUIDATION_DISCOUNT,
         *,
         shows_cost: bool,
     ) -> List[Dict[str, Any]]:
@@ -856,8 +915,8 @@ class InventoryMixin:
     async def get_dead_stock_deep(
         self,
         limit: int | None = 100,
-        carrying_rate: float = 0.25,
-        liquidation_discount: float = 0.50,
+        carrying_rate: float = CARRYING_RATE,
+        liquidation_discount: float = LIQUIDATION_DISCOUNT,
         *,
         shows_cost: bool,
     ) -> Dict[str, Any]:
@@ -868,28 +927,36 @@ class InventoryMixin:
             carrying_rate: Annual carrying cost as fraction of cost basis (default 25%)
             liquidation_discount: Discount fraction for liquidation NPV (default 0.5 = -50%)
             shows_cost: The admin's answer. Anybody else's carries no figure
-                computed from the purchase price, and its items are the ones
-                with the most excess at sale price (`core.stock_cost`).
+                computed from the purchase price, its items are the ones with
+                the most excess at sale price, and its decisions are those of
+                the standing rates, whatever it asks for (`core.stock_cost`).
 
         Returns:
             Dict with items, quadrantMatrix, concentration, costQuality, gmroiDistribution
         """
+        if not shows_cost:
+            carrying_rate, liquidation_discount = CARRYING_RATE, LIQUIDATION_DISCOUNT
+
         # Velocity tier ordering — used everywhere we render the matrix
         TIERS = ["hot", "healthy", "warm", "cold", "frozen"]
         ABCS = ["A", "B", "C"]
         OPTIMAL_DAYS = 60  # baseline for excess_capital_cost
 
+        # `abc` holds the goods in stock and nothing else, so the join leaves the
+        # certificates out as well as giving the class.
         rows = await self._inventory_rows("""
+            WITH {abc_of_goods}
             SELECT
-                offer_id, sku, name, brand, category_name,
-                available, price, purchased_price, effective_unit_cost, cost_quality,
-                sale_value, cost_basis,
-                days_since_sale, days_in_stock, last_sale_date,
-                qty_sold_30d, qty_sold_90d, revenue_30d, revenue_90d,
-                avg_daily_sales_30d, avg_daily_sales_90d,
-                days_of_supply, velocity_tier, velocity_ratio_30_90,
-                abc_class, annual_gross_profit, gmroi
-            FROM {views}v_sku_dead_stock_v2
+                offer_id, d.sku, d.name, d.brand, d.category_name,
+                d.available, d.price, d.purchased_price, d.effective_unit_cost, d.cost_quality,
+                d.sale_value, d.cost_basis,
+                d.days_since_sale, d.days_in_stock, d.last_sale_date,
+                d.qty_sold_30d, d.qty_sold_90d, d.revenue_30d, d.revenue_90d,
+                d.avg_daily_sales_30d, d.avg_daily_sales_90d,
+                d.days_of_supply, d.velocity_tier, d.velocity_ratio_30_90,
+                abc.abc_class, d.annual_gross_profit, d.gmroi
+            FROM {views}v_sku_dead_stock_v2 d
+            JOIN abc USING (offer_id)
             -- Python sorts these by excess capital, and `sorted` is stable, so
             -- without a key here every tie — every SKU with no excess at all —
             -- would land in whatever order the engine chose.
@@ -1110,6 +1177,7 @@ class InventoryMixin:
                 SUM(qty_sold_90d) as qty_sold_90d,
                 SUM(annual_gross_profit) as annual_gross_profit
             FROM {views}v_sku_dead_stock_v2
+            WHERE {goods}
             GROUP BY 1
             HAVING COUNT(*) >= ?
             -- No LIMIT here, but the result is a list the page renders in
@@ -1159,7 +1227,7 @@ class InventoryMixin:
         """
         items = await self._inventory_rows("""
             SELECT * FROM {views}v_recommended_actions
-            WHERE action IS NOT NULL
+            WHERE action IS NOT NULL AND {goods}
             -- The view sorts by value, but this LIMIT decides *which* rows
             -- come back, and an outer SELECT is not obliged to honour a view's
             -- ORDER BY. `offer_id` breaks ties so the cut is reproducible.
@@ -1192,7 +1260,7 @@ class InventoryMixin:
         """
         items = await self._inventory_rows("""
             SELECT * FROM {views}v_restock_alerts
-            WHERE alert_level IS NOT NULL
+            WHERE alert_level IS NOT NULL AND {goods}
             ORDER BY units_left, offer_id
             LIMIT ?
         """, [limit])
@@ -1254,6 +1322,13 @@ class InventoryMixin:
 
         Runs multiple queries in a single connection and computes derived metrics
         in Python (DSI, turnover ratio, optimal stock model, frozen capital).
+        The stock is the goods alone, without the gift certificates.
+
+        The excess is the stock above the optimal days, and it comes twice:
+        `excessValue` at sale price, against the revenue of those days, and
+        `excessCost` at what was paid for it, against what the goods sold in
+        those days had cost. The money tied up, and what storing it costs a
+        year, are the second one: at sale price both counted the markup in.
 
         Args:
             days: Look-back period for revenue calculation (7-90)
@@ -1261,15 +1336,15 @@ class InventoryMixin:
             safety_multiplier: Safety stock multiplier on lead time (e.g. 1.5 = 50% buffer)
             buffer_days: Extra buffer days for customs/logistics
             max_acceptable_days: Max acceptable stock days (yellow/red boundary)
-            shows_cost: The admin's answer. Anybody else's `currentStock.valueCost`
-                is null (`core.stock_cost`); every other figure here is at
-                sale price.
+            shows_cost: The admin's answer. Anybody else's carries no figure
+                computed from the purchase price (`core.stock_cost`).
 
         Returns:
             Dict with turnover, currentStock, kpis, optimal, excess,
             sellThrough, abc, and topExcess sections
         """
-        rev_rows, stock_rows, abc_rows, st_rows, excess_rows = await self._inventory_batch(
+        (rev_rows, stock_rows, sold_rows, abc_rows, st_rows,
+         excess_rows) = await self._inventory_batch(
             (
                 # Q1: Revenue over period (all sales types combined).
                 # `{gold_revenue_rollup}` is the hole that keeps this honest:
@@ -1288,10 +1363,33 @@ class InventoryMixin:
                         COALESCE(SUM(GREATEST(0, quantity - reserve) * COALESCE(purchased_price, 0)), 0),
                         COALESCE(SUM(GREATEST(0, quantity - reserve)), 0),
                         COUNT(*) FILTER (WHERE quantity > 0)
-                    FROM {offer_stocks}
+                    FROM {sku_inventory_status}
+                    WHERE {goods}
+                """, ()),
+                # What the goods sold over the period had cost, a line's
+                # purchase price found as on /margin.
+                ("""
+                    SELECT COALESCE(SUM(l.quantity * cost.purchased_price), 0)
+                    FROM {order_lines} l
+                    JOIN {sku_cost} cost ON cost.sku = l.sku
+                    WHERE cost.purchased_price > 0
+                      AND NOT l.is_return AND l.is_active_source
+                      AND l.order_date >= {today} - INTERVAL '{days} days'
+                      AND {goods_lines}
                 """, ()),
                 # Q3: ABC summary
-                ("SELECT * FROM {views}v_abc_summary", ()),
+                ("""
+                    WITH {abc_of_goods}
+                    SELECT abc_class, COUNT(*), SUM(available), SUM(available_value),
+                           SUM(revenue_90d),
+                           ROUND(100.0 * SUM(available_value)
+                                 / NULLIF(SUM(SUM(available_value)) OVER (), 0), 1),
+                           ROUND(100.0 * SUM(revenue_90d)
+                                 / NULLIF(SUM(SUM(revenue_90d)) OVER (), 0), 1)
+                    FROM abc
+                    GROUP BY abc_class
+                    ORDER BY 1
+                """, ()),
                 # Q4: Sell-through distribution
                 ("""
                     SELECT
@@ -1302,6 +1400,7 @@ class InventoryMixin:
                         PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY days_of_supply)
                             FILTER (WHERE days_of_supply IS NOT NULL)
                     FROM {views}v_sku_sell_through
+                    WHERE {goods}
                 """, ()),
                 # Q5: Top excess SKUs (biggest capital traps)
                 ("""
@@ -1309,7 +1408,8 @@ class InventoryMixin:
                            available, available_value, days_of_supply,
                            sell_through_rate_30d, avg_daily_sales, revenue_90d
                     FROM {views}v_sku_sell_through
-                    WHERE days_of_supply > 90 OR (avg_daily_sales = 0 AND available > 0)
+                    WHERE (days_of_supply > 90 OR (avg_daily_sales = 0 AND available > 0))
+                      AND {goods}
                     ORDER BY available_value DESC, offer_id
                     LIMIT 20
                 """, ()),
@@ -1325,6 +1425,7 @@ class InventoryMixin:
         stock_value_cost = float(stock[1])
         stock_units = int(stock[2])
         active_skus = int(stock[3])
+        cost_of_sold = float(sold_rows[0][0])
 
         st = st_rows[0]
 
@@ -1344,11 +1445,9 @@ class InventoryMixin:
         optimal_value = daily_revenue * optimal_days
         max_acceptable_value = daily_revenue * max_acceptable_days
 
-        # Excess / frozen capital
+        # Excess / frozen capital: at sale price, and at what was paid for it
         excess_value = max(0, stock_value_sale - optimal_value)
-        excess_ratio = round(stock_value_sale / optimal_value, 2) if optimal_value > 0 else 0
-        excess_days = round(dsi - optimal_days, 1) if dsi > optimal_days else 0
-        carrying_cost_annual = round(excess_value * 0.25, 2)
+        excess_cost = max(0, stock_value_cost - cost_of_sold / actual_days * optimal_days)
 
         # ABC dict
         abc_dict: Dict[str, Any] = {}
@@ -1424,9 +1523,8 @@ class InventoryMixin:
             },
             "excess": {
                 "excessValue": round(excess_value, 2),
-                "excessRatio": excess_ratio,
-                "excessDays": excess_days,
-                "carryingCostAnnual": carrying_cost_annual,
+                "excessCost": round(excess_cost, 2),
+                "carryingCostAnnual": round(excess_cost * CARRYING_RATE, 2),
             },
             "sellThrough": {
                 "fastMovers": int(st[0] or 0),
@@ -1448,10 +1546,11 @@ class InventoryMixin:
     async def get_abc_skus(self, abc_class: str, limit: int = 50) -> List[Dict[str, Any]]:
         """Get SKUs for a specific ABC class, sorted by revenue descending."""
         rows = await self._inventory_rows("""
+            WITH {abc_of_goods}
             SELECT offer_id, sku, name, brand, category_name,
                    available, available_value, price,
                    revenue_90d, qty_sold_90d
-            FROM {views}v_abc_classification
+            FROM abc
             WHERE abc_class = ?
             -- Class C is mostly SKUs with no revenue at all, so without a
             -- tiebreak this LIMIT cuts through a tie group and returns a

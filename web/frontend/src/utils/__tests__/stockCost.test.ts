@@ -4,15 +4,18 @@ import {
   capitalAtRisk,
   cellMoney,
   excessOf,
+  frozenCapital,
   listShowsCost,
 } from '../stockCost'
 import {
   ANALYSIS,
   BRANDS,
   SKUS,
+  TURNOVER,
   analysisWithoutCost,
   brandsWithoutCost,
   skusWithoutCost,
+  turnoverWithoutCost,
 } from '../../test/stockOverviewFixtures'
 
 describe('what the answer carries', () => {
@@ -68,6 +71,26 @@ describe('the capital-at-risk panel', () => {
       liquidationSummary: { ...ANALYSIS.liquidationSummary, carryingCostSavedPerYear: null },
     }
     expect(capitalAtRisk(half)).toBeNull()
+  })
+})
+
+describe('the capital frozen above the optimal stock', () => {
+  it('is what was paid for it, and what holding it costs, for the admin', () => {
+    const { excess } = TURNOVER
+    expect(excess.excessCost).toBeGreaterThan(0)
+    expect(frozenCapital(excess)).toEqual({
+      value: excess.excessCost, atCost: true, carryingAnnual: excess.carryingCostAnnual,
+    })
+  })
+
+  it("is the sale price, and no storage, in anybody else's answer", () => {
+    const { excess } = turnoverWithoutCost()
+    expect(frozenCapital(excess)).toEqual({ value: TURNOVER.excess.excessValue, atCost: false, carryingAnnual: null })
+  })
+
+  it('is nothing when the stock at cost is within the optimal, whatever its sale price', () => {
+    expect(frozenCapital({ excessValue: 900, excessCost: 0, carryingCostAnnual: 0 })).toBeNull()
+    expect(frozenCapital({ excessValue: 0, excessCost: null, carryingCostAnnual: null })).toBeNull()
   })
 })
 

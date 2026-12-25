@@ -338,6 +338,19 @@ describe('SmsCampaignResults, read by someone who is not a statistician', () => 
     expect(screen.queryByText(/sms\.headlineApparent/)).toBeNull()
   })
 
+  it('says how much less than the control it brought, not "brought in ₴-338"', () => {
+    renderWith(response({
+      costTotal: 100,
+      overall: {
+        target: stats(), holdout: stats({ contacts: 120, converted: 6 }),
+        comparison: comparison({ incrementalRevenueTotal: -12000, incrementalMarginTotal: -4000 }),
+      },
+    }))
+    expect(screen.getByText('sms.headlineBelow({"revenue":"₴12,000"})')).toBeInTheDocument()
+    expect(screen.getByText(/sms\.headlineMarginBelow\(\{"margin":"₴4,000"\}\)/)).toBeInTheDocument()
+    expect(screen.queryByText(/sms\.headlineApparent/)).toBeNull()
+  })
+
   it('gives each arm its own money per person', () => {
     // The one comparison a reader makes unaided — ₴90 a head against ₴750 —
     // and it was on the page nowhere: arms carried a conversion rate only.

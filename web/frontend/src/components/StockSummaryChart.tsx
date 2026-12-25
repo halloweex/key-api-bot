@@ -7,11 +7,22 @@ import { MetricCard } from './MetricCard'
 import { useStockSummary } from '../hooks'
 import { formatNumber, formatCurrency } from '../utils/formatters'
 
+// The average is over every recorded day of the last 30; a store with fewer
+// says how many it rests on.
+const AVERAGE_DAYS = 30
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 function StockSummaryChartComponent() {
   const { t } = useTranslation()
   const { data, isLoading, error } = useStockSummary(15)
+
+  // The certificates first: they stand in the value above, the reserve beside it.
+  const underValue = data ? [
+    data.summary.certificatesValue > 0 &&
+      t('inventory.certificatesPart', { amount: formatCurrency(data.summary.certificatesValue) }),
+    data.summary.reserveValue > 0 && `${formatCurrency(data.summary.reserveValue)} ${t('inventory.reserved')}`,
+  ].filter(Boolean).join(' · ') : ''
 
   return (
     <ChartContainer
@@ -79,17 +90,16 @@ function StockSummaryChartComponent() {
               tone="neutral"
               label={t('inventory.stockValue')}
               value={formatCurrency(data.summary.totalValue)}
-              sub={data.summary.reserveValue > 0 ? `${formatCurrency(data.summary.reserveValue)} ${t('inventory.reserved')}` : undefined}
+              sub={underValue || undefined}
             />
             <MetricCard
               surface="tile-tinted"
               tone="purple"
-              label={
-                data.summary.avgDataPoints > 0
-                  ? `${t('inventory.avgInventory30d')} · ${data.summary.avgDataPoints} ${t('inventory.pts')}`
-                  : t('inventory.avgInventory30d')
-              }
+              label={t('inventory.avgInventory30d')}
               value={formatCurrency(data.summary.averageValue)}
+              sub={data.summary.avgDataPoints < AVERAGE_DAYS
+                ? t('inventory.daysRecorded', { n: data.summary.avgDataPoints })
+                : undefined}
             />
           </div>
 

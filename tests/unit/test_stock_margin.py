@@ -8,6 +8,7 @@ tests/integration/test_stock_margin_permissions.py.
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -60,6 +61,24 @@ class TestWhatCountsAsGoods:
 
     def test_an_ordinary_product_is_goods(self):
         assert sm.kind_of("Крем для обличчя", 600) == sm.GOODS
+
+    @pytest.mark.parametrize("name", [
+        "Gift Certificate Подарунковий електронний сертифікат",
+        "ПОДАРУНКОВИЙ СЕРТИФІКАТ НА 1000 ГРН", "подарочный Сертификат",
+        "ПОДАРОЧНЫЙ СЕРТИФИКАТ", "GIFT CERTIFICATE", "gift certificate",
+        "Крем для обличчя", "Certified cream", "Тестер 10 мл", "", None,
+    ])
+    def test_the_sql_rule_is_this_rule(self, name):
+        """`certificate_sql` spells every letter in both cases, which reads
+        the same in Python: the pattern is held to `kind_of` name by name."""
+        sql = sm.certificate_sql("s.name")
+        pattern = re.fullmatch(r"\(COALESCE\(s\.name, ''\) ~ '(.+)'\)", sql)
+        assert pattern, sql
+        assert bool(re.search(pattern[1], name or "")) \
+            == (sm.kind_of(name, 1000) == sm.CERTIFICATE)
+
+    def test_the_sql_rule_holds_nothing_a_template_or_a_bind_reads(self):
+        assert not set("{}?%$") & set(sm.certificate_sql("name"))
 
 
 class TestOneOffer:

@@ -40,7 +40,7 @@ function BrandRotationCardComponent({ onBrandClick }: BrandRotationCardProps) {
             {showsCost && (
               <p>
                 <strong className="text-emerald-400">GMROI</strong> = annualized gross profit / capital invested.
-                Бенчмарк для cosmetics: 200–400%. Ниже 100% = убыточный бренд.
+                Бенчмарк для cosmetics: 200–400%. Ниже 100% = за год бренд приносит меньше, чем стоит его остаток.
               </p>
             )}
             <p>

@@ -1,7 +1,8 @@
 import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { EnhancedCohortData } from '../types/api'
-import { formatNumber } from '../utils/formatters'
+import { hasBegun, isRunning } from '../utils/cohorts'
+import { formatCurrency, formatNumber } from '../utils/formatters'
 
 // ─── Color Scale (8-level emerald) ───────────────────────────────────────────
 
@@ -17,12 +18,17 @@ function getRetentionColor(percent: number | null): string {
   return 'bg-slate-100'
 }
 
+// The month still running: its figure is so far, and in no average.
+const RUNNING_CELL = 'outline-1 outline-dashed outline-slate-400'
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 interface RetentionMatrixProps {
   cohorts: EnhancedCohortData[]
   retentionMonths: number
   type: 'customer' | 'revenue'
+  /** The cohorts' average by month, over finished months: the server's. */
+  average: Record<number, number> | null
 }
 
 // ─── Component ───────────────────────────────────────────────────────────────
@@ -30,7 +36,8 @@ interface RetentionMatrixProps {
 export const RetentionMatrix = memo(function RetentionMatrix({
   cohorts,
   retentionMonths,
-  type
+  type,
+  average,
 }: RetentionMatrixProps) {
   const { t } = useTranslation()
   const headers = Array.from({ length: retentionMonths + 1 }, (_, i) => `M${i}`)
@@ -40,26 +47,7 @@ export const RetentionMatrix = memo(function RetentionMatrix({
     [cohorts]
   )
 
-  // Weighted average per column
-  const weightedAvg = useMemo(() => {
-    const avg: (number | null)[] = []
-    for (let m = 0; m <= retentionMonths; m++) {
-      let wSum = 0
-      let wTotal = 0
-      for (const c of cohorts) {
-        const data = type === 'customer' ? c.retention : c.revenueRetention
-        const pct = data?.[m]
-        if (pct != null) {
-          wSum += pct * c.size
-          wTotal += c.size
-        }
-      }
-      avg.push(wTotal > 0 ? Math.round(wSum / wTotal * 10) / 10 : null)
-    }
-    return avg
-  }, [cohorts, retentionMonths, type])
-
-  // Best/worst per column (skip M0)
+  // Best/worst per column (skip M0), among the months that are over
   const columnExtremes = useMemo(() => {
     const best: Record<number, number> = {}
     const worst: Record<number, number> = {}
@@ -70,7 +58,7 @@ export const RetentionMatrix = memo(function RetentionMatrix({
       for (const c of cohorts) {
         const data = type === 'customer' ? c.retention : c.revenueRetention
         const pct = data?.[m]
-        if (pct != null) {
+        if (pct != null && !isRunning(c, m)) {
           hasData = true
           if (pct > hi) hi = pct
           if (pct < lo) lo = pct
@@ -124,24 +112,31 @@ export const RetentionMatrix = memo(function RetentionMatrix({
                   </div>
                 </td>
                 {data?.map((percent, index) => {
-                  const isBest = index > 0 && percent != null && columnExtremes.best[index] === percent
-                  const isWorst = index > 0 && percent != null && columnExtremes.worst[index] === percent
-                  const absCount = percent != null ? Math.round(percent / 100 * cohort.size) : null
+                  const running = isRunning(cohort, index)
+                  const over = index > 0 && percent != null && !running
+                  const isBest = over && columnExtremes.best[index] === percent
+                  const isWorst = over && columnExtremes.worst[index] === percent
                   const revenue = cohort.revenue?.[index]
                   const titleParts = []
                   if (percent != null) {
-                    titleParts.push(`${percent}% ${type === 'customer' ? 'retained' : 'revenue retention'}`)
-                    if (absCount != null) titleParts.push(`${formatNumber(absCount)} customers`)
-                    if (revenue != null && revenue > 0) titleParts.push(`₴${formatNumber(Math.round(revenue))} revenue`)
+                    titleParts.push(type === 'customer'
+                      ? t('retention.cellCustomers', {
+                          pct: percent, n: formatNumber(Math.round(percent / 100 * cohort.size)),
+                        })
+                      : t('retention.cellRevenueShare', { pct: percent }))
+                    if (revenue != null && revenue > 0) {
+                      titleParts.push(t('retention.cellRevenue', { amount: formatCurrency(revenue) }))
+                    }
+                    if (running) titleParts.push(t('retention.cellRunning'))
                   } else {
-                    titleParts.push('No data yet')
+                    titleParts.push(t(hasBegun(cohort, index) ? 'chart.noData' : 'retention.cellNotBegun'))
                   }
 
                   return (
                     <td key={index} className="text-center py-1 px-1">
                       <div
                         className={`py-1.5 px-1 rounded text-xs font-medium ${getRetentionColor(percent)} ${
-                          isBest ? 'ring-2 ring-emerald-400' : isWorst ? 'ring-2 ring-red-300' : ''
+                          running ? RUNNING_CELL : isBest ? 'ring-2 ring-emerald-400' : isWorst ? 'ring-2 ring-red-300' : ''
                         }`}
                         title={titleParts.join('\n')}
                       >
@@ -157,18 +152,21 @@ export const RetentionMatrix = memo(function RetentionMatrix({
         <tfoot>
           <tr className="bg-slate-50 border-t-2 border-slate-300">
             <td className="py-2 px-3 font-bold text-slate-700 sticky left-0 bg-slate-50 z-10">
-              Avg
+              {t('retention.average')}
             </td>
             <td className="text-center py-2 px-2 text-slate-500 text-xs">
               {t('retention.retentionPct')}
             </td>
-            {weightedAvg.map((pct, index) => (
-              <td key={index} className="text-center py-1 px-1">
-                <div className={`py-1.5 px-1 rounded text-xs font-bold ${getRetentionColor(pct)}`}>
-                  {pct !== null ? `${pct}%` : '-'}
-                </div>
-              </td>
-            ))}
+            {headers.map((header, index) => {
+              const pct = average?.[index] ?? null
+              return (
+                <td key={header} className="text-center py-1 px-1">
+                  <div className={`py-1.5 px-1 rounded text-xs font-bold ${getRetentionColor(pct)}`}>
+                    {pct !== null ? `${pct}%` : '-'}
+                  </div>
+                </td>
+              )
+            })}
           </tr>
         </tfoot>
       </table>
@@ -210,6 +208,10 @@ export const RetentionLegend = memo(function RetentionLegend() {
       <div className="flex items-center gap-1">
         <div className="w-4 h-4 rounded bg-emerald-700"></div>
         <span>50%+</span>
+      </div>
+      <div className="flex items-center gap-1">
+        <div className={`w-4 h-4 rounded ${RUNNING_CELL}`}></div>
+        <span>{t('retention.legendRunning')}</span>
       </div>
     </div>
   )
