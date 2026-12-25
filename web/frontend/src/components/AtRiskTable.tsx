@@ -146,7 +146,7 @@ export const AtRiskTable = memo(function AtRiskTable({ data }: AtRiskTableProps)
         {summary.overallAtRiskPct >= 40 && (
           <div className="p-3 bg-red-50 border border-red-200 rounded-lg">
             <p className="text-sm text-red-800">
-              <strong>{t('retention.actionRequired')}</strong> {formatPercent(summary.overallAtRiskPct)} {t('retention.actionDesc')}
+              <strong>{t('retention.actionRequired')}</strong> {t('retention.actionDesc')}
             </p>
           </div>
         )}
