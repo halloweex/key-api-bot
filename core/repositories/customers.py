@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING, Optional, Dict, Any, List, Sequence, Tuple, Un
 from zoneinfo import ZoneInfo
 
 from core import read_fallback
+from core.cohorts import (
+    Cohort, average_by_month, cohort_insights, lifetime_value, running_month,
+)
 from core.duckdb_constants import DISPLAY_TIMEZONE, brand_where
 from core.filters import by_month
 
@@ -1552,53 +1555,33 @@ class CustomersMixin:
             COHORT_RETENTION_TYPES,
         )
 
-        # Build cohort data structure
-        cohorts = {}
-        for cohort, size, month_num, retained, pct in rows:
-            if cohort not in cohorts:
-                cohorts[cohort] = {
-                    "size": size,
-                    "retention": {}
-                }
-            cohorts[cohort]["retention"][month_num] = {
-                "count": retained,
-                "percent": pct
-            }
+        found: Dict[str, Tuple[int, Dict[int, float]]] = {}
+        for cohort, size, month_num, _retained, pct in rows:
+            found.setdefault(cohort, (size, {}))[1][month_num] = pct
 
-        # Calculate summary metrics
-        total_cohort_size = sum(c["size"] for c in cohorts.values())
-
-        # Weighted average retention by month (weight = cohort size)
-        avg_retention = {}
-        for m in range(retention_months + 1):
-            weighted_sum = 0
-            total_weight = 0
-            for c in cohorts.values():
-                entry = c["retention"].get(m)
-                if entry is not None:
-                    pct = entry.get("percent", 0)
-                    weighted_sum += pct * c["size"]
-                    total_weight += c["size"]
-            if total_weight > 0:
-                avg_retention[m] = round(weighted_sum / total_weight, 1)
+        today = datetime.now(_KYIV).date()
+        listed = [
+            Cohort(month=month, size=size, running=running_month(month, today),
+                   retention=retention)
+            for month, (size, retention) in sorted(found.items())
+        ]
 
         return {
             "cohorts": [
                 {
-                    "month": cohort,
-                    "size": data["size"],
-                    "retention": [
-                        data["retention"].get(m, {}).get("percent", None)
-                        for m in range(retention_months + 1)
-                    ]
+                    "month": c.month,
+                    "size": c.size,
+                    "partialMonth": c.partial_month(retention_months),
+                    "retention": c.figures("retention", retention_months),
                 }
-                for cohort, data in sorted(cohorts.items(), reverse=True)
+                for c in reversed(listed)
             ],
             "retentionMonths": retention_months,
             "summary": {
-                "totalCohorts": len(cohorts),
-                "totalCustomers": total_cohort_size,
-                "avgRetention": avg_retention
+                "totalCohorts": len(listed),
+                "totalCustomers": sum(c.size for c in listed),
+                "avgRetention": average_by_month(
+                    listed, "retention", retention_months),
             }
         }
 
@@ -1650,231 +1633,52 @@ class CustomersMixin:
             ENHANCED_RETENTION_TYPES,
         )
 
-        # Build cohort data structure
-        cohorts = {}
-        for cohort, size, m0_rev, month_num, retained, pct, rev, rev_pct in rows:
-            if cohort not in cohorts:
-                cohorts[cohort] = {
-                    "size": size,
-                    "m0_revenue": float(m0_rev or 0),
-                    "retention": {},
-                    "revenue_retention": {},
-                    "revenue": {}
-                }
-            cohorts[cohort]["retention"][month_num] = float(pct) if pct is not None else None
-            cohorts[cohort]["revenue_retention"][month_num] = float(rev_pct) if rev_pct is not None else None
-            cohorts[cohort]["revenue"][month_num] = float(rev or 0)
+        found: Dict[str, Dict[str, Any]] = {}
+        for cohort, size, m0_rev, month_num, _retained, pct, rev, rev_pct in rows:
+            c = found.setdefault(cohort, {
+                "size": size, "m0": float(m0_rev or 0),
+                "retention": {}, "revenue_retention": {}, "revenue": {},
+            })
+            c["retention"][month_num] = float(pct) if pct is not None else None
+            c["revenue_retention"][month_num] = float(rev_pct) if rev_pct is not None else None
+            c["revenue"][month_num] = float(rev or 0)
 
-        # Calculate summary metrics
-        total_cohort_size = sum(c["size"] for c in cohorts.values())
-        total_revenue = sum(c["m0_revenue"] for c in cohorts.values())
-
-        # Weighted average retention by month (weight = cohort size)
-        avg_customer_retention = {}
-        avg_revenue_retention = {}
-        for m in range(retention_months + 1):
-            cust_weighted_sum = 0
-            cust_total_weight = 0
-            rev_weighted_sum = 0
-            rev_total_weight = 0
-            for c in cohorts.values():
-                cust_pct = c["retention"].get(m)
-                if cust_pct is not None:
-                    cust_weighted_sum += cust_pct * c["size"]
-                    cust_total_weight += c["size"]
-                rev_pct = c["revenue_retention"].get(m)
-                if rev_pct is not None:
-                    rev_weighted_sum += rev_pct * c["size"]
-                    rev_total_weight += c["size"]
-            if cust_total_weight > 0:
-                avg_customer_retention[m] = round(cust_weighted_sum / cust_total_weight, 1)
-            if rev_total_weight > 0:
-                avg_revenue_retention[m] = round(rev_weighted_sum / rev_total_weight, 1)
-
-        # ── Compute insights ──────────────────────────────────────
-        sorted_cohort_list = [
-            {"month": k, **v}
-            for k, v in sorted(cohorts.items())
+        today = datetime.now(_KYIV).date()
+        listed = [
+            Cohort(month=month, size=c["size"], running=running_month(month, today),
+                   retention=c["retention"], revenue_retention=c["revenue_retention"],
+                   revenue=c["revenue"])
+            for month, c in sorted(found.items())
         ]
-
-        insights = self._compute_cohort_insights(
-            sorted_cohort_list, avg_customer_retention, retention_months
-        )
+        average = average_by_month(listed, "retention", retention_months)
 
         return {
             "cohorts": [
                 {
-                    "month": cohort,
-                    "size": data["size"],
-                    "retention": [
-                        data["retention"].get(m)
-                        for m in range(retention_months + 1)
-                    ],
-                    "revenueRetention": [
-                        data["revenue_retention"].get(m)
-                        for m in range(retention_months + 1)
-                    ] if include_revenue else None,
+                    "month": c.month,
+                    "size": c.size,
+                    "partialMonth": c.partial_month(retention_months),
+                    "retention": c.figures("retention", retention_months),
+                    "revenueRetention": c.figures(
+                        "revenue_retention", retention_months) if include_revenue else None,
                     "revenue": [
-                        round(data["revenue"].get(m, 0), 2)
-                        for m in range(retention_months + 1)
+                        round(v, 2) if v is not None else None
+                        for v in c.figures("revenue", retention_months)
                     ] if include_revenue else None
                 }
-                for cohort, data in sorted(cohorts.items(), reverse=True)
+                for c in reversed(listed)
             ],
             "retentionMonths": retention_months,
             "summary": {
-                "totalCohorts": len(cohorts),
-                "totalCustomers": total_cohort_size,
-                "avgCustomerRetention": avg_customer_retention,
-                "avgRevenueRetention": avg_revenue_retention if include_revenue else None,
-                "totalRevenue": round(total_revenue, 2) if include_revenue else None
+                "totalCohorts": len(listed),
+                "totalCustomers": sum(c.size for c in listed),
+                "avgCustomerRetention": average,
+                "avgRevenueRetention": average_by_month(
+                    listed, "revenue_retention", retention_months) if include_revenue else None,
+                "totalRevenue": round(
+                    sum(c["m0"] for c in found.values()), 2) if include_revenue else None
             },
-            "insights": insights
-        }
-
-    @staticmethod
-    def _compute_cohort_insights(
-        sorted_cohorts: list,
-        avg_customer_retention: dict,
-        retention_months: int
-    ) -> dict:
-        """Compute derived insights from cohort retention data."""
-        if not sorted_cohorts:
-            return {
-                "retentionTrend": None,
-                "cohortQualityTrend": None,
-                "revenueImpact": None,
-                "decayAnalysis": None,
-            }
-
-        # Helper: weighted average M1 for a subset of cohorts
-        def weighted_m1(cohort_list):
-            total_w, total_s = 0.0, 0
-            for c in cohort_list:
-                m1 = c["retention"].get(1)
-                if m1 is not None and c["size"] > 0:
-                    total_w += float(m1) * c["size"]
-                    total_s += c["size"]
-            return round(total_w / total_s, 1) if total_s > 0 else None
-
-        # ── 5A.2 Retention trend ──
-        cohorts_with_m1 = [c for c in sorted_cohorts if c["retention"].get(1) is not None]
-        retention_trend = None
-        if len(cohorts_with_m1) >= 4:
-            recent = cohorts_with_m1[-3:]
-            older = cohorts_with_m1[:3]
-            recent_avg = weighted_m1(recent)
-            older_avg = weighted_m1(older)
-            if recent_avg is not None and older_avg is not None:
-                delta = round(recent_avg - older_avg, 1)
-                if abs(delta) < 1:
-                    direction = "stable"
-                elif delta > 0:
-                    direction = "improving"
-                else:
-                    direction = "declining"
-                retention_trend = {
-                    "recentM1": recent_avg,
-                    "olderM1": older_avg,
-                    "delta": delta,
-                    "direction": direction,
-                }
-
-        # ── 5A.3 Cohort quality trend ──
-        quality_scores = []
-        for c in sorted_cohorts:
-            m1 = c["retention"].get(1)
-            if m1 is None:
-                continue
-            m1 = float(m1)
-            m3 = c["retention"].get(3)
-            score = round(0.6 * m1 + 0.4 * float(m3), 1) if m3 is not None else round(m1, 1)
-            quality_scores.append({"month": c["month"], "score": score})
-
-        cohort_quality = None
-        if quality_scores:
-            best = max(quality_scores, key=lambda x: x["score"])
-            worst = min(quality_scores, key=lambda x: x["score"])
-            latest = quality_scores[-1]
-            avg_score = round(sum(q["score"] for q in quality_scores) / len(quality_scores), 1)
-            cohort_quality = {
-                "bestCohort": {"month": best["month"], "score": best["score"]},
-                "worstCohort": {"month": worst["month"], "score": worst["score"]},
-                "latestScore": latest["score"],
-                "avgScore": avg_score,
-            }
-
-        # ── 5A.4 Revenue impact ──
-        revenue_impact = None
-        cohorts_with_data = [
-            c for c in sorted_cohorts
-            if c["retention"].get(1) is not None and c["size"] > 0
-        ]
-        if cohorts_with_data:
-            best_m1 = max(float(c["retention"].get(1, 0)) for c in cohorts_with_data)
-            total_extra_customers = 0.0
-            total_m1_revenue = 0.0
-            total_m1_customers = 0
-            for c in cohorts_with_data:
-                current_m1 = float(c["retention"].get(1, 0) or 0)
-                m1_rev = float(c.get("revenue", {}).get(1, 0) or 0)
-                m1_cust_count = round(c["size"] * current_m1 / 100) if current_m1 > 0 else 0
-                total_m1_revenue += m1_rev
-                total_m1_customers += m1_cust_count
-                if current_m1 < best_m1:
-                    extra = c["size"] * (best_m1 - current_m1) / 100
-                    total_extra_customers += extra
-
-            avg_rev_per_cust = (
-                total_m1_revenue / total_m1_customers
-                if total_m1_customers > 0 else 0
-            )
-            potential = round(total_extra_customers * avg_rev_per_cust, 2)
-            num_cohorts = len(cohorts_with_data)
-            monthly_potential = round(potential / num_cohorts, 2) if num_cohorts > 0 else 0
-
-            revenue_impact = {
-                "bestM1": best_m1,
-                "potentialExtraCustomers": round(total_extra_customers),
-                "potentialExtraRevenue": potential,
-                "monthlyPotential": monthly_potential,
-            }
-
-        # ── 5A.5 Decay analysis ──
-        m1_avg = float(avg_customer_retention.get(1, 0) or 0)
-        half_life = None
-        if m1_avg > 0:
-            for m in range(2, retention_months + 1):
-                val = float(avg_customer_retention.get(m, 0) or 0)
-                if val <= m1_avg / 2:
-                    half_life = m
-                    break
-
-        stabilization_month = None
-        for m in range(2, retention_months + 1):
-            prev = float(avg_customer_retention.get(m - 1, 0) or 0)
-            curr = float(avg_customer_retention.get(m, 0) or 0)
-            if prev > 0 and abs(prev - curr) < 2:
-                stabilization_month = m
-                break
-
-        terminal_raw = avg_customer_retention.get(retention_months)
-        terminal = float(terminal_raw) if terminal_raw is not None else None
-        m3_val = float(avg_customer_retention.get(3, 0) or 0)
-        m1_to_m3_drop = round(m1_avg - m3_val, 1) if m1_avg > 0 and m3_val else 0
-
-        decay_analysis = {
-            "halfLifeMonth": half_life,
-            "stabilizationMonth": stabilization_month,
-            "terminalRetention": terminal,
-            "m1ToM3Drop": m1_to_m3_drop,
-        }
-
-        return {
-            "retentionTrend": retention_trend,
-            "cohortQualityTrend": cohort_quality,
-            "revenueImpact": revenue_impact,
-            "decayAnalysis": decay_analysis,
+            "insights": cohort_insights(listed, average)
         }
 
     async def get_days_to_second_purchase(
@@ -1956,11 +1760,14 @@ class CustomersMixin:
         """
         Get cumulative lifetime value by cohort.
 
-        Shows how much revenue each cohort has generated over time,
-        with cumulative totals per month since first purchase.
+        Shows how much revenue each cohort has generated over time, with
+        cumulative totals per month since first purchase: over the months it
+        has finished, and compared only with cohorts as old
+        (`core.cohorts.lifetime_value`).
 
         Args:
             months_back: How many months of cohorts to analyze
+            retention_months: The last month to accumulate through (M0 to Mn)
             sales_type: Filter by sales type (retail/b2b/all)
 
         Returns:
@@ -1993,54 +1800,16 @@ class CustomersMixin:
             COHORT_LTV_TYPES,
         )
 
-        # Build cohort LTV structure with cumulative revenue
-        cohorts = {}
-        for cohort, size, months_since, revenue, active in rows:
-            if cohort not in cohorts:
-                cohorts[cohort] = {
-                    "size": size,
-                    "monthly_revenue": {},
-                    "cumulative": []
-                }
-            cohorts[cohort]["monthly_revenue"][months_since] = revenue or 0
+        found: Dict[str, Tuple[int, Dict[int, float]]] = {}
+        for cohort, size, months_since, revenue, _active in rows:
+            found.setdefault(cohort, (size, {}))[1][months_since] = float(revenue or 0)
 
-        # Calculate cumulative revenue for each cohort
-        for cohort_data in cohorts.values():
-            cumulative = 0
-            cumulative_list = []
-            for m in range(retention_months + 1):  # M0 to Mn
-                cumulative += cohort_data["monthly_revenue"].get(m, 0)
-                cumulative_list.append(round(cumulative, 2))
-            cohort_data["cumulative"] = cumulative_list
-
-        # Calculate weighted average LTV (weight = cohort size)
-        total_rev = sum(c["cumulative"][-1] for c in cohorts.values())
-        total_size = sum(c["size"] for c in cohorts.values())
-        avg_ltv = round(total_rev / total_size, 2) if total_size > 0 else 0
-
-        # Find best cohort
-        best_cohort = max(
-            cohorts.items(),
-            key=lambda x: x[1]["cumulative"][-1] / x[1]["size"] if x[1]["size"] > 0 else 0,
-            default=(None, {"cumulative": [0], "size": 1})
-        )
-
-        return {
-            "cohorts": [
-                {
-                    "month": cohort,
-                    "customerCount": data["size"],
-                    "cumulativeRevenue": data["cumulative"],
-                    "avgLTV": round(data["cumulative"][-1] / data["size"], 2) if data["size"] > 0 else 0
-                }
-                for cohort, data in sorted(cohorts.items(), reverse=True)
-            ],
-            "summary": {
-                "avgLTV": avg_ltv,
-                "bestCohort": best_cohort[0],
-                "bestCohortLTV": round(best_cohort[1]["cumulative"][-1] / best_cohort[1]["size"], 2) if best_cohort[1]["size"] > 0 else 0
-            }
-        }
+        today = datetime.now(_KYIV).date()
+        return lifetime_value([
+            Cohort(month=month, size=size, running=running_month(month, today),
+                   revenue=by_month_since)
+            for month, (size, by_month_since) in sorted(found.items())
+        ], retention_months)
 
     async def get_at_risk_customers(
         self,
@@ -2086,13 +1855,7 @@ class CustomersMixin:
                 d, sales_type_filter=sales_type_filter,
                 months_back=months_back,
             ),
-            [
-            days_threshold, churn_threshold,  # at_risk_count (between threshold and 2x)
-            days_threshold,  # at_risk_pct (> threshold)
-            days_threshold,  # at_risk_revenue
-            days_threshold,  # avg_orders_at_risk
-            churn_threshold,  # churned_count (> 2x threshold)
-        ],
+            [churn_threshold, days_threshold],
             AT_RISK_TYPES,
         )
 
@@ -2100,7 +1863,8 @@ class CustomersMixin:
         total_at_risk = 0
         total_churned = 0
         total_customers = 0
-        for cohort, total, at_risk, pct, revenue, avg_orders, churned in rows:
+        for (cohort, total, at_risk, pct, revenue, avg_orders,
+             churned, churned_pct, churned_revenue) in rows:
             cohorts.append({
                 "cohort": cohort,
                 "totalCustomers": total,
@@ -2108,7 +1872,9 @@ class CustomersMixin:
                 "atRiskPct": pct,
                 "atRiskRevenue": round(revenue, 2) if revenue else 0,
                 "avgOrdersAtRisk": round(avg_orders, 1) if avg_orders else 0,
-                "churnedCount": churned
+                "churnedCount": churned,
+                "churnedPct": churned_pct,
+                "churnedRevenue": round(churned_revenue, 2) if churned_revenue else 0,
             })
             total_at_risk += at_risk
             total_churned += churned
@@ -2117,6 +1883,7 @@ class CustomersMixin:
         return {
             "cohorts": cohorts,
             "daysThreshold": days_threshold,
+            "churnDaysThreshold": churn_threshold,
             "summary": {
                 "totalAtRisk": total_at_risk,
                 "totalCustomers": total_customers,

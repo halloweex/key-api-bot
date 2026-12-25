@@ -116,4 +116,4 @@ class TestTheAnswer:
             ("2026-03", 3, 0, 3, 100.0)
         assert run_on_duckdb("enhanced_cohort_retention_select", everything)[0][2] == 5700.0
         assert run_on_duckdb("at_risk_customers_select", everything) == [
-            ("2026-03", 3, 1, 100.0, 7400.0, 1.7, 2)]
+            ("2026-03", 3, 1, 33.3, 6700.0, 3.0, 2, 66.7, 700.0)]

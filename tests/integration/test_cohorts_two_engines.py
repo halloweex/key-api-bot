@@ -122,13 +122,15 @@ OTHER_BODIES = (
     ("enhanced_cohort_retention_select", [12], "ENHANCED_RETENTION_TYPES"),
     ("days_to_second_purchase_select", [], "DAYS_TO_SECOND_TYPES"),
     ("cohort_ltv_select", [12], "COHORT_LTV_TYPES"),
-    # Six bound values: the at-risk window and the churn threshold, reused
-    # across the five aggregates in the projection.
-    ("at_risk_customers_select", [90, 180, 90, 90, 90, 180], "AT_RISK_TYPES"),
+    # The churn threshold and the at-risk one, in the order the CASE reads them.
+    ("at_risk_customers_select", [180, 90], "AT_RISK_TYPES"),
 )
 # Counts days since a buyer's last order from today: its rows move with the
 # calendar, so only their width and number are the literal's.
 CLOCK_BOUND = {"at_risk_customers_select"}
+# What a body answers beside what DuckDB did, last in its row: the lost
+# customers' share and money, since 2026-12-25. The literals stay as recorded.
+COLUMNS_ADDED = {"at_risk_customers_select": 2}
 
 
 @needs_clickhouse
@@ -151,7 +153,8 @@ async def test_the_other_four_bodies_answer_the_literal(fn_name, params, types_n
     recorded = GOLDEN[call_key(fn_name, ["retail"])]
     if fn_name in CLOCK_BOUND:
         assert len(clickhouse) == len(recorded)
-        assert [len(r) for r in clickhouse] == [len(r) for r in recorded]
+        assert ([len(r) - COLUMNS_ADDED[fn_name] for r in clickhouse]
+                == [len(r) for r in recorded])
     else:
         assert clickhouse == recorded
 
@@ -165,5 +168,5 @@ def test_every_body_has_a_literal_of_its_types_width():
     assert set(GOLDEN) == ({call_key("cohort_retention_select", [s]) for s in ("retail", "all")}
                            | {call_key(fn, ["retail"]) for fn, _p, _t in OTHER_BODIES})
     for fn_name, _params, types_name in OTHER_BODIES:
-        width = len(getattr(dialects, types_name))
+        width = len(getattr(dialects, types_name)) - COLUMNS_ADDED.get(fn_name, 0)
         assert all(len(row) == width for row in GOLDEN[call_key(fn_name, ["retail"])]), fn_name
