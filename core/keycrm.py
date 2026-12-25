@@ -39,6 +39,12 @@ KEYCRM_API_KEY = os.getenv("KEYCRM_API_KEY", "")
 REQUEST_TIMEOUT = 30.0
 MAX_CONCURRENT_REQUESTS = 5
 
+# The most this process sends in any 60 seconds. KeyCRM's pages say 20 and 60 a
+# minute, its answers 120 (`X-RateLimit-Limit`), for the key: the bot and
+# `ks-tg-bot` ask on it too and took up to 22. Unheld, the 05:30 reconciliation
+# asks some 110 a minute, and in the night of 2026-12-25 KeyCRM refused one.
+MAX_REQUESTS_60S = 90
+
 # Resilience configuration
 RETRY_CONFIG = RetryConfig(
     max_attempts=3,
@@ -212,6 +218,18 @@ class KeyCRMClient:
             await _circuit_breaker.record_failure()
             raise
 
+    async def _wait_for_room(self) -> None:
+        """Hold a request back while `MAX_REQUESTS_60S` have left in the last
+        60 seconds. A limit and not a lock: after a minute it goes anyway.
+
+        The caller counts its request before it awaits anything, so requests
+        that wait together pass one by one.
+        """
+        for _ in range(60):
+            if keycrm_meter.METER.sent_60s() < MAX_REQUESTS_60S:
+                return
+            await asyncio.sleep(1)
+
     async def _do_request(
         self,
         method: str,
@@ -232,6 +250,7 @@ class KeyCRMClient:
             request_headers["X-Request-ID"] = correlation_id
 
         try:
+            await self._wait_for_room()
             keycrm_meter.METER.sent()
             with Timer(f"keycrm_{endpoint}", logger):
                 response = await self._client.request(
