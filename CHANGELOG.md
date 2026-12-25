@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.435
+
+- docs: the best of one cohort, the decision's rates and the stock's pace
+- fix(inventory): the rates a decision is computed with are the admin's to choose
+- fix(cohorts): a best of one cohort is none, and a rise is no gentle fall
+- fix(web): the at-risk advice no longer opens with a bare percentage
+- docs: the cohort block's months and the stock without certificates
+- fix(web): say on the page whose each figure is, and of which months
+- fix(inventory): count goods, not gift certificates, and the excess at cost
+- fix(cohorts): figures rest on finished months, and the risk groups never overlap
+- fix(rust): one odd page does not make a part of a listing the whole
+- test(rust): the request id Python's sync sends is one of the headers that differ
+- test(rust): answers in chunks, the breaker after an empty one, each size alone
+- feat(rust): an unfinished listing says why, and names no customer
+- ci(rust): the KeyCRM client's comparison on every pull request
+- test(rust): both KeyCRM clients against one fake KeyCRM
+- feat(rust): the worker's KeyCRM client, which nothing calls yet
+- test(rust): the load's questions to KeyCRM, recorded as a contract
+
+
 ## 3.0.434
 
 - fix(checkout): the alerts speak Russian and stop going missing or saying too much
