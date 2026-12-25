@@ -130,15 +130,18 @@ class TestABrand:
 
 
 class TestTheTurnover:
-    def test_the_stock_at_cost_is_null_and_nothing_else_moves(self):
+    def test_the_stock_and_its_excess_at_cost_are_null_and_nothing_else_moves(self):
         answer = {"currentStock": {"valueSale": 9.0, "valueCost": 4.0, "units": 3,
                                    "activeSkus": 1},
-                  "excess": {"excessValue": 2.0}}
+                  "excess": {"excessValue": 2.0, "excessCost": 1.0,
+                             "carryingCostAnnual": 0.25}}
         assert sc.turnover_without_cost(answer) == {
             "currentStock": {"valueSale": 9.0, "valueCost": None, "units": 3,
                              "activeSkus": 1},
-            "excess": {"excessValue": 2.0}}
+            "excess": {"excessValue": 2.0, "excessCost": None,
+                       "carryingCostAnnual": None}}
         assert answer["currentStock"]["valueCost"] == 4.0
+        assert answer["excess"]["excessCost"] == 1.0
 
 
 # ─── The routes ──────────────────────────────────────────────────────────────

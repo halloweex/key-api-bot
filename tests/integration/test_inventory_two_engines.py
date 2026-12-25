@@ -294,6 +294,38 @@ LITERAL_CALLS = tuple(
     (n, k) for n, k in CALLS if not (n == "get_inventory_trend"
                                      and k.get("granularity") == "monthly"))
 
+# What the owner's corrections of 2026-12-25 moved, and the only departures
+# from the recorded answers: the stock cards name the certificates' part of
+# their total and average every day recorded, not the first and the last; the
+# excess is also at cost, its yearly storage a share of that, and the ratio and
+# the days it had at sale price are gone. The literals stay as recorded, and
+# everything else in them holds the goods' own aggregates to the views they
+# replaced: this fixture has no certificate in it.
+SINCE_2026_12_25 = {
+    call_key("get_stock_summary", {"limit": 5}): ("summary", {
+        **GOLDEN[call_key("get_stock_summary", {"limit": 5})]["summary"],
+        # The seven days of HISTORY inside the window: 100 000 + 3 x 53/7.
+        "averageValue": 100022.71, "certificatesValue": 0.0,
+    }),
+    call_key("get_inventory_turnover", {"days": 30}): ("excess", {
+        "excessValue": 0, "excessCost": 0, "carryingCostAnnual": 0.0,
+    }),
+}
+
+
+def _expected(name: str, kwargs: dict):
+    key = call_key(name, kwargs)
+    if key not in SINCE_2026_12_25:
+        return GOLDEN[key]
+    block, now = SINCE_2026_12_25[key]
+    return {**GOLDEN[key], block: now}
+
+
+def test_every_departure_moves_a_recorded_answer():
+    """A departure the literal already says would be a stale entry."""
+    for key, (block, now) in SINCE_2026_12_25.items():
+        assert GOLDEN[key][block] != now, key
+
 
 class TestPostgresAnswersWhatDuckDBAnswered:
     @pytest.mark.asyncio
@@ -303,7 +335,7 @@ class TestPostgresAnswersWhatDuckDBAnswered:
     )
     async def test_the_whole_result_is_the_literal(self, in_postgres, name, kwargs):
         answer = await getattr(in_postgres, name)(**kwargs, **_as_admin(name))
-        assert _relative(_comparable(answer)) == GOLDEN[call_key(name, kwargs)], (
+        assert _relative(_comparable(answer)) == _expected(name, kwargs), (
             f"{name}{kwargs}: {answer!r}")
 
     def test_every_literal_is_a_call_and_every_call_has_one(self):
@@ -490,3 +522,146 @@ async def test_the_gold_rollup_filter_is_load_bearing(in_postgres):
             " WHERE date >= CURRENT_DATE - INTERVAL '30 days'"
             "   AND source_id IS NULL")
     assert both > rollup, "the fixture cannot catch the double count"
+
+
+# ─── The gift certificates, in stock and out of the analysis ────────────────
+
+# The electronic one is a product with an offer per nominal, all of one name,
+# so its sales are joined to each of its offers; the paper one has the cost of
+# its card and was last bought over a year ago, the case the tab advised to
+# sell off. Fewer than five in their category, so it has no velocity of its own.
+_ELECTRONIC = "Gift Certificate Подарунковий електронний сертифікат"
+CERTIFICATES = [
+    (21, 121, "GC-500", _ELECTRONIC, "Korean", 12, 20, 0, 500, None, _d(2), _d(300)),
+    (22, 121, "GC-1000", _ELECTRONIC, "Korean", 12, 30, 0, 1000, None, _d(2), _d(300)),
+    (23, 121, "GC-3000", _ELECTRONIC, "Korean", 12, 10, 0, 3000, None, _d(2), _d(300)),
+    (24, 124, "GC-PAPER", "Подарунковий фізичний СЕРТИФІКАТ на 5000 грн", "Korean",
+     12, 9, 2, 5000, 20, _d(390), _d(400)),
+]
+# At sale price, less the two reserved paper ones: 10 000 + 30 000 + 30 000 + 35 000.
+CERTIFICATES_VALUE = 105000.0
+
+
+async def _add_certificates(conn, *, stocks: bool = False):
+    """The certificates beside the goods. `stocks` puts them into
+    `bronze.offer_stocks` as well, where the frozen views read one thing that
+    still counts them: the cost ratio of the goods without a cost of their own."""
+    await conn.executemany(
+        "INSERT INTO bronze.products (id, name, brand, sku, category_id)"
+        " VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING",
+        [(p, n, b, s, c) for _o, p, s, n, b, c, *_r in CERTIFICATES])
+    await conn.executemany(
+        "INSERT INTO app.sku_inventory_status (offer_id, product_id, sku, name,"
+        " brand, category_id, quantity, reserve, price, purchased_price,"
+        " last_sale_date, first_seen_at, updated_at)"
+        " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        [(*row, SNAPSHOT_AT) for row in CERTIFICATES])
+    await conn.executemany(
+        "INSERT INTO bronze.order_products (id, order_id, product_id, name,"
+        " quantity, price_sold) VALUES ($1,$2,$3,$4,$5,$6)",
+        [(101, 1, 121, "certificate", 9, 1000), (102, 2, 124, "certificate", 6, 5000)])
+    if stocks:
+        await conn.executemany(
+            "INSERT INTO bronze.offer_stocks (id, sku, price, purchased_price,"
+            " quantity, reserve) VALUES ($1,$2,$3,$4,$5,$6)",
+            [(o, s, pr, co, q, r)
+             for o, _p, s, _n, _b, _c, q, r, pr, co, _ls, _fs in CERTIFICATES])
+
+
+async def _run(statement):
+    from core import pg
+
+    pool = await pg.get_pool()
+    async with pool.acquire() as conn:
+        return await statement(conn)
+
+
+class TestTheCertificatesAreNotGoods:
+    """A certificate is money paid ahead (`core.repositories.inventory.GOODS`),
+    so every block below the stock cards answers with it in stock what it
+    answered without it."""
+
+    ANALYSES = tuple((n, k) for n, k in LITERAL_CALLS if n not in (
+        # The cards at the top are KeyCRM's whole total, and the rest read
+        # `app.inventory_history`, one total a day.
+        "get_stock_summary", "get_average_inventory", "get_inventory_trend"))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name,kwargs", ANALYSES,
+        ids=[f"{n}{tuple(k.values()) if k else ''}" for n, k in ANALYSES])
+    async def test_they_move_nothing_the_tab_says_of_the_goods(
+            self, in_postgres, name, kwargs):
+        await _run(_add_certificates)
+        answer = await getattr(in_postgres, name)(**kwargs, **_as_admin(name))
+        assert _relative(_comparable(answer)) == _expected(name, kwargs)
+
+    @pytest.mark.asyncio
+    async def test_the_views_still_hold_them(self, in_postgres):
+        """The premise: without `{goods}` the test above would not pass. The
+        electronic certificate's sales stand once beside each of its offers,
+        and it outsells every product."""
+        await _run(_add_certificates)
+        rows = await _run(lambda conn: conn.fetch(
+            "SELECT offer_id, revenue_90d, abc_class FROM gold.v_abc_classification"
+            " WHERE offer_id > 20 ORDER BY offer_id"))
+        assert [(r["offer_id"], float(r["revenue_90d"]), r["abc_class"]) for r in rows] == [
+            (21, 9000.0, "A"), (22, 9000.0, "A"), (23, 9000.0, "A"), (24, 30000.0, "A")]
+
+    @pytest.mark.asyncio
+    async def test_the_cards_keep_the_whole_total_and_name_their_part(self, in_postgres):
+        before = (await in_postgres.get_stock_summary(limit=5))["summary"]
+        await _run(_add_certificates)
+        after = (await in_postgres.get_stock_summary(limit=5))["summary"]
+        assert after["certificatesValue"] == CERTIFICATES_VALUE
+        assert after["totalValue"] == before["totalValue"] + CERTIFICATES_VALUE
+        assert after["inStockCount"] == before["inStockCount"] + len(CERTIFICATES)
+
+
+class TestTheExcess:
+    """The stock above the optimal 26 days, at sale price and at cost."""
+
+    @staticmethod
+    async def _overstock(conn):
+        # 360 more of S-1, bought at 250 and sold at 500.
+        for table, key in (("app.sku_inventory_status", "offer_id"),
+                           ("bronze.offer_stocks", "id")):
+            await conn.execute(f"UPDATE {table} SET quantity = 400 WHERE {key} = 1")
+
+    @pytest.mark.asyncio
+    async def test_the_excess_at_cost_is_counted_in_cost(self, in_postgres):
+        """At cost the stock is 27 820 + 90 000, and what was sold over the
+        three days recorded had cost 10 x 250 + 2 x 400 + 4 x 320 = 4 580: the
+        sale of S-10 and S-3 has no cost, the return and the retired source
+        count for nothing. So 26 days of it are 39 693.33."""
+        await _run(self._overstock)
+        answer = await in_postgres.get_inventory_turnover(days=30, shows_cost=True)
+        assert answer["currentStock"]["valueCost"] == 117820.0
+        assert answer["excess"] == {
+            "excessValue": 258590.0 - 117520.0,
+            "excessCost": 78126.67,
+            "carryingCostAnnual": 19531.67,
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_certificate_is_in_neither_the_stock_nor_what_was_sold(
+            self, in_postgres):
+        await _run(self._overstock)
+        without = await in_postgres.get_inventory_turnover(days=30, shows_cost=True)
+        await _run(lambda conn: _add_certificates(conn, stocks=True))
+        assert await in_postgres.get_inventory_turnover(
+            days=30, shows_cost=True) == without
+
+    @pytest.mark.asyncio
+    async def test_only_the_admin_is_told_it_at_cost(self, in_postgres):
+        await _run(self._overstock)
+        answer = await in_postgres.get_inventory_turnover(days=30, shows_cost=False)
+        assert answer["excess"] == {
+            "excessValue": 141070.0, "excessCost": None, "carryingCostAnnual": None}
+
+
+@pytest.mark.asyncio
+async def test_with_no_day_recorded_the_average_is_the_stock_as_it_is(in_postgres):
+    await _run(lambda conn: conn.execute("DELETE FROM app.inventory_history"))
+    summary = (await in_postgres.get_stock_summary(limit=5))["summary"]
+    assert (summary["averageValue"], summary["avgDataPoints"]) == (summary["totalValue"], 0)

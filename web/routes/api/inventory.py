@@ -124,7 +124,8 @@ async def get_inventory_turnover(
 ):
     """Get inventory turnover KPIs, ABC analysis, and excess stock metrics.
 
-    The stock at cost is the admin role's only (`core.stock_cost`)."""
+    The stock and its excess at cost are the admin role's only
+    (`core.stock_cost`)."""
     store = await get_store()
     return await store.get_inventory_turnover(
         days,
