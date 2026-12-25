@@ -360,3 +360,18 @@ worker now that there is no Python run to set beside its own:
   runs it on one machine, and CI's job `k1` on every pull request.
 - web's night judge (`core/ch_rust_shadow.py`), which holds production's copy
   against Postgres and pages.
+
+**К5, the load from KeyCRM, has its client and nothing else yet**
+(`src/keycrm.rs`). No job calls it, and `ks-worker run` needs no
+`KEYCRM_API_KEY`. It asks what `core/keycrm.py` asks, retries and stops as it
+does, and is stricter in one thing: a listing that is not whole is never
+handed over as one (`Unfinished`), where Python takes an empty body or a page
+without `data` for the end. What holds it:
+
+- `contract/load.json`: the ten questions of the load and the client's
+  constants, recorded from Python's own steps by `tests/rust_load_contract.py`,
+  which writes it again after either changes.
+- `tests/integration/test_rust_k5_keycrm.py`: both clients against one fake
+  KeyCRM (`tests/helpers/fake_keycrm.py`), through every question and every
+  failure, and each place where they part. `rust/harness/k5.sh` runs it on one
+  machine, and CI's job `k5` on every pull request.
