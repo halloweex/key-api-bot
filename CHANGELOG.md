@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.0.436
+
+- test(rust): the load's contract is asked without the minute's limit
+- feat(keycrm): web sends KeyCRM at most 90 requests a minute
+
+
 ## 3.0.435
 
 - docs: the best of one cohort, the decision's rates and the stock's pace
