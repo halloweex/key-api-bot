@@ -121,10 +121,15 @@ class Endless(httpx.AsyncBaseTransport):
 
 @contextlib.contextmanager
 def _quiet() -> Iterator[None]:
+    """No log, and no wait for the minute's room: what the client asks is the
+    question here, not how fast."""
+    from core import keycrm
+
     before = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
-        yield
+        with patch.object(keycrm, "MAX_REQUESTS_60S", 10 ** 6):
+            yield
     finally:
         logging.disable(before)
 
