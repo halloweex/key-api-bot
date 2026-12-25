@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query, Request, Depends
 
 from core import restock
 from core.permissions import is_hardcoded_admin
+from core.repositories.inventory import CARRYING_RATE, LIQUIDATION_DISCOUNT
 from web.routes.auth import get_current_user, require_admin
 from ._deps import limiter, get_store
 
@@ -57,14 +58,15 @@ async def get_inventory_trend(
 @limiter.limit("30/minute")
 async def get_inventory_analysis(
     request: Request,
-    carrying_rate: float = Query(0.25, ge=0.05, le=0.50,
-                                 description="Annual inventory carrying cost (fraction of cost basis)"),
-    liquidation_discount: float = Query(0.50, ge=0.20, le=0.80,
-                                        description="Discount used in liquidation NPV calculation"),
+    carrying_rate: float = Query(CARRYING_RATE, ge=0.05, le=0.50,
+                                 description="Annual inventory carrying cost (fraction of cost basis); admins only"),
+    liquidation_discount: float = Query(LIQUIDATION_DISCOUNT, ge=0.20, le=0.80,
+                                        description="Discount used in liquidation NPV calculation; admins only"),
 ):
     """Comprehensive inventory analysis with cost basis, GMROI, NPV decision.
 
-    The cost is the admin role's only (`core.stock_cost`)."""
+    The cost is the admin role's only, and so are the two rates: anybody
+    else's are read as the standing ones (`core.stock_cost`)."""
     store = await get_store()
     summary = await store.get_inventory_summary_v2()
     deep = await store.get_dead_stock_deep(
@@ -141,13 +143,13 @@ async def get_inventory_turnover(
 @limiter.limit("30/minute")
 async def get_all_skus(
     request: Request,
-    carrying_rate: float = Query(0.25, ge=0.05, le=0.50),
-    liquidation_discount: float = Query(0.50, ge=0.20, le=0.80),
+    carrying_rate: float = Query(CARRYING_RATE, ge=0.05, le=0.50),
+    liquidation_discount: float = Query(LIQUIDATION_DISCOUNT, ge=0.20, le=0.80),
 ):
     """All SKUs with cost basis, GMROI, NPV decision — for SKU rotation table.
 
-    Client-side filters/sorts. Same params as /stocks/analysis. The cost is
-    the admin role's only (`core.stock_cost`).
+    Client-side filters/sorts. Same params as /stocks/analysis. The cost and
+    the rates are the admin role's only (`core.stock_cost`).
     """
     store = await get_store()
     return await store.get_all_skus_deep(

@@ -82,7 +82,7 @@ function DeadStockChartComponent() {
                 <strong className="text-red-400">LIQUIDATE</strong> — продать со скидкой выгоднее: NPV(liq @ -50%) &gt; NPV(hold)
               </p>
               <p className="text-[10px] text-slate-400">
-                Carrying cost 25%/год. Tunable через query: `?carrying_rate=0.25&liquidation_discount=0.50`.
+                Carrying cost 25%/год.
               </p>
             </div>
 

@@ -28,7 +28,10 @@ instead, so its order says nothing of cost either.
 What stays for everybody: stock, sales, the stock and its excess at sale
 price, the decision (hold, promote, liquidate) and the liquidation queue's
 size and money at sale price. A decision is computed from cost too, and it is
-a recommendation, which the owner chose to keep for everybody.
+a recommendation, which the owner chose to keep for everybody: one per
+product, at the standing rates. The rates a request may name are the admin's
+alone, because a decision turns where the price less the discount meets the
+cost, so asking again and again at other rates would find the cost.
 
 Who counts as an admin is the routes' `_is_admin`, the rule `gpMonth` follows:
 the admin role or an admin by id; a ticked `margin` tab hands nothing over.

@@ -61,8 +61,11 @@ ABC_OF_GOODS = """ranked AS (
         FROM ranked
     )"""
 
-# What storing the stock costs a year, as a share of what was paid for it.
+# What storing the stock costs a year, as a share of what was paid for it, and
+# the discount a product is imagined sold off at: what a product's decision is
+# computed with unless an admin asks for other rates.
 CARRYING_RATE = 0.25
+LIQUIDATION_DISCOUNT = 0.50
 
 
 def _render(sql: str, dialect: Dialect, **extra: Any) -> str:
@@ -889,8 +892,8 @@ class InventoryMixin:
 
     async def get_all_skus_deep(
         self,
-        carrying_rate: float = 0.25,
-        liquidation_discount: float = 0.50,
+        carrying_rate: float = CARRYING_RATE,
+        liquidation_discount: float = LIQUIDATION_DISCOUNT,
         *,
         shows_cost: bool,
     ) -> List[Dict[str, Any]]:
@@ -912,8 +915,8 @@ class InventoryMixin:
     async def get_dead_stock_deep(
         self,
         limit: int | None = 100,
-        carrying_rate: float = 0.25,
-        liquidation_discount: float = 0.50,
+        carrying_rate: float = CARRYING_RATE,
+        liquidation_discount: float = LIQUIDATION_DISCOUNT,
         *,
         shows_cost: bool,
     ) -> Dict[str, Any]:
@@ -924,12 +927,16 @@ class InventoryMixin:
             carrying_rate: Annual carrying cost as fraction of cost basis (default 25%)
             liquidation_discount: Discount fraction for liquidation NPV (default 0.5 = -50%)
             shows_cost: The admin's answer. Anybody else's carries no figure
-                computed from the purchase price, and its items are the ones
-                with the most excess at sale price (`core.stock_cost`).
+                computed from the purchase price, its items are the ones with
+                the most excess at sale price, and its decisions are those of
+                the standing rates, whatever it asks for (`core.stock_cost`).
 
         Returns:
             Dict with items, quadrantMatrix, concentration, costQuality, gmroiDistribution
         """
+        if not shows_cost:
+            carrying_rate, liquidation_discount = CARRYING_RATE, LIQUIDATION_DISCOUNT
+
         # Velocity tier ordering — used everywhere we render the matrix
         TIERS = ["hot", "healthy", "warm", "cold", "frozen"]
         ABCS = ["A", "B", "C"]
