@@ -64,6 +64,7 @@ key-api-bot/
 │   ├── offsite_check.sh         # 09:00 daily — freshness, in-app watchdog liveness
 │   ├── daily_soak.sh            # The daily soak report, by hand; checks in daily_soak/
 │   ├── api_fingerprint.py       # sha256 of past-window API answers, before/after a deploy
+│   ├── ks_project_reader.sql    # A login for one of our own projects that reads Postgres; by hand
 │   └── restore_from_export.py   # The only restore path, on the pinned image. Never delete.
 │
 ├── tests/                        # 399 test modules. pytest.ini sets testpaths, so only
@@ -380,6 +381,43 @@ ClickHouse holds a second copy of Silver and derives its own Gold from it
   2026-11-14) — a sale to ourselves. So `is_active_source` means "counts as
   revenue", not only "an active source"; see "A sale to ourselves" under
   "Retail / B2B / Internal".
+
+### Our own projects read it directly
+
+The owner's decision of 2026-12-21: our own projects, the shop's bot
+(ks-tg-bot) and the shop's repository, read this database directly, all of
+it. A third-party application gets an API and never a login here.
+
+- **One login per project**, made by `deploy/ks_project_reader.sql`, by hand
+  on the host (the command is in its header): `ks_tgbot_read` and
+  `ks_shop_read`. The password is in `.env` only (`KS_TGBOT_READ_PASSWORD`,
+  `KS_SHOP_READ_PASSWORD`); no service reads those lines.
+- **Everything `ks_readonly` reads, and nothing to write.** The login is a
+  member of `ks_readonly` (`INHERIT TRUE, SET FALSE`) with nothing granted by
+  name, so it reads every table in the five schemas, including those a later
+  migration adds, the customers' phone numbers and the bank statement among
+  them. It never becomes `ks_readonly`, so `pg_stat_activity` names the
+  project.
+- **Limits on every session**: three connections, 30 s a statement, 1 s for a
+  lock, 60 s for an idle transaction, read-only transactions by default. A
+  forgotten query cannot hold a migration's lock queue, and every dashboard
+  read behind it, for minutes.
+- **How each connects.** The bot uses `ks-postgres:5432` over our default
+  network (`key-api-bot_default`), which it already joins for web's activity
+  calls (`ks-data`, declared for it, it does not join). The repository
+  reaches it from the owner's Mac over SSH:
+  `docker exec -i ks-postgres psql -U ks_shop_read -d ks`. A local
+  connection inside the container is trusted, so that path needs no
+  password.
+- **Our schema, not a contract.** It changes with every revision, and a
+  reader that needs a stable shape asks for an API resource. A figure meant
+  to match the dashboard is computed from Silver or Gold by the rules in this
+  file: no status group 6, `is_active_source`, `sales_type`, the Kyiv
+  `order_date`. Computed any other way, it will not match.
+- **To take access away**: `ALTER ROLE <reader> NOLOGIN;`, then terminate its
+  sessions. Running the script again gives the access back.
+- CI makes `ks_ci_read` with the same script before the migrations, and
+  `tests/integration/test_project_reader_role_pg.py` reads as it.
 
 ## Deployment
 
