@@ -512,6 +512,8 @@ export interface StockSummaryResponse {
     totalReserve: number
     totalValue: number
     reserveValue: number
+    /** The gift certificates' part of `totalValue`. */
+    certificatesValue: number
     averageValue: number
     avgDataPoints: number
   }
@@ -963,10 +965,9 @@ export interface InventoryTurnoverResponse {
     maxAcceptableValue: number
   }
   excess: {
-    excessValue: number
-    excessRatio: number
-    excessDays: number
-    carryingCostAnnual: number
+    excessValue: number                 // at sale price
+    excessCost: number | null           // at purchase price: the admin's only
+    carryingCostAnnual: number | null   // 25 % of excessCost a year
   }
   sellThrough: {
     fastMovers: number
@@ -1003,9 +1004,13 @@ export interface CohortRetentionResponse {
 }
 
 // Enhanced cohort data with revenue tracking
+// A month that has not begun is null; one that has and brought nobody is 0.
 export interface EnhancedCohortData {
   month: string
   size: number
+  /** The index of the month still running, null when it lies past the last one
+   *  shown. Its figures are so far, and no average counts them. */
+  partialMonth: number | null
   retention: (number | null)[]         // customer retention %
   revenueRetention: (number | null)[]  // revenue retention %
   revenue: (number | null)[]           // absolute revenue per month
@@ -1032,9 +1037,13 @@ export interface CohortInsights {
   } | null
   decayAnalysis: {
     halfLifeMonth: number | null
+    /** The month from which every step down is a small one, and its own average. */
     stabilizationMonth: number | null
-    terminalRetention: number | null
-    m1ToM3Drop: number
+    stabilizationRetention: number | null
+    /** The last month with an average, and that average. */
+    terminalMonth: number
+    terminalRetention: number
+    m1ToM3Drop: number | null
   } | null
 }
 
@@ -1072,16 +1081,19 @@ export interface PurchaseTimingResponse {
 export interface CohortLTVData {
   month: string
   customerCount: number
-  cumulativeRevenue: number[]  // cumulative by month index (M0-M12)
-  avgLTV: number
+  cumulativeRevenue: number[]  // by month index, finished months only
+  avgLTV: number | null
 }
 
 export interface CohortLTVResponse {
   cohorts: CohortLTVData[]
   summary: {
-    avgLTV: number
+    /** Through M`throughMonth`, over the `cohortsCompared` that old. */
+    avgLTV: number | null
+    throughMonth: number | null
+    cohortsCompared: number
     bestCohort: string | null
-    bestCohortLTV: number
+    bestCohortLTV: number | null
   }
 }
 
@@ -1094,11 +1106,15 @@ export interface AtRiskCohort {
   atRiskRevenue: number
   avgOrdersAtRisk: number
   churnedCount: number
+  churnedPct: number
+  churnedRevenue: number
 }
 
 export interface AtRiskResponse {
   cohorts: AtRiskCohort[]
+  /** At risk past the first, lost past the second. */
   daysThreshold: number
+  churnDaysThreshold: number
   summary: {
     totalAtRisk: number
     totalCustomers: number

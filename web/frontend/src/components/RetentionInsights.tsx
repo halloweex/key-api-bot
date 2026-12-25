@@ -20,6 +20,13 @@ export const RetentionInsights = memo(function RetentionInsights({ insights }: R
 
   if (!hasAny) return null
 
+  const decay = insights.decayAnalysis
+  // Said only when a later month follows the one the fall turns gentle at.
+  const gentle = decay && decay.stabilizationMonth !== null && decay.stabilizationMonth < decay.terminalMonth
+    ? { month: decay.stabilizationMonth, rate: decay.stabilizationRetention,
+        lastMonth: decay.terminalMonth, lastRate: decay.terminalRetention }
+    : null
+
   return (
     <div className="mt-4">
       <button
@@ -43,8 +50,8 @@ export const RetentionInsights = memo(function RetentionInsights({ insights }: R
               title={t('retention.retentionTrend')}
               value={
                 insights.retentionTrend.direction === 'stable'
-                  ? '~0pp'
-                  : `${insights.retentionTrend.delta > 0 ? '+' : ''}${insights.retentionTrend.delta}pp`
+                  ? t('retention.points', { value: '~0' })
+                  : t('retention.points', { value: `${insights.retentionTrend.delta > 0 ? '+' : ''}${insights.retentionTrend.delta}` })
               }
               description={
                 insights.retentionTrend.direction === 'improving'
@@ -65,7 +72,7 @@ export const RetentionInsights = memo(function RetentionInsights({ insights }: R
             <InsightCard
               icon={DollarSign}
               title={t('retention.revenueOpportunity')}
-              value={`${formatCurrency(insights.revenueImpact.monthlyPotential)}/mo ${t('retention.potential')}`}
+              value={t('retention.perMonth', { amount: formatCurrency(insights.revenueImpact.monthlyPotential) })}
               description={t('retention.insightRevenueImpact', {
                 amount: formatCurrency(insights.revenueImpact.monthlyPotential),
                 bestM1: insights.revenueImpact.bestM1,
@@ -75,30 +82,31 @@ export const RetentionInsights = memo(function RetentionInsights({ insights }: R
           )}
 
           {/* Decay Profile */}
-          {insights.decayAnalysis && (
+          {decay && (
             <InsightCard
               icon={Activity}
               title={t('retention.decayProfile')}
               value={
-                insights.decayAnalysis.halfLifeMonth
-                  ? `${t('retention.halfLife')}: M${insights.decayAnalysis.halfLifeMonth}`
-                  : t('retention.insightDecayNoHalfLife')
+                decay.halfLifeMonth
+                  ? `${t('retention.halfLife')}: M${decay.halfLifeMonth}`
+                  : t('retention.notHalved', { month: decay.terminalMonth })
               }
               description={
-                insights.decayAnalysis.stabilizationMonth && insights.decayAnalysis.terminalRetention != null
-                  ? t('retention.insightDecayStabilizes', {
-                      month: insights.decayAnalysis.stabilizationMonth,
-                      rate: insights.decayAnalysis.terminalRetention,
-                    })
-                  : insights.decayAnalysis.halfLifeMonth
-                  ? t('retention.insightDecayHalfLife', { month: insights.decayAnalysis.halfLifeMonth })
+                gentle
+                  ? t('retention.insightDecayStabilizes', gentle)
+                  : decay.halfLifeMonth
+                  ? t('retention.insightDecayHalfLife', { month: decay.halfLifeMonth })
                   : t('retention.insightDecayNoHalfLife')
               }
-              subtext={`${t('retention.insightDrop')}: ${insights.decayAnalysis.m1ToM3Drop}pp`}
+              subtext={
+                decay.m1ToM3Drop !== null && decay.m1ToM3Drop > 0
+                  ? `${t('retention.insightDrop')}: ${t('retention.points', { value: decay.m1ToM3Drop })}`
+                  : undefined
+              }
               tone={
-                !insights.decayAnalysis.halfLifeMonth ? 'green' :
-                insights.decayAnalysis.halfLifeMonth <= 2 ? 'red' :
-                insights.decayAnalysis.halfLifeMonth <= 3 ? 'amber' : 'green'
+                !decay.halfLifeMonth ? 'green' :
+                decay.halfLifeMonth <= 2 ? 'red' :
+                decay.halfLifeMonth <= 3 ? 'amber' : 'green'
               }
             />
           )}

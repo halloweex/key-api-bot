@@ -14,6 +14,7 @@ import type {
   GmroiDistribution,
   InventoryAnalysisItem,
   InventoryAnalysisResponse,
+  InventoryTurnoverResponse,
   LiquidationSummary,
   QuadrantCell,
 } from '../types/api'
@@ -38,6 +39,23 @@ export function excessOf(it: Pick<InventoryAnalysisItem, 'excessCapitalCost' | '
  *  anybody else. */
 export function cellMoney(cell: QuadrantCell): number {
   return cell.costBasis ?? cell.saleValue
+}
+
+export interface FrozenCapital {
+  value: number
+  /** Whether `value` is at purchase price: the admin's answer. */
+  atCost: boolean
+  /** What holding it costs a year; no figure without the purchase price. */
+  carryingAnnual: number | null
+}
+
+/** The stock above the optimal days of supply: at cost for the admin, at sale
+ *  price for anybody else. Null when there is none. */
+export function frozenCapital(excess: InventoryTurnoverResponse['excess']): FrozenCapital | null {
+  const { excessCost, excessValue, carryingCostAnnual } = excess
+  const value = excessCost ?? excessValue
+  if (value <= 0) return null
+  return { value, atCost: excessCost !== null, carryingAnnual: carryingCostAnnual }
 }
 
 export interface CapitalAtRisk {

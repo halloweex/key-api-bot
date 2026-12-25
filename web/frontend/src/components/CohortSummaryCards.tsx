@@ -12,10 +12,11 @@ interface CohortSummaryCardsProps {
   data: EnhancedCohortRetentionResponse
   activeTab: TabId
   monthsBack: number
-  m1Trend: number | null
+  /** The newest finished cohort's M1 against the average (`utils/cohorts`). */
+  newestM1: { month: string; delta: number } | null
 }
 
-export function CohortSummaryCards({ data, activeTab, monthsBack, m1Trend }: CohortSummaryCardsProps) {
+export function CohortSummaryCards({ data, activeTab, monthsBack, newestM1 }: CohortSummaryCardsProps) {
   const { t } = useTranslation()
 
   if (!data.summary) return null
@@ -23,12 +24,16 @@ export function CohortSummaryCards({ data, activeTab, monthsBack, m1Trend }: Coh
   const avgRetention =
     activeTab === 'retention' ? data.summary.avgCustomerRetention : data.summary.avgRevenueRetention
 
-  const m1TrendBadge =
-    activeTab === 'retention' && m1Trend != null && m1Trend !== 0
+  // Names its cohort: beside an average, a bare "-1.2" read as the average's
+  // own change.
+  const newestBadge =
+    activeTab === 'retention' && newestM1 && newestM1.delta !== 0
       ? (
-          <Badge tone={m1Trend > 0 ? 'green' : 'red'} shape="square">
-            {m1Trend > 0 ? '+' : ''}
-            {m1Trend.toFixed(1)}pp
+          <Badge tone={newestM1.delta > 0 ? 'green' : 'red'} shape="square">
+            {t('retention.m1Newest', {
+              month: newestM1.month,
+              delta: `${newestM1.delta > 0 ? '+' : ''}${newestM1.delta.toFixed(1)}`,
+            })}
           </Badge>
         )
       : undefined
@@ -59,9 +64,9 @@ export function CohortSummaryCards({ data, activeTab, monthsBack, m1Trend }: Coh
         iconStyle="watermark"
         icon={TrendingUp}
         label={activeTab === 'revenue' ? t('retention.avgM1RevRetention') : t('retention.avgM1Retention')}
-        value={avgRetention?.[1] ? formatPercent(avgRetention[1]) : '-'}
+        value={avgRetention?.[1] != null ? formatPercent(avgRetention[1]) : '-'}
         sub={t('retention.returnIn2ndMonth')}
-        valueExtra={m1TrendBadge}
+        valueExtra={newestBadge}
       />
       {activeTab === 'revenue' && data.summary.totalRevenue != null && (
         <MetricCard
@@ -77,7 +82,7 @@ export function CohortSummaryCards({ data, activeTab, monthsBack, m1Trend }: Coh
           surface="tile-gradient"
           tone="neutral"
           label={t('retention.avgM3Retention')}
-          value={avgRetention?.[3] ? formatPercent(avgRetention[3]) : '-'}
+          value={avgRetention?.[3] != null ? formatPercent(avgRetention[3]) : '-'}
           sub={t('retention.returnIn4thMonth')}
         />
       )}

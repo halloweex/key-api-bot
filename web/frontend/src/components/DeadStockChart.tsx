@@ -55,7 +55,7 @@ function DeadStockChartComponent() {
               {showsCost && (
                 <p className="text-[11px] text-slate-300">
                   <strong className="text-blue-300">GMROI</strong> — annualized gross profit / cost basis.
-                  {' '}&lt;100% = SKU теряет деньги на хранении. Бенчмарк cosmetics 200–400%.
+                  {' '}&lt;100% = за год SKU приносит меньше, чем стоит его остаток. Бенчмарк cosmetics 200–400%.
                 </p>
               )}
             </div>
@@ -239,7 +239,7 @@ function CapitalAtRiskPanel({ concentration, costQuality, liquidation, gmroi }: 
             {(gmroi.median * 100).toFixed(0)}%
           </div>
           <div className="text-[10px] text-slate-500">
-            {gmroi.under100Count} SKU теряют деньги
+            {gmroi.under100Count} SKU ниже 100%
           </div>
         </div>
       </div>
@@ -501,7 +501,7 @@ function ItemsTab({ items, showsCost }: ItemsTabProps) {
           DOS
         </div>
         {showsCost && (
-          <div className="col-span-1 text-right" title="Annualized gross profit / cost basis. Бенчмарк 200-400% для cosmetics. <100% = убыточно при carrying cost 25%.">
+          <div className="col-span-1 text-right" title="Annualized gross profit / cost basis. Бенчмарк 200-400% для cosmetics. <100% = за год приносит меньше, чем стоит остаток.">
             GMROI
           </div>
         )}

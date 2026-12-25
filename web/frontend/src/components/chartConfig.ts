@@ -148,10 +148,11 @@ export const HEIGHT_STYLE = {
 
 // ─── Formatters ──────────────────────────────────────────────────────────────
 
-/** Format large numbers as "Xk" */
+/** Format large numbers as "Xk", without rounding a tick onto its neighbour:
+ *  750, 1.5k, 2.25k. */
 export const formatAxisK = (value: number): string => {
-  if (value >= 1000) {
-    return `${(value / 1000).toFixed(0)}k`
+  if (Math.abs(value) >= 1000) {
+    return `${Number((value / 1000).toFixed(2))}k`
   }
   return String(value)
 }

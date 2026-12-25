@@ -17,6 +17,7 @@ import { InfoBanner } from './InfoBanner'
 import { CompactSelect } from './CompactSelect'
 import { CohortTabSkeleton } from './CohortTabSkeleton'
 import { CohortSummaryCards } from './CohortSummaryCards'
+import { m1AgainstAverage } from '../utils/cohorts'
 import {
   TABS,
   PERIOD_OPTIONS,
@@ -56,15 +57,7 @@ export const CohortRetentionChart = memo(function CohortRetentionChart() {
 
   const isEmpty = !activeQuery.isLoading && !activeQuery.data
 
-  // M1 retention trend: latest complete cohort M1 vs weighted avg M1
-  const m1Trend = useMemo(() => {
-    if (!cohortQuery.data?.cohorts || !cohortQuery.data?.summary) return null
-    const avgM1 = cohortQuery.data.summary.avgCustomerRetention?.[1]
-    if (avgM1 == null) return null
-    const latestWithM1 = cohortQuery.data.cohorts.find((c) => c.retention?.[1] != null)
-    if (!latestWithM1 || latestWithM1.retention[1] == null) return null
-    return Math.round((latestWithM1.retention[1] - avgM1) * 10) / 10
-  }, [cohortQuery.data])
+  const newestM1 = useMemo(() => m1AgainstAverage(cohortQuery.data), [cohortQuery.data])
 
   const showPeriod = activeTab !== 'at-risk'
   const showDepth = activeTab === 'retention' || activeTab === 'revenue'
@@ -85,13 +78,14 @@ export const CohortRetentionChart = memo(function CohortRetentionChart() {
                 data={cohortQuery.data}
                 activeTab={activeTab}
                 monthsBack={monthsBack}
-                m1Trend={m1Trend}
+                newestM1={newestM1}
               />
             )}
             <RetentionMatrix
               cohorts={cohortQuery.data.cohorts}
               retentionMonths={retentionMonths}
               type="customer"
+              average={cohortQuery.data.summary.avgCustomerRetention}
             />
             <RetentionLegend />
             {cohortQuery.data.insights && (
@@ -109,13 +103,14 @@ export const CohortRetentionChart = memo(function CohortRetentionChart() {
                 data={cohortQuery.data}
                 activeTab={activeTab}
                 monthsBack={monthsBack}
-                m1Trend={m1Trend}
+                newestM1={newestM1}
               />
             )}
             <RetentionMatrix
               cohorts={cohortQuery.data.cohorts}
               retentionMonths={retentionMonths}
               type="revenue"
+              average={cohortQuery.data.summary.avgRevenueRetention}
             />
             <RetentionLegend />
             {cohortQuery.data.insights && (

@@ -157,7 +157,9 @@ function formatP(p: number): string {
  *  was spent. An hour after a send the block said, in red, "did not pay back
  *  by ₴10 756": it subtracted the cost from a margin nobody had had time to
  *  make, and the owner read it as a loss (2026-11-26). With no purchase in
- *  either arm yet, the lead says exactly that instead of "₴0 above the control". */
+ *  either arm yet, the lead says exactly that instead of "₴0 above the control".
+ *  When the control brought more, it says how much less the SMS did, never a
+ *  minus sum "brought in". */
 function Headline({ comparison, costTotal }: {
   comparison: SmsComparison
   costTotal: number | null | undefined
@@ -166,22 +168,23 @@ function Headline({ comparison, costTotal }: {
   const proven = comparison.significant
   const early = !comparison.verdictReady
   const nothingYet = early && comparison.eventsTarget === 0 && comparison.eventsHoldout === 0
-  const payback =
-    costTotal != null ? comparison.incrementalMarginTotal - costTotal : null
+  const revenue = comparison.incrementalRevenueTotal
+  const margin = comparison.incrementalMarginTotal
+  const payback = costTotal != null ? margin - costTotal : null
 
   return (
     <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
       <p className="text-sm leading-snug text-slate-800">
         {nothingYet
           ? t('sms.headlineNothingYet')
-          : t(proven ? 'sms.headlineProven' : 'sms.headlineApparent', {
-              revenue: formatCurrency(comparison.incrementalRevenueTotal),
+          : t(revenue < 0 ? 'sms.headlineBelow' : proven ? 'sms.headlineProven' : 'sms.headlineApparent', {
+              revenue: formatCurrency(Math.abs(revenue)),
             })}
       </p>
 
       <p className="mt-1 text-xs text-slate-600 tabular-nums">
-        {!nothingYet && t('sms.headlineMargin', {
-          margin: formatCurrency(comparison.incrementalMarginTotal),
+        {!nothingYet && t(margin < 0 ? 'sms.headlineMarginBelow' : 'sms.headlineMargin', {
+          margin: formatCurrency(Math.abs(margin)),
         })}
         {costTotal != null && (
           <>

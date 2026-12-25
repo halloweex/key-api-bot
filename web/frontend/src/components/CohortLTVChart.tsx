@@ -55,35 +55,32 @@ export const CohortLTVChart = memo(function CohortLTVChart({
   data
 }: CohortLTVChartProps) {
   const { t } = useTranslation()
+  const { avgLTV, throughMonth, cohortsCompared, bestCohort, bestCohortLTV } = data.summary
 
-  const maxMonth = useMemo(() => {
-    if (!data.cohorts.length) return 12
-    return data.cohorts[0].cumulativeRevenue?.length
-      ? data.cohorts[0].cumulativeRevenue.length
-      : 13
-  }, [data.cohorts])
+  // The newest eight that have finished a month. A line ends at the last month
+  // its cohort has finished.
+  const visibleCohorts = useMemo(
+    () => data.cohorts.filter((c) => c.cumulativeRevenue.length > 0).slice(0, 8),
+    [data.cohorts],
+  )
 
   // Transform data for line chart
   const chartData = useMemo(() => {
-    const months = Array.from({ length: maxMonth }, (_, i) => i)
+    const lived = Math.max(0, ...visibleCohorts.map((c) => c.cumulativeRevenue.length))
 
-    return months.map((monthIndex) => {
+    return Array.from({ length: lived }, (_, monthIndex) => {
       const point: Record<string, number | string> = { month: `M${monthIndex}` }
 
-      data.cohorts.slice(0, 8).forEach((cohort) => {
-        if (cohort.cumulativeRevenue && cohort.cumulativeRevenue[monthIndex] !== undefined) {
-          const ltv = cohort.customerCount > 0
-            ? cohort.cumulativeRevenue[monthIndex] / cohort.customerCount
-            : 0
-          point[cohort.month] = Math.round(ltv)
+      visibleCohorts.forEach((cohort) => {
+        const total = cohort.cumulativeRevenue[monthIndex]
+        if (total !== undefined && cohort.customerCount > 0) {
+          point[cohort.month] = Math.round(total / cohort.customerCount)
         }
       })
 
       return point
     })
-  }, [data.cohorts, maxMonth])
-
-  const visibleCohorts = data.cohorts.slice(0, 8)
+  }, [visibleCohorts])
 
   return (
     <div>
@@ -95,8 +92,10 @@ export const CohortLTVChart = memo(function CohortLTVChart({
           iconStyle="watermark"
           icon={DollarSign}
           label={t('retention.avgLTV')}
-          value={formatCurrency(data.summary.avgLTV)}
-          sub={t('retention.acrossAllCohorts')}
+          value={avgLTV !== null ? formatCurrency(avgLTV) : '-'}
+          sub={throughMonth !== null
+            ? t('retention.ltvThrough', { month: throughMonth, n: cohortsCompared })
+            : undefined}
         />
         <MetricCard
           surface="tile-gradient"
@@ -104,8 +103,8 @@ export const CohortLTVChart = memo(function CohortLTVChart({
           iconStyle="watermark"
           icon={TrendingUp}
           label={t('retention.bestCohort')}
-          value={data.summary.bestCohort || '-'}
-          sub={`LTV: ${formatCurrency(data.summary.bestCohortLTV)}`}
+          value={bestCohort ?? '-'}
+          sub={bestCohortLTV !== null ? `LTV: ${formatCurrency(bestCohortLTV)}` : undefined}
         />
         <MetricCard
           surface="tile-gradient"
@@ -150,9 +149,9 @@ export const CohortLTVChart = memo(function CohortLTVChart({
                 name={cohort.month}
                 stroke={COHORT_COLORS[index % COHORT_COLORS.length]}
                 strokeWidth={2}
-                dot={false}
+                // A cohort one month old is one point: no line shows it.
+                dot={cohort.cumulativeRevenue.length === 1 ? { r: 3 } : false}
                 activeDot={{ r: 4 }}
-                connectNulls
               />
             ))}
           </LineChart>
