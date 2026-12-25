@@ -1113,7 +1113,12 @@ n-th month after it. Since 2026-12-25 `core/cohorts.py`, pure, holds the rules,
 - **The averages, the M1 badge, the trend and the best cohort read finished
   months only.** The running month stood in all of them, so the newest cohort
   looked the worst until its month was over. The badge names its cohort.
-- **Cohorts are scored on the same months**: M1 and M3, those with both over.
+- **Cohorts are scored on the same months**: M1 and M3, those with both over;
+  on M1 alone when fewer than two have both.
+- **The best of one cohort is no best**, there or in the lifetime value: the
+  card shows a dash.
+- **A fall is called gentle only where it is one**: the last month stands lower
+  than the month its steps turn small at.
 - **Lifetime value is compared through one month** (`throughMonth`, over
   `cohortsCompared` cohorts). A younger cohort's line ends at its last finished
   month, and the cohort is in neither the average nor the best. Its months to
@@ -1343,7 +1348,9 @@ KeyCRM's total and names the certificates' part of it (`certificatesValue`).
 - **GMROI under 100 %** says the goods earn less in a year than their stock
   cost. That is not a loss, and the page no longer calls it one.
 - Left as they are: GMROI takes the margin of the list price; the days of
-  supply (DSI) are at sale price, so a discount reads as slower sales; goods
+  supply (DSI) are at sale price, so a discount reads as slower sales; their
+  pace is the shop's whole revenue, certificate sales included, because a
+  certificate redeemed comes off a later order of goods as a discount; goods
   without a category use the default 180 days.
 
 ### What the stock cost: the admin's only (/inventory, «Обзор»)
@@ -1379,6 +1386,11 @@ the admin role or an admin by id; a ticked `margin` tab hands nothing over.
   price, and the decision (hold, promote, liquidate), with the liquidation
   queue's size and money at sale price. A decision is computed from cost too.
   It is a recommendation, which the owner kept.
+- **The two rates a decision is computed with are the admin's to choose**
+  (`carrying_rate`, `liquidation_discount`; since 2026-12-25). Anybody else is
+  answered at the standing 25 % and 50 %, whatever the request says: a decision
+  turns where the price less the discount meets the cost, so free rates gave
+  the cost away to whoever asked again and again.
 - **The page draws what the answer carries, never the role**
   (`utils/stockCost.ts`), so a label cannot sit over figures of the other kind.
   Without the cost:
