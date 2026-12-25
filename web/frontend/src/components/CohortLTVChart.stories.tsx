@@ -13,8 +13,10 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
+/** January's cohort alone has lived all six: an average, and no best. */
 export const SixMonths: Story = {}
 
+/** Four have lived three, and the best of them is named. */
 export const ThreeMonths: Story = { args: { data: cohortLtv(3) } }
 
 /** This month's cohort alone: nothing is finished, so nothing is claimed. */

@@ -21,8 +21,9 @@ export const RetentionInsights = memo(function RetentionInsights({ insights }: R
   if (!hasAny) return null
 
   const decay = insights.decayAnalysis
-  // Said only when a later month follows the one the fall turns gentle at.
-  const gentle = decay && decay.stabilizationMonth !== null && decay.stabilizationMonth < decay.terminalMonth
+  // Said only of a fall: from the month its steps turn small, the last month
+  // there is stands lower. Small steps up are none.
+  const gentle = decay && decay.stabilizationRetention !== null && decay.terminalRetention < decay.stabilizationRetention
     ? { month: decay.stabilizationMonth, rate: decay.stabilizationRetention,
         lastMonth: decay.terminalMonth, lastRate: decay.terminalRetention }
     : null

@@ -113,7 +113,7 @@ export function cohortLtv(horizon: number): CohortLTVResponse {
   const longest = Math.max(...lived.map((c) => c.cumulative.length))
   const compared = lived.filter((c) => c.cumulative.length === longest)
   const perCustomer = (c: (typeof lived)[number]) => c.cumulative[longest - 1] / c.customers
-  const best = compared.reduce((a, b) => (perCustomer(b) > perCustomer(a) ? b : a))
+  const best = compared.length > 1 ? compared.reduce((a, b) => (perCustomer(b) > perCustomer(a) ? b : a)) : null
   const people = compared.reduce((sum, c) => sum + c.customers, 0)
   return {
     cohorts: lived.map((c) => ({
@@ -126,8 +126,8 @@ export function cohortLtv(horizon: number): CohortLTVResponse {
       avgLTV: compared.reduce((sum, c) => sum + c.cumulative[longest - 1], 0) / people,
       throughMonth: longest - 1,
       cohortsCompared: compared.length,
-      bestCohort: best.month,
-      bestCohortLTV: perCustomer(best),
+      bestCohort: best && best.month,
+      bestCohortLTV: best && perCustomer(best),
     },
   }
 }

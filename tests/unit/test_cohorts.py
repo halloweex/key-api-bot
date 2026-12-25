@@ -113,6 +113,23 @@ class TestTheInsights:
         assert self._of(cohorts)["cohortQualityTrend"]["bestCohort"] == {
             "month": "2026-10", "score": 9.0}
 
+    def test_the_only_cohort_with_an_m3_is_not_the_best_of_one(self):
+        """August alone has its M3 over, so both are scored on M1. Mutation:
+        score on whatever M3 there is and August is the best, of itself."""
+        cohorts = [_cohort("2026-08", 100, (100.0, 7.0, 6.0, 5.0, 1.0)),
+                   _cohort("2026-09", 100, (100.0, 9.0, 6.0, 1.0))]
+        quality = self._of(cohorts)["cohortQualityTrend"]
+        assert quality["bestCohort"] == {"month": "2026-09", "score": 9.0}
+        assert self._of(cohorts[:1])["cohortQualityTrend"] is None
+
+    def test_a_month_past_the_horizon_is_in_no_score(self):
+        """Asked through M2, the store brings no M3. Mutation: read it as a
+        month nobody bought in and the best scores 6.0, on M1 alone."""
+        cohorts = [_cohort("2026-06", 100, (100.0, 10.0, 8.0)),
+                   _cohort("2026-07", 100, (100.0, 8.0, 7.0))]
+        assert self._of(cohorts, horizon=2)["cohortQualityTrend"]["bestCohort"] == {
+            "month": "2026-06", "score": 10.0}
+
     def test_the_potential_leaves_the_running_month_out(self):
         """September kept 10 of 100 at ₴1 000 each, October 5 of 100: five more
         customers at the average ₴1 000, over two cohorts. November's December
@@ -141,6 +158,11 @@ class TestTheInsights:
         without an average as 0 and the half-life is M3."""
         decay = self._of([_cohort("2026-09", 100, (100.0, 8.0, 7.0, 0.1))])["decayAnalysis"]
         assert (decay["halfLifeMonth"], decay["terminalMonth"], decay["m1ToM3Drop"]) == (None, 2, None)
+
+    def test_one_month_over_is_no_fall(self):
+        """October has its M1 behind it and no M2. Mutation: answer for it and
+        the page says "not halved by M1", a sign of loyalty made of one month."""
+        assert self._of([_cohort("2026-10", 100, (100.0, 11.1, 3.0))])["decayAnalysis"] is None
 
     def test_with_nothing_over_there_is_nothing_to_say(self):
         assert self._of([_cohort("2026-12", 40, (100.0,))]) == {
@@ -174,10 +196,14 @@ class TestTheLifetimeValue:
             ("2026-12", 0, None), ("2026-10", 2, 1000.0), ("2026-09", 3, 600.0), ("2026-08", 3, 900.0)]
 
     def test_when_none_is_as_old_as_the_horizon_the_oldest_sets_it(self):
+        """And is compared with nobody: October stands at ₴950 after two months
+        to September's ₴600 after three. Mutation: name a best of one and it is
+        September."""
         cohorts = [_cohort("2026-09", 100, revenue=(50_000, None, 10_000)),
                    _cohort("2026-10", 100, revenue=(90_000, 5_000))]
-        summary = lifetime_value(cohorts, 12)["summary"]
-        assert (summary["throughMonth"], summary["cohortsCompared"], summary["avgLTV"]) == (2, 1, 600.0)
+        assert lifetime_value(cohorts, 12)["summary"] == {
+            "avgLTV": 600.0, "throughMonth": 2, "cohortsCompared": 1,
+            "bestCohort": None, "bestCohortLTV": None}
 
     def test_with_no_finished_month_there_is_no_average(self):
         for cohorts in ([], [_cohort("2026-12", 40, revenue=(9_000,))]):

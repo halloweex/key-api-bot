@@ -100,6 +100,11 @@ describe('the decay card', () => {
     expect(screen.getByText('retention.insightDecayNoHalfLife')).toBeInTheDocument()
   })
 
+  it('calls no rise a gentle fall', () => {
+    withDecay({ stabilizationMonth: 2, stabilizationRetention: 12.5 })
+    expect(screen.queryByText(/insightDecayStabilizes/)).toBeNull()
+  })
+
   it('states no drop to M3 before any M3 is over', () => {
     withDecay({ m1ToM3Drop: null })
     expect(screen.queryByText(/retention\.insightDrop/)).toBeNull()
@@ -111,6 +116,13 @@ describe('lifetime value', () => {
     render(<CohortLTVChart data={cohortLtv(3)} />)
     expect(screen.getByText('retention.ltvThrough({"month":3,"n":4})')).toBeInTheDocument()
     expect(screen.getByText('2024-02')).toBeInTheDocument()
+  })
+
+  it('names no best of the one cohort old enough', () => {
+    render(<CohortLTVChart data={cohortLtv(6)} />)
+    expect(screen.getByText('retention.ltvThrough({"month":6,"n":1})')).toBeInTheDocument()
+    expect(screen.getByText('retention.bestCohort').parentElement!.textContent).toContain('-')
+    expect(screen.queryByText(/LTV: /)).toBeNull()
   })
 
   it('draws a dash, not zero, while no cohort has finished a month', () => {

@@ -113,17 +113,18 @@ def _trend(cohorts: Sequence[Cohort]) -> Optional[Dict[str, Any]]:
     return {"recentM1": recent, "olderM1": older, "delta": delta, "direction": direction}
 
 
-def _quality(cohorts: Sequence[Cohort]) -> Optional[Dict[str, Any]]:
+def _quality(cohorts: Sequence[Cohort], average: Mapping[int, float]) -> Optional[Dict[str, Any]]:
     """Cohorts scored 60 % on M1 and 40 % on M3, all on the same months: M3
     usually runs below M1, so a cohort too young for its M3 and scored on M1
-    alone would be measured on an easier scale. Only when M3 is over for none
-    of them are they all scored on M1."""
+    alone would be measured on an easier scale. When M3 is over for fewer than
+    two of them, or past the horizon asked for (no entry in `average`), they
+    are all scored on M1. The best of one is no best: None."""
     known = [(c.month, c.finished("retention", 1), c.finished("retention", 3)) for c in cohorts]
     scores = [(month, round(0.6 * float(m1) + 0.4 * float(m3), 1))
               for month, m1, m3 in known if m1 is not None and m3 is not None]
-    if not scores:
+    if len(scores) < 2 or 3 not in average:
         scores = [(month, round(float(m1), 1)) for month, m1, _m3 in known if m1 is not None]
-    if not scores:
+    if len(scores) < 2:
         return None
     best = max(scores, key=lambda s: s[1])
     worst = min(scores, key=lambda s: s[1])
@@ -158,11 +159,12 @@ def _revenue_impact(cohorts: Sequence[Cohort]) -> Optional[Dict[str, Any]]:
 
 
 def _decay(average: Mapping[int, float]) -> Optional[Dict[str, Any]]:
-    """How the average falls from M1 on, over the months that have one."""
+    """How the average falls from M1 on, over the months that have one. With
+    M1 alone there is no fall to speak of."""
     m1, m3 = average.get(1), average.get(3)
-    if m1 is None:
+    last = max(average, default=0)
+    if m1 is None or last < 2:
         return None
-    last = max(average)
     later = range(2, last + 1)
     half_life = next((m for m in later if m1 > 0 and average[m] <= m1 / 2), None)
     slower = next((m for m in later
@@ -187,7 +189,7 @@ def cohort_insights(cohorts: Sequence[Cohort], average: Mapping[int, float]) -> 
     customer retention by month (`average_by_month`)."""
     return {
         "retentionTrend": _trend(cohorts),
-        "cohortQualityTrend": _quality(cohorts),
+        "cohortQualityTrend": _quality(cohorts, average),
         "revenueImpact": _revenue_impact(cohorts),
         "decayAnalysis": _decay(average),
     }
@@ -203,8 +205,9 @@ def lifetime_value(cohorts: Sequence[Cohort], horizon: int) -> Dict[str, Any]:
     The comparison is through M`horizon`, or, when no cohort is that old,
     through the last month any of them has finished: `throughMonth`, said
     beside the average with how many cohorts it is of. A cohort younger than
-    that is on the chart as far as it has lived, and in neither figure. The
-    answer lists the cohorts newest first."""
+    that is on the chart as far as it has lived, and in neither figure. Of one
+    cohort alone there is an average and no best. The answer lists the cohorts
+    newest first."""
     lived: Dict[str, List[float]] = {}
     for c in cohorts:
         total, cumulative = 0.0, []
@@ -217,7 +220,7 @@ def lifetime_value(cohorts: Sequence[Cohort], horizon: int) -> Dict[str, Any]:
     compared = [(c, lived[c.month][through]) for c in cohorts
                 if c.size > 0 and 0 <= through < len(lived[c.month])]
     people = sum(c.size for c, _total in compared)
-    best = max(compared, key=lambda ct: ct[1] / ct[0].size, default=None)
+    best = max(compared, key=lambda ct: ct[1] / ct[0].size) if len(compared) > 1 else None
 
     def per_customer(c: Cohort) -> Optional[float]:
         values = lived[c.month]
