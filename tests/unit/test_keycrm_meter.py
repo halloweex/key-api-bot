@@ -189,7 +189,8 @@ class TestTheClientFeedsIt:
 
     @pytest.mark.asyncio
     async def test_a_broken_meter_never_reaches_the_request(self, monkeypatch):
-        """Mutation: drop `_never_raises` from any of the four feeds."""
+        """Mutation: drop `_never_raises` from any of the four feeds, or the
+        `try` of `sent_60s`."""
         def no_clock():
             raise RuntimeError("faked")
 
@@ -204,6 +205,60 @@ class TestTheClientFeedsIt:
         # Rows the meter cannot read are the caller's to judge.
         rows[:] = ["not", "rows"]
         assert await client.fetch_all("offers") == rows
+
+
+class TestTheClientHoldsItselfBack:
+    """No more than `MAX_REQUESTS_60S` in any 60 seconds."""
+
+    @pytest.fixture
+    def slept(self, monkeypatch, clock) -> list:
+        """Every wait. One moves the clock and lets the other tasks run."""
+        real, waits = asyncio.sleep, []
+
+        async def sleep(seconds: float) -> None:
+            waits.append(seconds)
+            clock.at += seconds
+            await real(0)
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        return waits
+
+    @pytest.mark.asyncio
+    async def test_a_request_waits_until_the_minute_has_room(
+            self, monkeypatch, meter, clock, slept):
+        """Mutation: `<=` for `<` — the ninety-first goes at once."""
+        client = await _client(monkeypatch, lambda request: None)
+        await client.get_orders()
+        clock.at += 25
+        for _ in range(keycrm.MAX_REQUESTS_60S - 1):
+            await client.get_orders()
+        assert slept == []
+        await client.get_orders()
+        assert slept == [1] * 35                # the first is then a minute old
+
+    @pytest.mark.asyncio
+    async def test_requests_that_wait_together_pass_one_by_one(
+            self, monkeypatch, meter, slept):
+        """Ten at once, as new buyers are asked. Mutations: no wait at all; an
+        `await` between the look at the meter and the count."""
+        asked = []
+        client = await _client(monkeypatch, asked.append)
+
+        async def one_after_another() -> None:
+            for _ in range(25):
+                await client.get_orders()
+
+        await asyncio.gather(*(one_after_another() for _ in range(10)))
+        assert len(asked) == 250
+        assert _figures(meter, "max_60s_24h") == (keycrm.MAX_REQUESTS_60S,)
+
+    @pytest.mark.asyncio
+    async def test_a_meter_that_counts_wrong_costs_a_minute_and_not_the_request(
+            self, monkeypatch, meter, slept):
+        monkeypatch.setattr(meter, "sent_60s", lambda: 10 ** 6)
+        client = await _client(monkeypatch, lambda request: None)
+        await client.get_orders()
+        assert slept == [1] * 60
 
 
 async def _paginated(client, **kwargs) -> list:

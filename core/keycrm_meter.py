@@ -3,8 +3,9 @@
 KeyCRM's own pages name two limits, 20 and 60 requests a minute, and nobody
 knew how many we send, how often we are refused, or whether a listing brings
 as many rows as it says it has. `METER` counts that in memory, fed by
-`core.keycrm.KeyCRMClient`; `/api/health` publishes it as `keycrm`. Nothing
-alerts on it.
+`core.keycrm.KeyCRMClient`, which also holds a request back on it
+(`MAX_REQUESTS_60S`); `/api/health` publishes it as `keycrm`. Nothing alerts
+on it.
 
 WHAT IT DOES NOT COUNT. This process alone, from `since`: a restart begins
 again. `/api/health` is web's, so the bot's own requests are not in it, nor
@@ -132,6 +133,14 @@ class KeyCRMMeter:
         minute = self._minute(now)
         minute.max_60s = max(minute.max_60s, self._last_60s(now))
         minute.max_1h = max(minute.max_1h, self._hour_sum)
+
+    def sent_60s(self) -> int:
+        """Requests sent in the last 60 seconds. A meter that breaks says none,
+        so it holds nobody back."""
+        try:
+            return self._last_60s(self._now())
+        except Exception:  # noqa: BLE001
+            return 0
 
     @_never_raises
     def answered(self, status: int, headers: Mapping[str, str]) -> None:

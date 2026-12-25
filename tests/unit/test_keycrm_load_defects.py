@@ -29,7 +29,7 @@ import pytest
 
 import core.sync_service as ss
 from bot.canary import check_orders_sync_chain
-from core import k2_executor, pg_chain_watermarks
+from core import k2_executor, keycrm, pg_chain_watermarks
 from core.exceptions import KeyCRMAPIError, KeyCRMTruncated
 from core.store import AnalyticsStore
 from tests.helpers.orders_sync import answered, keycrm_serving_orders
@@ -51,6 +51,13 @@ def _order(oid: int, created: datetime, updated: "datetime | str | None" = None)
     touched = created if updated is None else updated
     return {"id": oid, "source_id": 1, "created_at": created.isoformat(),
             "updated_at": touched if isinstance(touched, str) else touched.isoformat()}
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_for_room(monkeypatch):
+    """A window past the page cap is over a hundred requests, which the client
+    spreads over minutes: `tests/unit/test_keycrm_meter.py`."""
+    monkeypatch.setattr(keycrm, "MAX_REQUESTS_60S", 10 ** 6)
 
 
 class FakeKeyCRM:

@@ -126,6 +126,18 @@ def _fresh_alert_gate():
 
 
 @pytest.fixture(autouse=True)
+def _a_fresh_keycrm_meter(monkeypatch):
+    """Each test counts its own requests to KeyCRM.
+
+    The meter is the process's, and the client holds a request back once it
+    has counted 90 in 60 seconds: tests over a faked KeyCRM would fill it for
+    one another, and one of them would sit out a real minute.
+    """
+    from core import keycrm_meter
+    monkeypatch.setattr(keycrm_meter, "METER", keycrm_meter.KeyCRMMeter())
+
+
+@pytest.fixture(autouse=True)
 def _a_fresh_store(monkeypatch):
     """Every test starts with no store singleton (`core.store.get_store()`).
 
