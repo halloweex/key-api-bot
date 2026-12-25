@@ -18,7 +18,9 @@
 # eight landings the worker writes alone, held on one Postgres to what Python's
 # writers did with the same batches before they were deleted, tolerance zero.
 # `k3` is the third's: the derivation job, Python's into the
-# live tables and the worker's into the shadow's, on one Postgres.
+# live tables and the worker's into the shadow's, on one Postgres. `k5` is
+# the fifth's: the client that will ask KeyCRM, beside Python's, both against
+# a fake one on the runner.
 #
 # WHAT THIS DOES NOT DO
 #
@@ -534,3 +536,49 @@ jobs:
       - name: Stop the container
         if: always()
         run: docker rm -f -v k3-pg || true
+
+  # К5 (the plan, revision 4): the worker's KeyCRM client, which no job calls
+  # yet, beside core/keycrm.py. Both ask a fake KeyCRM on the runner
+  # (tests/helpers/fake_keycrm.py) every question of the load, through every
+  # failure, and must send the same requests and end the same way.
+  # rust/harness/k5.sh in CI's shape. No store and no key, and nothing leaves
+  # the runner: `ks-worker keycrm-ask` refuses any other address. A skip fails
+  # the job.
+  k5:
+    name: K5, Python against Rust, the KeyCRM client
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.lock
+
+      - name: Build the worker's image and take its binary out
+        run: |
+          docker build -f Dockerfile.rust --target worker -t ks-rust-worker:ci rust
+          id=$(docker create ks-rust-worker:ci)
+          docker cp "$id:/usr/local/bin/ks-worker" "$RUNNER_TEMP/ks-worker"
+          docker rm -v "$id" >/dev/null
+          docker builder prune -f --max-used-space "${GATE_CACHE_MAX:-4GB}"
+
+      - name: Run the harness
+        env:
+          TZ: UTC
+        run: |
+          set -o pipefail
+          export KS_RUST_WORKER_BIN="$RUNNER_TEMP/ks-worker"
+          pytest -q -rs -p no:cacheprovider tests/integration/test_rust_k5_keycrm.py \
+            tests/unit/test_rust_load_contract.py | tee k5.out
+          if grep -qE "[0-9]+ skipped" k5.out; then
+            echo "::error::the K5 harness skipped instead of comparing"
+            exit 1
+          fi

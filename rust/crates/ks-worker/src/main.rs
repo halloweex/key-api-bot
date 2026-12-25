@@ -9,6 +9,7 @@
 //! ks-worker catalogue-versions --accept-mass-retirement
 //! ks-worker utm --comments FILE
 //! ks-worker derive --target shadow|live [--force] [--seed]
+//! ks-worker keycrm-ask --questions FILE
 //! ks-worker run
 //! ```
 //!
@@ -47,6 +48,11 @@
 //! comparison with Python's copy runs it. Nothing reaches Postgres. Exit 2
 //! on a file that cannot be read or is not such a list, 1 when the
 //! classifier cannot be had.
+//!
+//! `keycrm-ask` asks a KeyCRM on this machine the questions in FILE with the
+//! client of К5 and prints how each ended (`ks_worker::keycrm::bench`): the CI
+//! comparison with Python's client runs it. No other subcommand has the client.
+//! Exit 2 on a file that cannot be read, or an address that is not this machine.
 //!
 //! `gender-check` decides again every stored verdict of the current rules
 //! that a human did not set, read-only, on one connection
@@ -103,6 +109,7 @@ use ks_worker::ch_sync::{self, ChSync, HISTORY_CHUNK, JOB_ID, Names};
 use ks_worker::derive;
 use ks_worker::gender::{self, Classifier};
 use ks_worker::k2_live;
+use ks_worker::keycrm;
 use ks_worker::utm;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -115,6 +122,7 @@ const USAGE: &str = "usage:
   ks-worker catalogue-versions --accept-mass-retirement
   ks-worker utm --comments FILE
   ks-worker derive --target shadow|live [--force] [--seed]
+  ks-worker keycrm-ask --questions FILE
   ks-worker run";
 
 /// Which jobs the long-running worker shadows.
@@ -641,6 +649,28 @@ fn utm_comments(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `keycrm-ask --questions FILE`: how each question in FILE ended, on stdout
+/// as one JSON list in their order.
+async fn keycrm_ask(args: &[String]) -> ExitCode {
+    let ends = match args {
+        [flag, path] if flag == "--questions" => match std::fs::read_to_string(path) {
+            Ok(file) => keycrm::bench::ask(&file).await,
+            Err(error) => Err(format!("--questions {path}: {error}")),
+        },
+        _ => Err(format!("keycrm-ask needs --questions FILE\n{USAGE}")),
+    };
+    match ends {
+        Ok(ends) => {
+            println!("{ends}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// `gender --names FILE`: each name in FILE decided, the verdicts on stdout
 /// as one JSON list in the names' order.
 fn gender_names(args: &[String]) -> ExitCode {
@@ -921,6 +951,7 @@ async fn main() -> ExitCode {
         Some("catalogue-versions") => accept_mass_retirement(&args[1..]).await,
         Some("utm") => utm_comments(&args[1..]),
         Some("derive") => derive_once(&args[1..]).await,
+        Some("keycrm-ask") => keycrm_ask(&args[1..]).await,
         Some("run") => run().await,
         _ => {
             eprintln!("{USAGE}");
