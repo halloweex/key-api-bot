@@ -232,6 +232,21 @@ async def digest_inputs(
     return last_sent_at, sections
 
 
+async def last_runs(layer: str) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """`layer`'s newest run whatever its outcome, and its newest successful one
+    with its findings under `issues`: what a check remembers from one look to
+    the next. A Postgres error raises into the caller."""
+    chain = _chain()
+    async with chain.reading() as conn:
+        newest = await chain.latest_run(conn, layer)
+        if newest is None:
+            return None, None
+        good = await chain.previous_run(conn, layer, newest["run_id"] + 1)
+        if good is not None:
+            good["issues"] = await chain.run_issues(conn, good["run_id"])
+        return newest, good
+
+
 async def recent_findings(conn, *, layer: str, names: Sequence[str],
                           lookback: timedelta) -> List[Tuple[datetime, Tuple[str, ...]]]:
     """`layer`'s successful runs started inside `lookback`, newest first, each

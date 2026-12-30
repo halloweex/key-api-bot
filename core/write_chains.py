@@ -58,7 +58,7 @@ class WorkerChain:
     CHAIN_SYNC_KEYS: Tuple[str, ...]
     # Neither is judged by `core.pg_chain_invariants`' 90 minutes, which are
     # arithmetic about the hourly stock sync: the catalogue is hourly and
-    # weekly and the dictionary weekly, and `_freshness_check` judges all
+    # daily and the dictionary daily, and `_freshness_check` judges all
     # three keys at their own thresholds. Saying one stall twice under two
     # names would make one page read as two problems.
     CHAIN_WATERMARK_MAX_AGE_MIN: Optional[int] = None

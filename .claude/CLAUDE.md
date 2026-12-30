@@ -190,7 +190,7 @@ KNOWN_SALES_TYPES = ("retail", "b2b", "internal", "exhibition", "offline")
 | `/api/admin/users/{id}/features` | Which tabs one account may open (PATCH, admin) |
 | `/api/managers` | Managers with sales_type and 365d revenue (admin only) |
 | `/api/managers/{id}/retail-status` | Classify a manager; raises the Postgres derivation signal (POST, admin) |
-| `/api/health/data-quality` | Latest run of every watched layer (`data_quality.WATCHED_LAYERS`: integrity, mirror_landing, reconciliation_pg, reconciliation_ch, rust_shadow, landing_values) with its top 20 issues, or diffs for the two reconciliation arms (за сессией) (admin) |
+| `/api/health/data-quality` | Latest run of every watched layer (`data_quality.WATCHED_LAYERS`: integrity, mirror_landing, reconciliation_pg, reconciliation_ch, rust_shadow, landing_values, load_completeness, load_orders) with its top 20 issues, or diffs for the two reconciliation arms (за сессией) (admin) |
 | `/api/health/detailed` | Component status — Meilisearch, WebSocket rooms, the sync, the forecast model — and process metrics (admin, O8 (a), 2026-11-11) |
 | `/api/metrics` | Uptime, request counts and timings per route template (admin, O8 (a), 2026-11-11) |
 | `/api/warehouse/status` | The Postgres derivation: owed or not, when built, the last journalled run (`cutover` and `duckdb_frozen` went with step 13's switch in step 14's S14-15) |
@@ -2829,7 +2829,9 @@ What each figure is, and why it is not the obvious one:
 | `finance_journal_sync` | daily 02:20 | KeyCRM's payment journal, the entries no order carries (general expenses first), into `bronze.finance_payments` through the robot's cabinet session: every kind read whole (about 110 pages, 3 s apart), a kind that adds up pruned of what KeyCRM no longer lists, at most 5 % of it (20 at least) a night (`JournalShrank` otherwise: the robot's rights narrowed list fewer entries that add up just as well), one that does not add up deletes nothing and fails the run (`JournalIncomplete`); canary `finance_journal_sync_failing` (WARN, two nights) |
 | `goods_movements_sync` | daily 02:50 | KeyCRM's stock movements other than sales into `bronze.goods_movements` and their positions into `bronze.goods_movement_lines`, through the same robot half an hour after the journal: all movements, the sales and the cancelled sales counted (a kind it does not know fails the run), every kept kind read whole (about 100 pages), then the positions owed, newest first, within 2 400 requests 3 s apart (three nights for the history); nothing deleted but a re-read movement's own positions; a kind that does not add up or positions refused (`lines_error`) fail the run (`MovementsIncomplete`); canary `goods_movements_sync_failing` (WARN, two nights) |
 | `rust_shadow_check` | 01:05–04:55 every 10 min, until one attempt settles the night | The one verdict on ClickHouse's Silver and Gold (OD-08 (a)): the copy the Rust worker ships against Postgres, tolerance zero. A difference pages at once (`ch_silver_roundtrip`, `ch_engines_gold_*`), and so does a night whose last attempt still could not compare the two Golds (`gold_values_unwatched`). Layer `rust_shadow`, watched by the canary at 30 h (`core/ch_rust_shadow.py`, шаги 5–6) |
-| `landing_values_check` | daily 03:40 | What the Rust worker wrote to seven landings (buyers, products, offers, stocks, categories, managers, expense types) against KeyCRM's raw answers in `meta.k2_payloads`, before the trim below deletes them (`core/landing_values.py`). Layer `landing_values`: a WARN a landing, `landing_differs_<table>`, for the 09:00 digest, and the night's count as INFO; never a page, and not yet in the canary |
+| `landing_values_check` | daily 03:40 | What the Rust worker wrote to seven landings (buyers, products, offers, stocks, categories, managers, expense types) against KeyCRM's raw answers in `meta.k2_payloads`, before the trim below deletes them (`core/landing_values.py`). Layer `landing_values`: a WARN a landing, `landing_differs_<table>`, for the 09:00 digest, and the night's count as INFO; a difference never pages, a layer silent for 30 h does (the canary) |
+| `load_completeness_check` | 06:40, 08:40 | Is what we load from KeyCRM all there is (`core/load_completeness.py`): of the products, categories, offers, stocks, managers and expense types KeyCRM's `total` and one random page, against the newest list in `meta.k2_journal`; and in Postgres, the order lines that name no product and each stock against the sum of its warehouses. Twelve requests a look, by its own client. Layer `load_completeness`, WARN only, for the 09:00 digest |
+| `load_orders_check` | hourly at :47 | Every order KeyCRM says was touched between 3 h and 15 min ago is in `bronze.orders` with its status and total (`core/load_orders.py`). Wrong at one look it is remembered in the run's own findings, at the next it pages (`load_orders_wrong`). Layer `load_orders`; a look with nothing to say writes a row only every 6 h |
 | `k2_journal_trim` | daily 04:10 | The bound of `meta.k2_journal`, through which every batch goes to the Rust worker: batches answered over a day ago go, and payloads no batch names; one the worker still owes, a late answer not yet collected and the newest 50 refusals of each landing stay (`core/k2_journal.py`). Two nights missed are a WARN, `k2_journal_untrimmed`, in the digest |
 | `rust_k3_shadow_check` | 02:50–04:50 hourly | К3's derivation: the `*_rust` tables the Rust worker derives beside Silver, Gold, the UTM verdicts and the verdict log, against the live ones, tolerance zero, once both sides have derived from the rows as they stand; while `KS_WORKER_SHADOW` lists `derive`. While `executor:pg_warehouse_derive` says `rust` both sides are the worker's and that comparison stands down: Python's parser decides again every UTM verdict stored since the switch, and the log's labels are held to this code's rules (`rust_k3_live_differs`). Layer `rust_k3_shadow`, WARN only, read in the 09:00 digest (`core/rust_k3_shadow.py`) |
 | `ga4_capture` | daily 02:40 | keep each closed GA4 day, ISO week and month in `app.ga4_funnel` before the 14-month horizon drops it, oldest first, at most 24 periods a run and an hour; stands down without a GA4 key or under `KS_ANALYTICS_CAPTURES=off` (revision 0036) |
@@ -3070,9 +3072,9 @@ to a Rust worker on its own, and no job runs in two processes at once.
   - A batch waiting over 10 minutes raises `rust_k2_live_waits`, a refusal
     `rust_k2_live_refused`, both through the alert gate, one bucket and
     group per landing, resolved by that landing's next written batch. The
-    landing's step says it when it next runs, which for `categories` and
-    `expense-types` is a week later, so the integrity job (01, 07, 13, 19)
-    asks the journal itself and the 09:00 digest carries what it finds
+    landing's step says it when it next runs, which for `managers`,
+    `categories` and `expense-types` is a day later, so the integrity job
+    (01, 07, 13, 19) asks the journal itself and the 09:00 digest carries what it finds
     (`core/k2_watch.py`, WARN, never a page).
   - The journal is trimmed nightly by `k2_journal_trim`, which never deletes
     a batch the worker still owes an answer to. A hand-over and the trim take
@@ -3095,6 +3097,20 @@ to a Rust worker on its own, and no job runs in two processes at once.
     (`Landing.left_out`), and a contract changed under this reading fails
     `tests/unit/test_landing_values.py`. What the load never asked KeyCRM for
     it cannot see.
+  - **What the load asked for is held to all KeyCRM has** by two checks with a
+    client and questions of their own: `load_completeness_check` for the
+    lists, `load_orders_check` for the orders. A record created between the
+    load and the question is not a loss, so the first look only notices
+    (INFO) and the next one, against a later list, tells. The questions are
+    written in the checks, never imported from the loader;
+    `tests/unit/test_load_completeness.py` holds them to
+    `rust/contract/load.json`, so a changed `include` or filter fails there
+    until somebody has looked at the check. Categories and expense types are
+    loaded daily beside the managers (`SyncService._dictionaries_step`), or
+    six days a week there would be no list of them to judge. Not seen: a wrong
+    value (the check above and the 05:30 reconciliation), a buyer never
+    fetched, an order's lines or costs within the hour (05:30 has them).
+    Neither layer is in the canary yet: there "never succeeded" pages.
   - **The row `executor:k2:<landing>` chooses nothing any more.** Web hands
     a batch over whatever it says; the worker reads it and refuses a batch
     `switch` while it says anything but `rust`, because a web from before
@@ -3728,7 +3744,8 @@ Cap what rebounds; only delete what stays deleted.
   the canary now reads it. `rust_shadow`, the night's verdict on ClickHouse's
   copy, joined them at 30 h with К1's last step (2026-12), when the 07:30 job
   stopped comparing that copy: a night that compared nothing carries
-  `error_message` too, so it moves no age. The same for `integrity` since O10 (a)+(c)
+  `error_message` too, so it moves no age. `landing_values` followed at 30 h
+  after its first clean nights. The same for `integrity` since O10 (a)+(c)
   (2026-11-11): a run in which every Postgres twin and the chain invariants
   filed only their `*_unwatched` findings is journalled with `error_message`
   and moves no age (`scheduler.blind_integrity_run`), while the scan's own

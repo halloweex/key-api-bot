@@ -1,6 +1,7 @@
 """A KeyCRM of our own: what the load asks for, invented, and failures on
 order. The load's two clients run against it, Python's and Rust's
-(`tests/integration/test_rust_k5_keycrm.py`), over real connections.
+(`tests/integration/test_rust_k5_keycrm.py`), over real connections, and so do
+the two checks of the load (`crm`, below).
 
 Of the real one it copies the pages (`limit`, `page`), an answer of `data`
 and `total`, a 404 for a record it does not have, and the two filters of the
@@ -21,10 +22,12 @@ import json
 import ssl
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 from urllib.parse import parse_qsl
+
+import pytest
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,9 @@ class FakeKeyCRM:
 
     def __init__(self, tls: Optional[ssl.SSLContext] = None, host: str = "127.0.0.1") -> None:
         self.lists = invented()
+        # The zone it reads the bounds of a filter in. Only a record whose
+        # stamp carries an offset can tell.
+        self.reads_in: tzinfo = timezone.utc
         self.asked: List[str] = []
         self.heard: List[Dict[str, str]] = []
         self.served: List[str] = []
@@ -157,6 +163,10 @@ class FakeKeyCRM:
             with self._lock:
                 self._now -= 1
 
+    def _read(self, stamp: str) -> datetime:
+        at = datetime.fromisoformat(stamp)
+        return at.astimezone(self.reads_in).replace(tzinfo=None) if at.tzinfo else at
+
     def _usual(self, target: str) -> tuple[int, Dict[str, Any]]:
         path, _, query = target.partition("?")
         endpoint = path.removeprefix("/v1/")
@@ -170,11 +180,27 @@ class FakeKeyCRM:
             window = params.get(f"filter[{name}_between]")
             if window:
                 start, end = map(datetime.fromisoformat, window.split(", "))
-                rows = [row for row in rows
-                        if start <= datetime.fromisoformat(row[f"{name}_at"]) <= end]
-        page, limit = int(params["page"]), int(params["limit"])
+                rows = [row for row in rows if row[f"{name}_at"]
+                        and start <= self._read(row[f"{name}_at"]) <= end]
+        page, limit = int(params.get("page", 1)), int(params["limit"])
         return 200, {"total": len(rows), "current_page": page,
                      "data": rows[(page - 1) * limit:page * limit]}
+
+
+@pytest.fixture
+def crm(monkeypatch) -> Iterator[FakeKeyCRM]:
+    """One that every `core.keycrm` client asks, with a breaker of its own and no
+    cap on a minute."""
+    from core import keycrm
+    from core.resilience import CircuitBreaker
+
+    with FakeKeyCRM() as held:
+        monkeypatch.setattr(keycrm, "KEYCRM_BASE_URL", held.url)
+        monkeypatch.setattr(keycrm, "KEYCRM_API_KEY", "an-invented-key")
+        monkeypatch.setattr(keycrm, "MAX_REQUESTS_60S", 10 ** 6)
+        monkeypatch.setattr(keycrm, "_circuit_breaker",
+                            CircuitBreaker(config=keycrm.CIRCUIT_BREAKER_CONFIG))
+        yield held
 
 
 def _handler(crm: FakeKeyCRM) -> type[BaseHTTPRequestHandler]:

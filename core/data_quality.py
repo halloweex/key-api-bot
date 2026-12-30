@@ -313,9 +313,10 @@ def overall_severity(
 
 # Per-entity freshness thresholds (hours) and the severity when breached.
 # orders syncs every ~60s so a multi-hour gap means the pipeline is dead →
-# no new revenue lands → CRITICAL. catalog (categories/expense_types) syncs only
-# in the weekly full_sync, so its threshold tolerates a healthy week but fires on
-# a stall (the confirmed 45-day-stale incident that NOTHING alerted on).
+# no new revenue lands → CRITICAL. Managers, categories and expense types sync
+# once a day; their threshold still tolerates a week (it dates from when only the
+# weekly full_sync did, and one confirmed 45-day stall alerted nobody). A day
+# without them is told by `load_completeness`, which finds no list to judge.
 FRESHNESS_THRESHOLDS: Dict[str, Tuple[float, "Severity"]] = {
     "orders":        (6,   Severity.CRITICAL),
     "products":      (48,  Severity.WARN),
@@ -365,7 +366,7 @@ def _freshness_check(
     chain declares `CHAIN_WATERMARK_INHERITS_DUCKDB`, in which case DuckDB's
     frozen stamp stands in, at the same threshold, until the first sync under
     the flag writes one. That was for a chain whose sync is rarer than this
-    check: chain 6a's dictionary moves on the Sunday full sync, so a mid-week
+    check: chain 6a's dictionary moved on the Sunday full sync, so a mid-week
     flip would otherwise have filed "never synced" on every run for up to a
     week; chains 6 and 6a declared it until step 14's S14-09, their flips long
     past. Chain 3 declares it for its sync window, and the store's getter
@@ -1351,6 +1352,23 @@ REMEDIATION: Tuple[Tuple[str, str], ...] = (
      "GET /api/health/data-quality says why the landing was not compared; "
      "then POST /api/jobs/landing_values_check/trigger"),
     ("landing_values_compared", "Nothing to do: how much last night compared"),
+    # What was loaded against what KeyCRM has: the lists, WARN in the digest
+    # (`core/load_completeness.py`), and the last hours' orders, which page
+    # (`core/load_orders.py`).
+    ("load_incomplete_",
+     "GET /api/health/data-quality names the ids and the absent parts; then see what "
+     "core/sync_service.py asks KeyCRM for there"),
+    ("load_noticed_", "Nothing yet: the next look says whether it was only loaded later"),
+    ("load_completeness_unwatched",
+     "GET /api/health/data-quality says why each was not judged; "
+     "then POST /api/jobs/load_completeness_check/trigger"),
+    ("load_completeness_compared", "Nothing to do: what the last look compared"),
+    ("load_orders_wrong",
+     "POST /api/sync/resync?days=2 loads them again (ids: GET /api/health/data-quality); "
+     "if more follow, see the orders' window in core/sync_service.py"),
+    ("load_orders_noticed", "Nothing yet: looked at again within the hour, and paged if still wrong"),
+    ("load_orders_unwatched",
+     "GET /api/health/data-quality says why; the next look is within the hour"),
     # К3's shadow (`core/rust_k3_shadow.py`): WARN in the digest, never a page.
     # The live tables are Python's job's, and nothing here writes them.
     ("rust_k3_differs",
@@ -1478,6 +1496,13 @@ from core import landing_values as _landing_values  # noqa: E402
 
 HUMAN_CHECK_NAMES.update(_landing_values.HUMAN_NAMES)
 
+# What was loaded against what KeyCRM has, named by the two modules that look.
+from core import load_completeness as _load_completeness  # noqa: E402
+from core import load_orders as _load_orders  # noqa: E402
+
+HUMAN_CHECK_NAMES.update(_load_completeness.HUMAN_NAMES)
+HUMAN_CHECK_NAMES.update(_load_orders.HUMAN_NAMES)
+
 # К3's shadow, named by the module that files it.
 from core import rust_k3_shadow as _k3_shadow  # noqa: E402
 
@@ -1578,6 +1603,8 @@ def format_alert_message(
         "reconciliation_ch": "ClickHouse vs KeyCRM",
         "rust_shadow": "ClickHouse copy",
         "landing_values": "Landings vs KeyCRM's answers",
+        "load_completeness": "Loads vs KeyCRM",
+        "load_orders": "Recent orders vs KeyCRM",
     }
     title = titles.get(layer, layer)
 
@@ -1695,9 +1722,14 @@ WATCHED_LAYERS: Tuple[str, ...] = (
     # last step, and a judge that stops must not hide behind that job either.
     "rust_shadow",
     # What the Rust worker wrote against the answers KeyCRM gave
-    # (`core/landing_values.py`). Not in `bot/canary.py`'s `DQ_MAX_AGE_S`: there
-    # "never succeeded" pages, and this layer starts without a night behind it.
+    # (`core/landing_values.py`).
     "landing_values",
+    # What was loaded against what KeyCRM has: six lists twice a morning and the
+    # orders just touched every hour. Two layers, because the digest reads a
+    # layer's newest run and the hour's would hide the morning's. Not in
+    # `bot/canary.py`'s `DQ_MAX_AGE_S`: there "never succeeded" pages, and both
+    # start with no run behind them.
+    "load_completeness", "load_orders",
 )
 
 
@@ -1867,6 +1899,11 @@ DIGEST_MAX_AGE_HOURS = {
     "rust_k3_shadow": 30,
     # The landings against KeyCRM's answers (core/landing_values.py), 03:40.
     "landing_values": 30,
+    # The loads against KeyCRM (core/load_completeness.py), 06:40 and 08:40.
+    "load_completeness": 30,
+    # Every hour, but a quiet look writes a row only every six
+    # (core/load_orders.py): two of those.
+    "load_orders": 12,
 }
 
 # How long a standing finding may go unmentioned before the digest says it
@@ -1890,7 +1927,7 @@ def blindness_names() -> FrozenSet[str]:
     """
     from core import (
         analytics_captures, ch_history, ch_silver, k2_watch, landing_values,
-        pg_chain_invariants, pg_warehouse_dq,
+        load_completeness, load_orders, pg_chain_invariants, pg_warehouse_dq,
     )
 
     return frozenset({
@@ -1902,7 +1939,7 @@ def blindness_names() -> FrozenSet[str]:
         # Both hold the capture conditions through the finding's `unverified`.
         analytics_captures.UNWATCHED, analytics_captures.SWITCHED_OFF,
         k2_watch.UNWATCHED,
-        landing_values.UNWATCHED,
+        landing_values.UNWATCHED, load_completeness.UNWATCHED, load_orders.UNWATCHED,
     })
 
 

@@ -84,8 +84,11 @@ DQ_LAYERS: Tuple[str, ...] = (
     # whatever the hour: `ch_rust_shadow.run_nightly`'s `requested`.
     "rust_shadow",
     # WARN only, so no page carries its button; every watched layer names its
-    # job below.
+    # job below. So is `load_completeness`; `load_orders` pages, and a tap looks
+    # at the orders it named again.
     "landing_values",
+    "load_completeness",
+    "load_orders",
 )
 
 ACTIONS: Dict[str, AlertAction] = {
@@ -109,6 +112,8 @@ DQ_JOB_FOR_LAYER: Dict[str, str] = {
     "mirror_landing": "dq_mirror_landing",
     "rust_shadow": "rust_shadow_check",
     "landing_values": "landing_values_check",
+    "load_completeness": "load_completeness_check",
+    "load_orders": "load_orders_check",
 }
 
 

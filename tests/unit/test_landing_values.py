@@ -455,14 +455,31 @@ def test_the_job_runs_at_night_before_the_journal_is_trimmed():
     night.assert_awaited_once_with()
 
 
-def test_the_layer_is_watched_by_the_digest_and_not_yet_by_the_canary():
-    """There "never succeeded" pages, and the layer starts with no night behind
-    it. Kills: a page on the first morning, and a layer whose silence nobody
-    says."""
-    from bot import canary
-
+def test_the_layer_is_watched_by_the_digest():
+    """Kills: a layer whose silence nobody says."""
     assert lv.LAYER in data_quality.WATCHED_LAYERS
     assert data_quality.DIGEST_MAX_AGE_HOURS[lv.LAYER] == 30
     assert lv.UNWATCHED in data_quality.blindness_names()
-    assert lv.LAYER not in canary.DQ_MAX_AGE_S
     assert all(i.severity in (Severity.WARN, Severity.INFO) for i in lv.findings(NIGHT))
+
+
+@pytest.mark.parametrize("entry, paged", [
+    ({"age_seconds": 26 * 3600}, []),
+    ({"age_seconds": 31 * 3600}, ["dq_stale:landing_values"]),
+    ({"age_seconds": None}, ["dq_never:landing_values"]),
+    (None, ["dq_missing:landing_values"])], ids=["a-late-night", "silent", "never", "gone"])
+def test_the_canary_pages_a_check_that_fell_silent(entry, paged):
+    """KeyCRM's answers are kept a day, so what a missed night did not compare
+    nobody will. Kills: the layer out of the canary, a page web's own catch-up
+    would have spared, and a key the registry does not know, delivered as an
+    event with no resolve."""
+    from bot import canary
+    from core.scheduler import CATCHUP_CHECKS
+    from tests.helpers.canary_payload import _healthy_payload
+
+    payload = _healthy_payload()
+    assert canary.check_dq_freshness(payload)[0] == []
+    payload["data_quality"][lv.LAYER] = entry
+    assert [key for key, _ in canary.check_dq_freshness(payload)[0]] == paged
+    assert all(REGISTRY[key].kind is Kind.CONDITION for key in paged)
+    assert CATCHUP_CHECKS["landing_values_check"][:2] == (lv.LAYER, 26 * 3600)

@@ -23,7 +23,8 @@ async def test_every_watched_layer_and_only_those(pool):  # noqa: F811
     """Mutation: name the layers by hand again — `reconciliation` comes back
     and `reconciliation_ch` goes."""
     for layer in ("integrity", "mirror_landing", "reconciliation_pg",
-                  "reconciliation_ch", "rust_shadow", "landing_values", "reconciliation"):
+                  "reconciliation_ch", "rust_shadow", "landing_values",
+                  "load_completeness", "load_orders", "reconciliation"):
         await dq_journal.journal_run(**_kwargs(layer=layer))
 
     body = await dq_journal.health_runs()
@@ -34,7 +35,8 @@ async def test_every_watched_layer_and_only_those(pool):  # noqa: F811
         assert set(body[layer]) == {"last_run", "diffs"}
         assert body[layer]["last_run"]["layer"] == layer
         assert [d["diff_class"] for d in body[layer]["diffs"]] == ["MISSING_IN_DK"]
-    for layer in ("integrity", "mirror_landing", "rust_shadow", "landing_values"):
+    for layer in ("integrity", "mirror_landing", "rust_shadow", "landing_values",
+                  "load_completeness", "load_orders"):
         assert set(body[layer]) == {"last_run", "issues"}
         assert [i["check_name"] for i in body[layer]["issues"]] == ["pk_uniqueness_orders"]
 

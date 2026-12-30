@@ -419,6 +419,16 @@ async def _clickhouse_night(layer, found):
         await BackgroundScheduler()._run_rust_shadow_check()
 
 
+async def _recent_orders(layer, found):
+    """The hourly look at the orders just touched, finding `found`."""
+    from core import load_orders
+    from core.scheduler import BackgroundScheduler
+
+    hour = load_orders.Hour(list(found), None, {})
+    with patch.object(load_orders, "run_hourly", AsyncMock(return_value=hour)):
+        await BackgroundScheduler()._run_load_orders_check()
+
+
 async def _reconciliation(layer, found, *, error=None):
     """An arm of the 05:30 job persisting its verdict: `found` is (issues,
     discrepancies), and `error` what made the arm fail, if it did."""
@@ -466,6 +476,10 @@ PAGING_LAYERS = {
         _clickhouse_night,
         [_issue("ch_silver_roundtrip", _CRIT), _issue("rust_live_stale", _WARN)],
         ["ch_silver_roundtrip"], ["rust_live_stale"]),
+    "load_orders": _Layer(
+        _recent_orders,
+        [_issue("load_orders_wrong", _CRIT), _issue("load_orders_unwatched", _WARN)],
+        ["load_orders_wrong"], ["load_orders_unwatched"]),
 }
 
 

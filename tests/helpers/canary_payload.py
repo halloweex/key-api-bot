@@ -32,6 +32,8 @@ def _healthy_payload():
             "reconciliation_ch": {"last_success_at": "2026-08-08T05:30:00+03:00", "age_seconds": 50400},
             # The night's verdict on ClickHouse's copy (core/ch_rust_shadow.py).
             "rust_shadow": {"last_success_at": "2026-08-08T01:15:00+03:00", "age_seconds": 65700},
+            # What the Rust worker wrote against KeyCRM's answers.
+            "landing_values": {"last_success_at": "2026-08-08T03:40:00+03:00", "age_seconds": 57000},
         },
         # The Postgres copy of landing. Absent, `run_canary` reports
         # `mirror_block_missing` — that is the point of the block, and it is

@@ -91,6 +91,12 @@ def collect_static_check_names() -> set:
     from core import landing_values
 
     names |= {*landing_values.CONDITIONS, landing_values.COMPARED}
+    # What was loaded against what KeyCRM has, the same way
+    # (tests/unit/test_load_completeness.py and test_load_orders.py hold that).
+    from core import load_completeness, load_orders
+
+    for module in (load_completeness, load_orders):
+        names |= {*module.CONDITIONS, *module.EVENTS}
     # The night's judge of ClickHouse's copy: the WARNs it names from module
     # constants. Its CRITICALs are literals, here and in core/ch_silver.py.
     from core import ch_rust_shadow

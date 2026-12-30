@@ -147,6 +147,11 @@ DQ_MAX_AGE_S = {
     # The night's verdict on ClickHouse's copy (core/ch_rust_shadow.py), settled
     # between 01:05 and 04:55 Kyiv: two of them are 27 h 50 min apart at most.
     "rust_shadow": 30 * 3600,
+    # What the Rust worker wrote against KeyCRM's own answers
+    # (core/landing_values.py), 03:40 Kyiv. The answers are kept a day, so a
+    # night without this check is a day of writes nobody ever compares. Added
+    # after a run of clean nights: a layer that never succeeded pages here.
+    "landing_values": 30 * 3600,  # 24h cycle + 6h grace
 }
 
 # How stale the Postgres copy of a landing table may get before we say so.

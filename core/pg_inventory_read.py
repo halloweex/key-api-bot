@@ -36,8 +36,8 @@ WHAT THE READER IS SEEING, AND HOW STALE
 
 `app.sku_inventory_status` is replicated hourly by `replicate_operational`,
 and DuckDB refreshes it hourly too, so a Postgres reader can sit up to an hour
-further behind. `bronze.categories` moves only on the weekly full sync and
-runs up to ~35 hours behind, so category *names* come from a lagging copy.
+further behind. `bronze.categories` is loaded once a day, so category *names*
+come from a lagging copy.
 Neither is introduced here and neither is a defect, but a number called wrong
 should be checked against them first.
 
