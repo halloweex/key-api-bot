@@ -1722,13 +1722,13 @@ WATCHED_LAYERS: Tuple[str, ...] = (
     # last step, and a judge that stops must not hide behind that job either.
     "rust_shadow",
     # What the Rust worker wrote against the answers KeyCRM gave
-    # (`core/landing_values.py`). Not in `bot/canary.py`'s `DQ_MAX_AGE_S`: there
-    # "never succeeded" pages, and this layer starts without a night behind it.
+    # (`core/landing_values.py`).
     "landing_values",
     # What was loaded against what KeyCRM has: six lists twice a morning and the
     # orders just touched every hour. Two layers, because the digest reads a
-    # layer's newest run and the hour's would hide the morning's. Not in the
-    # canary for the reason above.
+    # layer's newest run and the hour's would hide the morning's. Not in
+    # `bot/canary.py`'s `DQ_MAX_AGE_S`: there "never succeeded" pages, and both
+    # start with no run behind them.
     "load_completeness", "load_orders",
 )
 

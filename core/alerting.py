@@ -118,6 +118,11 @@ REGISTRY: Dict[str, ConditionSpec] = {
     "dq_missing:rust_shadow": _c("the layer reports freshness again"),
     "dq_never:rust_shadow": _c("the layer's first successful run"),
     "dq_stale:rust_shadow": _c("a successful run inside the age limit"),
+    # And what the worker wrote against KeyCRM's answers (core/landing_values.py),
+    # since its first nights ran clean.
+    "dq_missing:landing_values": _c("the layer reports freshness again"),
+    "dq_never:landing_values": _c("the layer's first successful run"),
+    "dq_stale:landing_values": _c("a successful run inside the age limit"),
     # The 05:30 job's CRITICAL discrepancies, one condition per (arm, class)
     # (`core.scheduler.discrepancy_conditions`). Until L4-01 such a page
     # carried no condition at all, so nothing ever announced it resolved.

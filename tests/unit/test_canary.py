@@ -110,7 +110,8 @@ def test_dq_freshness_passes_when_all_layers_recent():
     assert failures == []
     assert ages == {"integrity": 1800,
                     "mirror_landing": 43200, "reconciliation_pg": 50400,
-                    "reconciliation_ch": 50400, "rust_shadow": 65700}
+                    "reconciliation_ch": 50400, "rust_shadow": 65700,
+                    "landing_values": 57000}
 
 
 def test_dq_freshness_flags_stale_reconciliation():
@@ -139,7 +140,7 @@ def test_dq_freshness_missing_layer_is_a_failure():
     payload = _dq_payload(integrity={"age_seconds": 60})
     failures, ages = canary.check_dq_freshness(payload)
     assert sorted(k for k, _ in failures) == [
-        "dq_missing:mirror_landing",
+        "dq_missing:landing_values", "dq_missing:mirror_landing",
         "dq_missing:reconciliation_ch", "dq_missing:reconciliation_pg",
         "dq_missing:rust_shadow",
     ]
@@ -154,10 +155,11 @@ def test_dq_freshness_never_succeeded_is_a_failure():
         reconciliation_pg={"last_success_at": None, "age_seconds": None},
         reconciliation_ch={"last_success_at": None, "age_seconds": None},
         rust_shadow={"last_success_at": None, "age_seconds": None},
+        landing_values={"last_success_at": None, "age_seconds": None},
     )
     failures, _ = canary.check_dq_freshness(payload)
     assert sorted(k for k, _ in failures) == [
-        "dq_never:integrity", "dq_never:mirror_landing",
+        "dq_never:integrity", "dq_never:landing_values", "dq_never:mirror_landing",
         "dq_never:reconciliation_ch", "dq_never:reconciliation_pg",
         "dq_never:rust_shadow",
     ]
