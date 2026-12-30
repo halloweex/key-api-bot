@@ -89,14 +89,14 @@ The expense-type dictionary (chain 6a):
   table; with no rows the breakdown collapses into one "Other" and the filter
   empties. The writer upserts and never deletes, so nothing in this chain
   empties it — a table found empty is somebody else's statement, or a flip
-  onto a Postgres the hourly copy never reached, and the only path KeyCRM
-  serves the dictionary to is the weekly full sync.
+  onto a Postgres the hourly copy never reached, and KeyCRM is asked for the
+  dictionary once a day.
 * **Every name resolved.** KeyCRM serves some names as localisation keys
   (`dictionaries.expense_types.delivery`) and `core.landing_rows` turns them
   into display names. A key standing in the table is a writer that went round
   that parse — and once the chain moves there is no comparison left to notice
   the two stores naming an expense differently.
-* **Not its watermark.** `last_sync_expense_types` moves once a week, so the
+* **Not its watermark.** `last_sync_expense_types` moves once a day, so the
   90-minute limit above would page every run; the chain declares
   `CHAIN_WATERMARK_MAX_AGE_MIN = None` and `_freshness_check` judges it at
   192 h from `meta.chain_watermarks`, alone — and judged it from DuckDB's
@@ -1327,7 +1327,7 @@ async def _read_watermarks(conn, watched: Mapping[str, Optional[str]],
     for chain in WRITE_CHAINS:
         name = chain_name(chain)
         # A chain whose sync is not hourly says so: None leaves its keys to
-        # `_freshness_check` alone (chain 6a's weekly dictionary). Absent means
+        # `_freshness_check` alone (chain 6a's daily dictionary). Absent means
         # this module's limit, which is what every chain before 6a relied on.
         limit = watermark_limit_min(chain)
         if name in watched and limit is not None:

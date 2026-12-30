@@ -123,6 +123,7 @@ class TestTheOrderStepGoesOn:
              patch.object(ss.SyncService, "_catalogue_step_postgres", new=AsyncMock()), \
              patch.object(ss.SyncService, "_managers_step_postgres",
                           new=AsyncMock(return_value=0)), \
+             patch.object(ss.SyncService, "_dictionaries_step", new=AsyncMock()), \
              patch.object(ss.SyncService, "_buyers_retry_in", return_value=60), \
              patch.object(ss.SyncService, "_inventory_step_postgres", new=AsyncMock()):
             for _ in range(3):
@@ -171,6 +172,7 @@ class TestAWindowNothingCouldRead:
              patch.object(ss.SyncService, "_catalogue_step_postgres", new=AsyncMock()), \
              patch.object(ss.SyncService, "_managers_step_postgres",
                           new=AsyncMock(return_value=0)), \
+             patch.object(ss.SyncService, "_dictionaries_step", new=AsyncMock()), \
              patch.object(ss.SyncService, "_buyers_retry_in", return_value=60), \
              patch.object(ss.SyncService, "_inventory_step_postgres", new=AsyncMock()), \
              patch.object(ss.SyncService, "_record_orders_failure", new=recorded):

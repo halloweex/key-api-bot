@@ -153,7 +153,7 @@ async def test_the_tick_neither_fails_the_orders_step_nor_moves_its_backoff(monk
     for name in ("emit_sync_started", "emit_sync_completed", "emit_sync_failed"):
         monkeypatch.setattr(ss, name, AsyncMock())
     monkeypatch.setattr(svc, "_orders_step", AsyncMock(side_effect=_waits("orders")))
-    for step in ("_catalogue_step_postgres", "_inventory_step_postgres"):
+    for step in ("_catalogue_step_postgres", "_dictionaries_step", "_inventory_step_postgres"):
         monkeypatch.setattr(svc, step, AsyncMock())
     monkeypatch.setattr(svc, "_managers_step_postgres", AsyncMock(return_value=0))
     monkeypatch.setattr(svc, "_buyers_retry_in", lambda: 60)

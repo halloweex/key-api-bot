@@ -167,7 +167,8 @@ class TestTheTickClearsIt:
         async with orders_in_postgres(DSN):
             keycrm_serving_orders(monkeypatch, [], answer=answer)
             store = AnalyticsStore()
-            for step in ("products", "managers", "buyers", "offers", "stocks"):
+            for step in ("products", "managers", "categories", "expense_types",
+                         "buyers", "offers", "stocks"):
                 await store.set_last_sync_time(step)
             await store.set_last_sync_time("orders", now - timedelta(minutes=10))
             async with pool.acquire() as conn:

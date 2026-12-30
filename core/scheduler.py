@@ -114,6 +114,8 @@ CATCHUP_CHECKS = {
     # KeyCRM's answers are kept a day: past that, a night missed is a day of
     # the worker's writes nobody compares.
     "landing_values_check": ("landing_values", 26 * 3600, 360),
+    # Before the digest, or the morning's losses are told a day late.
+    "load_completeness_check": ("load_completeness", 26 * 3600, 420),
 }
 
 # Layers a job above writes besides its own, whose age decides its catch-up
@@ -875,6 +877,36 @@ class BackgroundScheduler:
             coalesce=True,
         )
 
+        # Job: what was loaded, held to what KeyCRM has
+        # (`core/load_completeness.py`). Twice before the 09:00 digest, two
+        # hours apart: a list loaded every hour has a later one by the second
+        # look, which is what tells a loss from a record created meanwhile.
+        # Twelve requests a look. WARN only.
+        self._add_job(
+            job_id="load_completeness_check",
+            name="Loads compared with KeyCRM",
+            description="Ask KeyCRM how many products, categories, offers, stocks, managers and "
+                        "expense types it has and one page of each, against the lists loaded last",
+            func=self._run_load_completeness_check,
+            trigger=CronTrigger(hour="6,8", minute=40),
+            max_instances=1,
+            coalesce=True,
+        )
+
+        # Job: the orders touched in the last three hours, in KeyCRM and here
+        # (`core/load_orders.py`), at a minute no other job has. Two requests a
+        # look, more on a busy hour. An order wrong at two looks pages.
+        self._add_job(
+            job_id="load_orders_check",
+            name="Recent orders compared with KeyCRM",
+            description="Every order created or updated in the last three hours, against "
+                        "bronze.orders: there at all, its status and its total",
+            func=self._run_load_orders_check,
+            trigger=CronTrigger(minute=47),
+            max_instances=1,
+            coalesce=True,
+        )
+
         # Job: К3's shadow judged at night (the Rust plan, revision 4, К3
         # step 3). The Rust worker runs pg_warehouse_derive into a `_rust`
         # table beside each table the job writes; this compares Silver, Gold,
@@ -1575,6 +1607,39 @@ class BackgroundScheduler:
 
         with correlation_context():
             return await run_nightly()
+
+    async def _run_load_completeness_check(self) -> Dict[str, Any]:
+        """The loaded lists against KeyCRM (`core.load_completeness`). Never
+        raises. No heavy lock: it reads, and holds nothing."""
+        from core.load_completeness import run_nightly
+
+        with correlation_context():
+            return await run_nightly()
+
+    async def _run_load_orders_check(self) -> Dict[str, Any]:
+        """The last hours' orders against KeyCRM (`core.load_orders`): what was
+        wrong at two looks is paged, and resolved by the first look without it.
+        Paged with that finding alone, or an order newly noticed beside it would
+        make another alert of it. Never raises. No heavy lock: it reads, and
+        holds nothing."""
+        from core.data_quality import (
+            Severity, alert_fingerprint, evidence_for_agent, format_alert_message,
+        )
+        from core.load_orders import LAYER, run_hourly
+
+        with correlation_context():
+            hour = await run_hourly()
+            wrong = [i for i in hour.issues if i.severity == Severity.CRITICAL]
+            if wrong:
+                await self._send_dq_alert_throttled(
+                    LAYER,
+                    format_alert_message(LAYER, Severity.CRITICAL, wrong, []),
+                    alert_fingerprint(LAYER, Severity.CRITICAL, wrong, []),
+                    conditions=[i.check_name for i in wrong],
+                    evidence=evidence_for_agent(LAYER, wrong, run_id=hour.run_id),
+                )
+            await self._resolve_dq_layer(LAYER, hour.issues, hour.error, unverified=hour.held)
+            return hour.result
 
     async def _run_rust_k3_shadow_check(self) -> Dict[str, Any]:
         """К3's shadow derivation against the live tables, once comparable.

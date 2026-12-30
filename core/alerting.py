@@ -558,6 +558,18 @@ for _key in _landing_values.CONDITIONS:
     REGISTRY[_key] = _c(_landing_values.CLEARS[_key])
 REGISTRY[_landing_values.COMPARED] = _EVENT
 
+# What was loaded against what KeyCRM has: the lists, WARN, for the 09:00 digest
+# (core/load_completeness.py), and the last hours' orders, whose second sight
+# pages (core/load_orders.py). What was seen once is an event.
+from core import load_completeness as _load_completeness  # noqa: E402
+from core import load_orders as _load_orders  # noqa: E402
+
+for _module in (_load_completeness, _load_orders):
+    for _key in _module.CONDITIONS:
+        REGISTRY[_key] = _c(_module.CLEARS[_key])
+    for _key in _module.EVENTS:
+        REGISTRY[_key] = _EVENT
+
 # К3's shadow judged at night, and the worker's own verdicts once it runs the
 # job (core/rust_k3_shadow.py): four conditions on their own layer, WARN, a
 # line in the 09:00 digest and never a page. Read off the module that files

@@ -2,9 +2,9 @@
 
 A step says its own batch: `core.k2_executor` raises an alert for one that has
 waited over ten minutes and for one refused. It says so when that landing's
-step next runs, and two landings run once a week (`categories` and
-`expense-types`, the full sync's). A batch of theirs the worker never came back
-to, or refused after its step stopped waiting, would be said a week later. The
+step next runs, and three landings run once a day (`managers`, `categories` and
+`expense-types`). A batch of theirs the worker never came back to, or refused
+after its step stopped waiting, would be said a day later. The
 К2 shadow's nightly judge asked for all of them; since revision 0051 the
 integrity job does, four times a day (01, 07, 13 and 19 Kyiv), and the 09:00
 digest carries it.

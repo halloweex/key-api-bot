@@ -182,7 +182,8 @@ class TestTheFullCatalogueContract:
     @pytest.mark.parametrize("attr,sites", [
         ("upsert_products", {("core/sync_service.py", "full_sync"),
                              ("core/sync_service.py", "_catalogue_step_postgres")}),
-        ("upsert_categories", {("core/sync_service.py", "full_sync")}),
+        ("upsert_categories", {("core/sync_service.py", "full_sync"),
+                               ("core/sync_service.py", "_load_dictionary")}),
     ])
     def test_the_repository_is_reached_from_the_full_catalogue_sites_alone(self, attr, sites):
         callers = _walk_callers(attr)
@@ -329,6 +330,7 @@ def _tick(monkeypatch, store, *, handed=None):
     monkeypatch.setattr(store, "get_last_sync_time", get_last_sync_time)
     svc._orders_step = AsyncMock(return_value=[])
     svc._managers_step_postgres = AsyncMock(return_value=0)
+    svc._dictionaries_step = AsyncMock()
     svc._inventory_step_postgres = AsyncMock()
     return svc, endpoints, writer
 
@@ -336,6 +338,7 @@ def _tick(monkeypatch, store, *, handed=None):
 def _rest_of_the_tick_ran(svc):
     svc._orders_step.assert_awaited()
     svc._managers_step_postgres.assert_awaited()
+    svc._dictionaries_step.assert_awaited()
     svc.sync_missing_buyers.assert_awaited()
     svc._inventory_step_postgres.assert_awaited()
 

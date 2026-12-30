@@ -83,12 +83,13 @@ class TestCatchUp:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("layer, job", [("rust_shadow", "rust_shadow_check"),
-                                            ("landing_values", "landing_values_check")])
+                                            ("landing_values", "landing_values_check"),
+                                            ("load_completeness", "load_completeness_check")])
     @pytest.mark.parametrize("hours, queued", [(27, True), (None, True), (20, False)])
     async def test_a_night_nobody_judged_is_queued(self, monkeypatch, layer, job, hours, queued):
         """ClickHouse's copy is judged between 01:05 and 04:55, the landings'
-        values at 03:40, and a web that was down then judges them when it is
-        back."""
+        values at 03:40, the loads at 06:40 and 08:40, and a web that was down
+        then judges them when it is back."""
         ages = _ages(3600, 3600)
         ages[layer] = {"last_success_at": None, "age_seconds": hours and hours * 3600}
         scheduler = _scheduler_with(monkeypatch, ages, known=(job,))

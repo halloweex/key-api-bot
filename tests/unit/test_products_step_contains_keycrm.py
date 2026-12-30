@@ -59,6 +59,7 @@ async def test_the_tick_goes_on_to_managers_buyers_and_inventory(monkeypatch, ex
         ran.append("inventory")
 
     svc._managers_step_postgres = managers
+    svc._dictionaries_step = AsyncMock()
     svc._inventory_step_postgres = inventory
     with patch("core.pg_landing._record_failure", new=AsyncMock()) as stamp, \
          patch.object(SyncService, "sync_missing_buyers",

@@ -326,6 +326,16 @@ MANAGERS_RETRY_AFTER_S = 600
 MANAGERS_STEP_EVERY_S = 86400
 
 
+async def _categories_of(client) -> list:
+    return [one async for page in client.paginate("products/categories", page_size=50)
+            for one in page]
+
+
+async def _expense_types_of(client) -> list:
+    return [one async for page in client.paginate("order/expense-type", page_size=50)
+            for one in page]
+
+
 class ManagersStepState(InventoryStepState):
     """What chain 5's managers step last did, under the chain. Published on
     /api/health as `write_chains.pg_managers_write.sync_step` — the error's
@@ -553,6 +563,8 @@ class SyncService:
         # Chain 5's managers step, under the chain (`MANAGERS_RETRY_AFTER_S`).
         self.managers_step = ManagersStepState()
         self._managers_retry_at = 0.0
+        # Categories and expense types, daily beside them (`_dictionaries_step`).
+        self._dictionary_retry_at: Dict[str, float] = {}
         # The buyers step, contained — see BuyerSyncState.
         self.buyer_sync_state = BuyerSyncState()
         self._buyers_retry_after: Optional[float] = None
@@ -865,6 +877,46 @@ class SyncService:
                          type(e).__name__, exc_info=True)
             self._managers_step_failed(e)
             return 0
+
+    async def _load_dictionary(self, entity: str, client) -> int:
+        """`entity`'s whole list, from KeyCRM to its table."""
+        if entity == "categories":
+            return await self.store.upsert_categories(await _categories_of(client))
+        return await self.store.upsert_expense_types(await _expense_types_of(client))
+
+    async def _dictionaries_step(self, client, stats: Dict[str, Any]) -> None:
+        """Categories and expense types once a day, as the managers are. Until К5
+        only the Sunday full sync loaded them, and the journal keeps a list one
+        day: on the other six nobody could hold it to KeyCRM
+        (`core/load_completeness.py`).
+
+        Never raises, and one does not cost the other. Nothing is put in `stats`
+        but a count: the tick sums it."""
+        from core.pg_landing import _record_failure
+
+        for entity in ("categories", "expense_types"):
+            if time.monotonic() < self._dictionary_retry_at.get(entity, 0.0):
+                continue
+            try:
+                last = await self.store.get_last_sync_time(entity)
+                if last and (datetime.now(DEFAULT_TZ) - last).total_seconds() <= MANAGERS_STEP_EVERY_S:
+                    continue
+                # Step 5b: a batch the worker has not answered holds the step
+                # before KeyCRM is asked (`core/k2_executor.py`).
+                held = await k2_executor.waiting(entity.replace("_", "-"))
+                if held is not None:
+                    raise held
+                stats[entity] = await self._load_dictionary(entity, client)
+                await self.store.set_last_sync_time(entity)
+            except k2_executor.BatchWaits as exc:
+                logger.warning("Step %s skipped, its watermark not moved: %s", entity, exc)
+            except Exception as exc:  # noqa: BLE001 — contained, retried
+                self._dictionary_retry_at[entity] = time.monotonic() + MANAGERS_RETRY_AFTER_S
+                logger.error("Step %s failed, its watermark not moved, next attempt in %ss: %s: %s",
+                             entity, MANAGERS_RETRY_AFTER_S, type(exc).__name__, exc, exc_info=True)
+                # KeyCRM's failures are no table's (L1-02).
+                if not isinstance(exc, KeyCRMError):
+                    await _record_failure(f"bronze.{entity}", f"{type(exc).__name__}: {exc}")
 
     async def sync_missing_buyers(self, limit: int = 500) -> int:
         """
@@ -1596,18 +1648,6 @@ class SyncService:
             # Fetch categories, expense_types, and products in parallel (independent data)
             logger.info("Syncing categories, expense types, and products in parallel...")
 
-            async def fetch_categories():
-                items = []
-                async for batch in client.paginate("products/categories", page_size=50):
-                    items.extend(batch)
-                return items
-
-            async def fetch_expense_types():
-                items = []
-                async for batch in client.paginate("order/expense-type", page_size=50):
-                    items.extend(batch)
-                return items
-
             async def fetch_products():
                 items = []
                 async for batch in client.paginate("products", params={"include": "custom_fields"}, page_size=50):
@@ -1616,8 +1656,8 @@ class SyncService:
 
             # Parallel fetch (3x faster than sequential)
             categories, expense_types, products = await asyncio.gather(
-                fetch_categories(),
-                fetch_expense_types(),
+                _categories_of(client),
+                _expense_types_of(client),
                 fetch_products()
             )
 
@@ -1813,6 +1853,7 @@ class SyncService:
             # offers and stocks below run whatever happens here (until step
             # 14's S14-11 only while the chain was off DuckDB).
             stats["managers"] = await self._managers_step_postgres()
+            await self._dictionaries_step(client, stats)
 
             # Sync missing buyers (fetch buyer details for orders that don't have them)
             #
